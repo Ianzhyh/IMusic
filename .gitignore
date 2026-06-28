@@ -13,3 +13,14 @@
 .externalNativeBuild
 .cxx
 local.properties
+
+# Temporary debug and AI generated files
+*.hprof
+*.py
+*.ps1
+extracted_*
+old_*.kt
+MainScreen_haze.kt
+CODE_REVIEW.md
+IANMUSIC_FIX_INSTRUCTIONS.md
+BUGFIX_REPORT.md

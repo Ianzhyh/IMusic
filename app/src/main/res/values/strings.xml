@@ -1,3 +1,37 @@
-<resources>
-    <string name="app_name">IanMusic</string>
+﻿<resources>
+    <string name="app_name">Melodix</string>
+
+    <!-- Navigation -->
+    <string name="nav_listen_now">现在就听</string>
+    <string name="nav_browse">浏览</string>
+    <string name="nav_library">资料库</string>
+
+    <!-- Library -->
+    <string name="lib_recent">最近播放</string>
+    <string name="lib_favorites">我的收藏</string>
+    <string name="lib_custom_playlists">自建歌单</string>
+    <string name="lib_new_playlist">新建歌单</string>
+    <string name="lib_enter_playlist_name">请输入歌单名称</string>
+    <string name="action_cancel">取消</string>
+    <string name="action_confirm">确定</string>
+
+    <!-- Player -->
+    <string name="player_no_lyrics">暂无歌词</string>
+    <string name="player_queue">播放列表</string>
+    <string name="player_options">更多选项</string>
+    <string name="player_add_to_playlist">添加到歌单</string>
+    <string name="player_sleep_timer">睡眠定时</string>
+
+    <!-- Home/Browse -->
+    <string name="home_recommend_playlist">推荐歌单</string>
+    <string name="home_hot_songs">热门新歌</string>
+    <string name="home_en_songs">外语新歌</string>
+    <string name="browse_for_you">为你推荐</string>
+    <string name="browse_toplists">巅峰榜单</string>
+    
+    <!-- Search -->
+    <string name="search_hint">搜索歌曲、歌手或专辑</string>
+    <string name="search_history">历史搜索</string>
+    <string name="search_clear_history">清除历史记录</string>
+    <string name="search_failed">搜索失败</string>
 </resources>
