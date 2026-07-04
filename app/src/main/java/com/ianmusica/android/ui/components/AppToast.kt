@@ -24,6 +24,9 @@ import com.kyant.backdrop.effects.colorControls
 import com.kyant.backdrop.effects.lens
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,8 +58,11 @@ object AppToastManager {
 fun AppToastHost(modifier: Modifier = Modifier, backdrop: Backdrop? = null) {
     val message by AppToastManager.message.collectAsStateWithLifecycle()
 
+    var currentMsg by remember { mutableStateOf("") }
+
     LaunchedEffect(message) {
         if (message != null) {
+            currentMsg = message!!
             delay(2500) // Show for 2.5s
             AppToastManager.clear()
         }
@@ -79,48 +85,46 @@ fun AppToastHost(modifier: Modifier = Modifier, backdrop: Backdrop? = null) {
                 targetOffsetY = { -it }
             ) + fadeOut()
         ) {
-            message?.let { msg ->
-                val isLightTheme = !isSystemInDarkTheme()
-                val containerColor =
-                    if (isLightTheme) Color(0xFFFAFAFA).copy(0.6f)
-                    else Color(0xFF121212).copy(0.4f)
-                val contentColor = if (isLightTheme) Color.Black else Color.White
+            val isLightTheme = !isSystemInDarkTheme()
+            val containerColor =
+                if (isLightTheme) Color(0xFFFAFAFA).copy(0.6f)
+                else Color(0xFF121212).copy(0.4f)
+            val contentColor = if (isLightTheme) Color.Black else Color.White
 
-                Box(
-                    modifier = Modifier
-                        .then(
-                            if (backdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                Modifier.drawBackdrop(
-                                    backdrop = backdrop,
-                                    shape = { RoundedCornerShape(48f.dp) },
-                                    effects = {
-                                        colorControls(
-                                            brightness = if (isLightTheme) 0.2f else 0f,
-                                            saturation = 1.5f
-                                        )
-                                        blur(if (isLightTheme) 16f.dp.toPx() else 8f.dp.toPx())
-                                        lens(24f.dp.toPx(), 48f.dp.toPx(), depthEffect = true)
-                                    },
-                                    highlight = { com.kyant.backdrop.highlight.Highlight.Plain },
-                                    onDrawSurface = { drawRect(containerColor) }
-                                )
-                            } else {
-                                Modifier
-                                    .shadow(24.dp, RoundedCornerShape(32.dp), spotColor = Color.Black.copy(alpha = 0.15f))
-                                    .clip(RoundedCornerShape(32.dp))
-                                    .background(IanMusicTheme.extendedColors.surfaceSecondary.copy(alpha = 0.9f))
-                                    .border(0.5.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(32.dp))
-                            }
-                        )
-                        .padding(horizontal = 24.dp, vertical = 12.dp)
-                ) {
-                    Text(
-                        text = msg,
-                        style = IanMusicTypography.Headline,
-                        color = contentColor,
-                        textAlign = TextAlign.Center
+            Box(
+                modifier = Modifier
+                    .then(
+                        if (backdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            Modifier.drawBackdrop(
+                                backdrop = backdrop,
+                                shape = { RoundedCornerShape(48f.dp) },
+                                effects = {
+                                    colorControls(
+                                        brightness = if (isLightTheme) 0.2f else 0f,
+                                        saturation = 1.5f
+                                    )
+                                    blur(if (isLightTheme) 16f.dp.toPx() else 8f.dp.toPx())
+                                    lens(24f.dp.toPx(), 48f.dp.toPx(), depthEffect = true)
+                                },
+                                highlight = { com.kyant.backdrop.highlight.Highlight.Plain },
+                                onDrawSurface = { drawRect(containerColor) }
+                            )
+                        } else {
+                            Modifier
+                                .shadow(24.dp, RoundedCornerShape(32.dp), spotColor = Color.Black.copy(alpha = 0.15f))
+                                .clip(RoundedCornerShape(32.dp))
+                                .background(IanMusicTheme.extendedColors.surfaceSecondary.copy(alpha = 0.9f))
+                                .border(0.5.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(32.dp))
+                        }
                     )
-                }
+                    .padding(horizontal = 24.dp, vertical = 12.dp)
+            ) {
+                Text(
+                    text = currentMsg,
+                    style = IanMusicTypography.Headline,
+                    color = contentColor,
+                    textAlign = TextAlign.Center
+                )
             }
         }
     }

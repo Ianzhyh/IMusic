@@ -8,6 +8,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
@@ -48,6 +53,7 @@ import androidx.compose.ui.util.lerp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ianmusica.android.domain.PlaylistItem
+import kotlinx.coroutines.launch
 import com.ianmusica.android.domain.*
 import com.ianmusica.android.navigation.Screen
 import com.ianmusica.android.playback.MusicPlayerViewModel
@@ -90,12 +96,19 @@ fun BoxScope.FloatingBottomBarArea(
     backdrop: LayerBackdrop
 ) {
     AnimatedVisibility(
-        visible = !isFullScreenPlayerOpen && currentRoute.showsBottomNav,
+        visible = !isFullScreenPlayerOpen && currentRoute.showsMiniPlayer,
         enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
         exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
         modifier = Modifier.align(Alignment.BottomCenter)
     ) {
         val hasMiniPlayer = !isFullScreenPlayerOpen && playbackState.currentTitle.isNotBlank()
+        val showBottomNav = currentRoute.showsBottomNav
+        val bottomNavProgress by androidx.compose.animation.core.animateFloatAsState(
+            targetValue = if (showBottomNav) 1f else 0f,
+            animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.8f, stiffness = 400f),
+            label = "bottomNavProgress"
+        )
+
         val onTabSelected: (Screen) -> Unit = { screen ->
             onNavChange(emptyList(), screen)
         }
@@ -103,8 +116,8 @@ fun BoxScope.FloatingBottomBarArea(
 
         androidx.compose.ui.layout.Layout(
             content = {
-                Box(modifier = Modifier.layoutId("tabs").graphicsLayer { 
-                    alpha = 1f - floatingProgress
+                Box(modifier = Modifier.layoutId("tabs").graphicsLayer {
+                    alpha = (1f - floatingProgress) * bottomNavProgress
                 }) {
                     LiquidBottomTabs(
                         selectedTabIndex = { BottomNavItems.indexOfFirst { it.route == currentRoute } },
@@ -121,8 +134,8 @@ fun BoxScope.FloatingBottomBarArea(
                         }
                     }
                 }
-                Box(modifier = Modifier.layoutId("orb").graphicsLayer { 
-                    alpha = floatingProgress
+                Box(modifier = Modifier.layoutId("orb").graphicsLayer {
+                    alpha = floatingProgress * bottomNavProgress
                     scaleX = 0.8f + 0.2f * floatingProgress
                     scaleY = 0.8f + 0.2f * floatingProgress
                 }) {
@@ -168,7 +181,7 @@ fun BoxScope.FloatingBottomBarArea(
                 minHeight = tabsHeightPx,
                 maxHeight = tabsHeightPx
             ))
-            
+
             val orbPlaceable = orbMeasurable?.measure(constraints.copy(
                 minWidth = orbSizePx,
                 maxWidth = orbSizePx,
@@ -178,7 +191,10 @@ fun BoxScope.FloatingBottomBarArea(
 
             val expandedPlayerWidth = constraints.maxWidth
             val floatingPlayerWidth = constraints.maxWidth - orbSizePx - spacingPx
-            val currentPlayerWidth = lerp(expandedPlayerWidth.toFloat(), floatingPlayerWidth.toFloat(), floatingProgress).toInt()
+            val currentPlayerWidthFull = lerp(expandedPlayerWidth.toFloat(), floatingPlayerWidth.toFloat(), floatingProgress).toInt()
+            
+            val playerWidthHidden = constraints.maxWidth
+            val currentPlayerWidth = lerp(playerWidthHidden.toFloat(), currentPlayerWidthFull.toFloat(), bottomNavProgress).toInt()
 
             val playerPlaceable = playerMeasurable?.measure(constraints.copy(
                 minWidth = currentPlayerWidth,
@@ -187,24 +203,35 @@ fun BoxScope.FloatingBottomBarArea(
 
             val playerHeightPx = playerPlaceable?.height ?: 0
 
-            val expandedLayoutHeight = playerHeightPx + tabsHeightPx + playerPaddingPx
-            val floatingLayoutHeight = maxOf(playerHeightPx, orbSizePx)
-            val currentLayoutHeight = lerp(expandedLayoutHeight.toFloat(), floatingLayoutHeight.toFloat(), floatingProgress).toInt()
+            val expandedLayoutHeightFull = playerHeightPx + tabsHeightPx + playerPaddingPx
+            val floatingLayoutHeightFull = maxOf(playerHeightPx, orbSizePx)
+            val currentLayoutHeightFull = lerp(expandedLayoutHeightFull.toFloat(), floatingLayoutHeightFull.toFloat(), floatingProgress).toInt()
+
+            val currentLayoutHeightHidden = playerHeightPx
+            val currentLayoutHeight = lerp(currentLayoutHeightHidden.toFloat(), currentLayoutHeightFull.toFloat(), bottomNavProgress).toInt()
 
             layout(constraints.maxWidth, currentLayoutHeight) {
+                val slideOutY = ((1f - bottomNavProgress) * 100.dp.toPx()).toInt()
+
                 // Place Tabs
-                val tabsY = currentLayoutHeight - tabsHeightPx
+                val tabsY = currentLayoutHeight - tabsHeightPx + slideOutY
                 tabsPlaceable?.placeRelative(0, tabsY)
 
                 // Place Orb
-                val orbY = currentLayoutHeight - floatingLayoutHeight + (floatingLayoutHeight - orbSizePx) / 2
+                val orbY = currentLayoutHeight - floatingLayoutHeightFull + (floatingLayoutHeightFull - orbSizePx) / 2 + slideOutY
                 orbPlaceable?.placeRelative(0, orbY)
 
                 // Place Player
-                val playerExpandedY = currentLayoutHeight - tabsHeightPx - playerPaddingPx - playerHeightPx
-                val playerFloatingY = currentLayoutHeight - floatingLayoutHeight + (floatingLayoutHeight - playerHeightPx) / 2
-                val currentPlayerY = lerp(playerExpandedY.toFloat(), playerFloatingY.toFloat(), floatingProgress).toInt()
-                val currentPlayerX = lerp(0f, (orbSizePx + spacingPx).toFloat(), floatingProgress).toInt()
+                val playerExpandedYFull = currentLayoutHeight - tabsHeightPx - playerPaddingPx - playerHeightPx
+                val playerFloatingYFull = currentLayoutHeight - floatingLayoutHeightFull + (floatingLayoutHeightFull - playerHeightPx) / 2
+                val currentPlayerYFull = lerp(playerExpandedYFull.toFloat(), playerFloatingYFull.toFloat(), floatingProgress).toInt()
+                
+                val playerYHidden = currentLayoutHeight - playerHeightPx
+                val currentPlayerY = lerp(playerYHidden.toFloat(), currentPlayerYFull.toFloat(), bottomNavProgress).toInt()
+                
+                val currentPlayerXFull = lerp(0f, (orbSizePx + spacingPx).toFloat(), floatingProgress).toInt()
+                val currentPlayerX = lerp(0f, currentPlayerXFull.toFloat(), bottomNavProgress).toInt()
+                
                 playerPlaceable?.placeRelative(currentPlayerX, currentPlayerY)
             }
         }
@@ -287,6 +314,31 @@ fun MainScreen(
         currentRoute = route
     }
 
+    val drawerState = androidx.compose.material3.rememberDrawerState(initialValue = androidx.compose.material3.DrawerValue.Closed)
+    val coroutineScope = androidx.compose.runtime.rememberCoroutineScope()
+
+    androidx.compose.material3.ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            com.ianmusica.android.ui.components.SideMenuDrawer(
+                onNavigateToSettings = { 
+                    coroutineScope.launch {
+                        drawerState.close()
+                        navigateTo(Screen.Settings)
+                    }
+                },
+                onSleepTimerClick = {
+                    coroutineScope.launch {
+                        drawerState.close()
+                        showSleepTimerDialog = true
+                    }
+                },
+                onClose = { coroutineScope.launch { drawerState.close() } },
+                backdrop = backdrop
+            )
+        },
+        gesturesEnabled = !isFullScreenPlayerOpen && navBackStack.size == 1
+    ) {
     Box(modifier = modifier.fillMaxSize().nestedScroll(nestedScrollConnection)) {
         Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
         Scaffold(
@@ -323,6 +375,7 @@ fun MainScreen(
                                 onPlaylistClick = { dissId, name -> navigateTo(Screen.OnlinePlaylist(dissId, name)) },
                                 onToplistClick = { id, name, cover -> navigateTo(Screen.ToplistDetail(id, name, cover)) },
                                 onSearchClick = { navigateTo(Screen.Search) },
+                                onOpenDrawer = { coroutineScope.launch { drawerState.open() } },
                                 bottomPadding = bottomNavHeight + paddingValues.calculateBottomPadding()
                             )
                         }
@@ -342,6 +395,7 @@ fun MainScreen(
                                 onCategorySearch = { category -> homeViewModel.searchCategory(category) },
                                 onClearCategorySearch = { homeViewModel.clearCategorySearch() },
                                 categorySearchState = categorySearchState,
+                                onOpenDrawer = { coroutineScope.launch { drawerState.open() } },
                                 bottomPadding = bottomNavHeight + paddingValues.calculateBottomPadding()
                             )
                         }
@@ -360,7 +414,7 @@ fun MainScreen(
                             LibraryPage(
                                 libraryViewModel = libraryViewModel,
                                 onSongClick = { song -> musicPlayerViewModel.playSong(song.title, song.artist, song.albumUrl, song.songmid, song.songmid) },
-                                onNavigateToSettings = { navigateTo(Screen.Settings) },
+                                onOpenDrawer = { coroutineScope.launch { drawerState.open() } },
                                 onNavigateToPlaylist = { id, name -> navigateTo(Screen.PlaylistDetail(id, name)) },
                                 bottomPadding = bottomNavHeight + paddingValues.calculateBottomPadding()
                             )
@@ -525,7 +579,6 @@ fun MainScreen(
             onDismiss = { showSleepTimerDialog = false },
             onTimerSet = { minutes ->
                 musicPlayerViewModel.setSleepTimer(minutes)
-                showSleepTimerDialog = false
             },
             backdrop = backdrop
         )
@@ -546,4 +599,5 @@ fun MainScreen(
     com.ianmusica.android.ui.components.AppToastHost(
         backdrop = backdrop
     )
+    }
 }

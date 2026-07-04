@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -75,7 +76,8 @@ fun ListenNowPage(
     onPlaylistClick: (String, String) -> Unit = { _, _ -> },
     onToplistClick: (Int, String, String) -> Unit = { _, _, _ -> },
     onSearchClick: () -> Unit = {},
-    bottomPadding: androidx.compose.ui.unit.Dp = 0.dp,
+    onOpenDrawer: () -> Unit = {},
+    bottomPadding: Dp = 0.dp,
     modifier: Modifier = Modifier
 ) {
     var showAddToPlaylistDialog by remember { mutableStateOf<Song?>(null) }
@@ -92,12 +94,18 @@ fun ListenNowPage(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        Icons.Rounded.Menu, 
-                        contentDescription = "Menu", 
-                        tint = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.size(28.dp)
-                    )
+                    LiquidIconButton(
+                        onClick = onOpenDrawer,
+                        backdrop = LocalGlassBackdrop.current,
+                        size = 40.dp
+                    ) {
+                        Icon(
+                            Icons.Rounded.Menu, 
+                            contentDescription = "Menu", 
+                            tint = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
                     
                     Text(
                         text = "精选",

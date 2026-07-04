@@ -13,6 +13,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -44,7 +47,7 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 fun LibraryPage(
     libraryViewModel: LibraryViewModel,
     onSongClick: (PlaylistItem) -> Unit,
-    onNavigateToSettings: () -> Unit,
+    onOpenDrawer: () -> Unit = {},
     onNavigateToPlaylist: (Long, String) -> Unit,
     bottomPadding: Dp = 0.dp,
     modifier: Modifier = Modifier
@@ -75,23 +78,24 @@ fun LibraryPage(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = stringResource(R.string.nav_library),
-                        style = IanMusicTypography.LargeTitle,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
                     LiquidIconButton(
-                        onClick = onNavigateToSettings,
+                        onClick = onOpenDrawer,
                         backdrop = LocalGlassBackdrop.current,
                         size = 40.dp
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Settings,
-                            contentDescription = null,
-                            tint = IanMusicTheme.extendedColors.textSecondary,
-                            modifier = Modifier.size(22.dp)
+                            imageVector = Icons.Rounded.Menu,
+                            contentDescription = "Menu",
+                            tint = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.size(24.dp)
                         )
                     }
+                    Text(
+                        text = stringResource(R.string.nav_library),
+                        style = IanMusicTypography.Headline.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Spacer(modifier = Modifier.size(40.dp)) // To keep title centered
                 }
 
                 AppleMusicSegmentedControl(

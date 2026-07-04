@@ -25,4 +25,8 @@ sealed class Screen : Parcelable {
     /** 是否为底部导航栏的主 tab。二级页面（Settings、详情页、Search）返回 false。 */
     val showsBottomNav: Boolean
         get() = this is Listen || this is Browse || this is Library
+
+    /** 是否显示 MiniPlayer。主 tab + Search + 歌单详情页,不包括 Settings。 */
+    val showsMiniPlayer: Boolean
+        get() = this !is Settings
 }
