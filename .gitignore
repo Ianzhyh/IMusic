@@ -24,3 +24,45 @@ MainScreen_haze.kt
 CODE_REVIEW.md
 IANMUSIC_FIX_INSTRUCTIONS.md
 BUGFIX_REPORT.md
+
+# Build logs
+*.log
+build_*.txt
+build_check.log
+build_full.txt
+build_output.log
+build_ksp*.txt
+build_agp*.txt
+build_kotlin_upgrade.txt
+crash_log.txt
+qqlogin_debug.log
+out.txt
+deps.txt
+indents*.txt
+
+# Temp source files
+temp_*.kt
+temp_*.kts
+temp_apk/
+temp_apk2/
+original_*.kt
+
+# Screenshots / dump
+*.png
+ui*.xml
+u*.xml
+test_*.js
+test-*.js
+test_*.png
+test-*.png
+test_*.kts
+test-*.kts
+
+# AI / tool dirs
+.agents/
+.kotlin/
+.trae/
+
+# Misc
+backdrop-sources.zip
+meting-server/
