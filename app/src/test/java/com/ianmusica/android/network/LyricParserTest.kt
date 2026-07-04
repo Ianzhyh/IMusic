@@ -1,0 +1,208 @@
+package com.ianmusica.android.network
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+
+class LyricParserTest {
+
+    private lateinit var parser: LyricParser
+
+    @Before
+    fun setup() {
+        parser = LyricParser()
+    }
+
+    @Test
+    fun `parse - 所有入参为空时返回空列表`() {
+        val result = parser.parse(null, null, null)
+        assertTrue("入参全空应返回空列表", result.isEmpty())
+
+        val blankResult = parser.parse("", "", "")
+        assertTrue("入参全空白应返回空列表", blankResult.isEmpty())
+    }
+
+    @Test
+    fun `parse - 纯 LRC 格式正确解析行和时间戳`() {
+        // 标准 LRC 格式：[mm:ss.xx] 歌词文本
+        val lrc = """
+            [00:01.10]第一行歌词
+            [00:03.50]第二行歌词
+            [00:07.00]第三行歌词
+        """.trimIndent()
+
+        val result = parser.parse(null, lrc, null)
+
+        assertEquals("应解析出 3 行", 3, result.size)
+        assertEquals(1100L, result[0].timeMs)
+        assertEquals("第一行歌词", result[0].text)
+        assertEquals(3500L, result[1].timeMs)
+        assertEquals("第三行歌词", result[2].text)
+        // LRC 格式无字符级时间戳
+        assertNull("LRC 行不应有 chars", result[0].chars)
+    }
+
+    @Test
+    fun `parse - LRC 时间戳无毫秒也能解析`() {
+        val lrc = "[01:02]无毫秒时间戳"
+        val result = parser.parse(null, lrc, null)
+
+        assertEquals(1, result.size)
+        assertEquals(62_000L, result[0].timeMs)
+        assertEquals("无毫秒时间戳", result[0].text)
+    }
+
+    @Test
+    fun `parse - LRC 一行多时间戳展开为多行并按时间排序`() {
+        // 同一行有多个时间戳，应展开为多条 LyricLine
+        val lrc = "[00:03.00][00:01.00]共享歌词"
+        val result = parser.parse(null, lrc, null)
+
+        assertEquals("应展开为 2 行", 2, result.size)
+        assertEquals(1000L, result[0].timeMs)
+        assertEquals(3000L, result[1].timeMs)
+        assertEquals("共享歌词", result[0].text)
+        assertEquals("共享歌词", result[1].text)
+    }
+
+    @Test
+    fun `parse - QRC 格式解析字符级时间戳`() {
+        // 标准 QRC 格式：[行起始ms,行持续ms]文本(字符起始ms,字符持续ms)...
+        val qrc = "[0,2000]Hello(0,500) World(500,1500)"
+        val result = parser.parse(qrc, null, null)
+
+        assertEquals("应解析出 1 行", 1, result.size)
+        val line = result[0]
+        assertEquals(0L, line.timeMs)
+        assertEquals("Hello World", line.text)
+        val chars = line.chars
+        assertNotNull("QRC 行应有 chars", chars)
+        assertEquals("应有 2 个字符级条目", 2, chars!!.size)
+        assertEquals("Hello", chars[0].text)
+        assertEquals(0L, chars[0].startMs)
+        assertEquals(500L, chars[0].durationMs)
+        assertEquals(" World", chars[1].text)
+        assertEquals(500L, chars[1].startMs)
+        assertEquals(1500L, chars[1].durationMs)
+    }
+
+    @Test
+    fun `parse - QRC 跳过元数据行`() {
+        val qrc = """
+            [offset:0]
+            [1000,2000]实际歌词
+        """.trimIndent()
+
+        val result = parser.parse(qrc, null, null)
+
+        assertEquals("应只解析 1 行（跳过 offset 元数据）", 1, result.size)
+        assertEquals(1000L, result[0].timeMs)
+        assertEquals("实际歌词", result[0].text)
+    }
+
+    @Test
+    fun `parse - QRC 行尾有未带时间戳的纯文本`() {
+        val qrc = "[0,2000]AB(0,100)C无时间戳文本"
+        val result = parser.parse(qrc, null, null)
+
+        assertEquals(1, result.size)
+        // text 应包含所有文本（已 trim）
+        assertTrue("文本应包含 AB", result[0].text.contains("AB"))
+        assertTrue("文本应包含无时间戳文本", result[0].text.contains("无时间戳文本"))
+    }
+
+    @Test
+    fun `parse - 翻译与歌词时间戳精确匹配`() {
+        val lrc = """
+            [00:01.00]Hello
+            [00:03.00]World
+        """.trimIndent()
+        val trans = """
+            [00:01.00]你好
+            [00:03.00]世界
+        """.trimIndent()
+
+        val result = parser.parse(null, lrc, trans)
+
+        assertEquals(2, result.size)
+        assertEquals("你好", result[0].trans)
+        assertEquals("世界", result[1].trans)
+    }
+
+    @Test
+    fun `parse - 翻译时间戳不匹配时取最近邻（容差内）`() {
+        // 歌词在 1000ms，翻译在 1100ms（差 100ms，在 2000ms 容差内）
+        val lrc = "[00:01.00]Hello"
+        val trans = "[00:01.10]你好"
+
+        val result = parser.parse(null, lrc, trans)
+
+        assertEquals(1, result.size)
+        assertEquals("你好", result[0].trans)
+    }
+
+    @Test
+    fun `parse - 翻译时间戳超出容差时不匹配`() {
+        // 歌词在 1000ms，翻译在 5000ms（差 4000ms，超过 2000ms 容差）
+        val lrc = "[00:01.00]Hello"
+        val trans = "[00:05.00]你好"
+
+        val result = parser.parse(null, lrc, trans)
+
+        assertEquals(1, result.size)
+        assertNull("超出容差不应匹配翻译", result[0].trans)
+    }
+
+    @Test
+    fun `parse - 过滤无效翻译`() {
+        // // 标记表示无翻译
+        val lrc = "[00:01.00]Hello"
+        val trans = "[00:01.00]//"
+
+        val result = parser.parse(null, lrc, trans)
+
+        assertEquals(1, result.size)
+        assertNull("// 翻译应被过滤", result[0].trans)
+    }
+
+    @Test
+    fun `parse - 过滤 QQ 音乐版权声明翻译`() {
+        val lrc = "[00:01.00]Hello"
+        val trans = "[00:01.00]QQ音乐享有本翻译作品的著作权"
+
+        val result = parser.parse(null, lrc, trans)
+
+        assertEquals(1, result.size)
+        assertNull("版权声明应被过滤", result[0].trans)
+    }
+
+    @Test
+    fun `parse - 过滤纯标点翻译`() {
+        val lrc = "[00:01.00]Hello"
+        val trans = "[00:01.00]..."
+
+        val result = parser.parse(null, lrc, trans)
+
+        assertEquals(1, result.size)
+        assertNull("纯标点翻译应被过滤", result[0].trans)
+    }
+
+    @Test
+    fun `parse - 空白行和仅时间戳行被忽略`() {
+        val lrc = """
+            [00:01.00]
+
+            [00:02.00]
+            [00:03.00]有效歌词
+        """.trimIndent()
+
+        val result = parser.parse(null, lrc, null)
+
+        assertEquals("只应有 1 行有效歌词", 1, result.size)
+        assertEquals("有效歌词", result[0].text)
+    }
+}

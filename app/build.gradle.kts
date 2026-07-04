@@ -9,10 +9,10 @@ plugins {
 }
 
 android {
-    namespace = "com.example.ianmusic"
+    namespace = "com.ianmusica.android"
     compileSdk = 35
     defaultConfig {
-        applicationId = "com.example.ianmusic"
+        applicationId = "com.ianmusica.android"
         minSdk = 24
         targetSdk = 35
         versionCode = 1
@@ -20,10 +20,18 @@ android {
     }
 
     buildTypes {
+        create("dev") {
+            applicationIdSuffix = ".dev"
+            buildConfigField("String", "QQ_DES_KEY", "\"REDACTED_QQ_DES_KEY\"")
+        }
+        debug {
+            buildConfigField("String", "QQ_DES_KEY", "\"REDACTED_QQ_DES_KEY\"")
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            buildConfigField("String", "QQ_DES_KEY", "\"REDACTED_QQ_DES_KEY\"")
         }
     }
     compileOptions {
@@ -41,6 +49,12 @@ android {
       resources {
         excludes += "/META-INF/{AL2.0,LGPL2.1}"
       }
+    }
+
+    testOptions {
+        unitTests {
+            isReturnDefaultValues = true
+        }
     }
 }
 
@@ -77,6 +91,7 @@ dependencies {
   // Local tests: jUnit, coroutines, Android runner
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
+  testImplementation("io.mockk:mockk:1.13.12")
 
   // Instrumented tests: jUnit rules and runners
   androidTestImplementation(libs.androidx.test.core)
@@ -98,6 +113,7 @@ dependencies {
 
   // Image Loading & UI Utilities
   implementation(libs.coil.compose)
+  implementation(libs.androidx.palette.ktx)
 
   // Local Storage
   implementation(libs.androidx.datastore.preferences)
@@ -113,13 +129,13 @@ dependencies {
   implementation(libs.androidx.hilt.navigation.compose)
 
   // Glance AppWidget
-  implementation("androidx.glance:glance-appwidget:1.1.0")
-  implementation("androidx.glance:glance-material3:1.1.0")
+  implementation(libs.androidx.glance.appwidget)
+  implementation(libs.androidx.glance.material3)
 
   // Google Cast & MediaRouter
-  implementation("androidx.media3:media3-cast:${libs.versions.media3.get()}")
-  implementation("androidx.mediarouter:mediarouter:1.7.0")
-  implementation("com.google.android.gms:play-services-cast-framework:21.4.0")
+  implementation(libs.androidx.media3.cast)
+  implementation(libs.androidx.mediarouter)
+  implementation(libs.play.services.cast.framework)
 }
 
 tasks.matching { it.name.contains("AarMetadata") }.configureEach {

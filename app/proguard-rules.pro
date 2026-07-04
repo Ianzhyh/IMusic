@@ -7,10 +7,10 @@
 # Gson
 -keepattributes Signature
 -keepattributes *Annotation*
--keep class com.example.ianmusic.network.** { *; }
--keep class com.example.ianmusic.playback.PlaylistItem { *; }
--keep class com.example.ianmusic.playback.PlaybackUiState { *; }
--keep class com.example.ianmusic.playback.RepeatMode { *; }
+-keep class com.ianmusica.android.network.** { *; }
+-keep class com.ianmusica.android.playback.PlaylistItem { *; }
+-keep class com.ianmusica.android.playback.PlaybackUiState { *; }
+-keep class com.ianmusica.android.playback.RepeatMode { *; }
 
 # Media3
 -keep class androidx.media3.** { *; }

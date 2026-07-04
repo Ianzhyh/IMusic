@@ -1,0 +1,161 @@
+package com.ianmusica.android.data
+
+import javax.inject.Inject
+import javax.inject.Singleton
+import android.util.Log
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
+import com.ianmusica.android.di.ApplicationScope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.SharingStarted
+
+@Singleton
+class AppPreferences @Inject constructor(
+    private val dataStore: DataStore<Preferences>,
+    @ApplicationScope private val scope: CoroutineScope
+) {
+
+    companion object {
+        private const val MAX_SEARCH_HISTORY = 20
+        val QQ_MUSIC_COOKIE = stringPreferencesKey("qq_music_cookie")
+        val SEARCH_HISTORY = stringPreferencesKey("search_history")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val AUDIO_QUALITY = stringPreferencesKey("audio_quality")
+        val GAPLESS_PLAYBACK = androidx.datastore.preferences.core.booleanPreferencesKey("gapless_playback")
+
+        val SHOW_TRANSLATION = androidx.datastore.preferences.core.booleanPreferencesKey("show_translation")
+        val BG_DRIFT_SPEED = androidx.datastore.preferences.core.floatPreferencesKey("bg_drift_speed")
+        val BG_COLOR_INTENSITY = androidx.datastore.preferences.core.floatPreferencesKey("bg_color_intensity")
+        val FLOATING_ORB_ENABLED = androidx.datastore.preferences.core.booleanPreferencesKey("floating_orb_enabled")
+    }
+
+    /** 使用 JSON 序列化，避免分隔符与歌曲名/艺术家名冲突 */
+    private val gson = Gson()
+
+    val cookieFlow: Flow<String> = dataStore.data.map { preferences ->
+        preferences[QQ_MUSIC_COOKIE] ?: ""
+    }
+    
+    val cookieStateFlow: StateFlow<String> = cookieFlow.stateIn(scope, SharingStarted.Eagerly, "")
+
+    suspend fun saveCookie(cookie: String) {
+        dataStore.edit { preferences ->
+            preferences[QQ_MUSIC_COOKIE] = cookie
+        }
+    }
+
+    val themeModeFlow: Flow<String> = dataStore.data.map { preferences ->
+        preferences[THEME_MODE] ?: "system" // "system", "dark", "light"
+    }
+
+    suspend fun saveThemeMode(mode: String) {
+        dataStore.edit { preferences ->
+            preferences[THEME_MODE] = mode
+        }
+    }
+
+    val audioQualityFlow: Flow<String> = dataStore.data.map { preferences ->
+        preferences[AUDIO_QUALITY] ?: "high"
+    }
+    
+    val audioQualityStateFlow: StateFlow<String> = audioQualityFlow.stateIn(scope, SharingStarted.Eagerly, "high")
+    
+    suspend fun saveAudioQuality(quality: String) {
+        dataStore.edit { preferences -> preferences[AUDIO_QUALITY] = quality }
+    }
+
+
+
+
+
+    
+    val gaplessPlaybackFlow: Flow<Boolean> = dataStore.data.map { preferences ->
+        preferences[GAPLESS_PLAYBACK] ?: true
+    }
+    suspend fun saveGaplessPlayback(enabled: Boolean) {
+        dataStore.edit { preferences -> preferences[GAPLESS_PLAYBACK] = enabled }
+    }
+
+    val showTranslationFlow: Flow<Boolean> = dataStore.data.map { preferences ->
+        preferences[SHOW_TRANSLATION] ?: true
+    }
+    suspend fun saveShowTranslation(enabled: Boolean) {
+        dataStore.edit { preferences -> preferences[SHOW_TRANSLATION] = enabled }
+    }
+
+    /**
+     * 背景流动速度倍率。0=静止，1=默认速度，2=两倍速。
+     * 实际漂移周期 = 基础周期 / 速度。
+     */
+    val bgDriftSpeedFlow: Flow<Float> = dataStore.data.map { preferences ->
+        preferences[BG_DRIFT_SPEED] ?: 1f
+    }
+
+    suspend fun saveBgDriftSpeed(speed: Float) {
+        dataStore.edit { preferences -> preferences[BG_DRIFT_SPEED] = speed.coerceIn(0f, 2f) }
+    }
+
+    /**
+     * 背景色块饱和度/强度倍率。0=几乎无色（仅深灰），1=默认，1.5=浓郁。
+     * 影响三个径向渐变的不透明度。
+     */
+    val bgColorIntensityFlow: Flow<Float> = dataStore.data.map { preferences ->
+        preferences[BG_COLOR_INTENSITY] ?: 1f
+    }
+
+    suspend fun saveBgColorIntensity(intensity: Float) {
+        dataStore.edit { preferences -> preferences[BG_COLOR_INTENSITY] = intensity.coerceIn(0f, 1.5f) }
+    }
+
+    /** 浮动圆球模式开关，默认 false */
+    val floatingOrbEnabledFlow: Flow<Boolean> = dataStore.data.map { preferences ->
+        preferences[FLOATING_ORB_ENABLED] ?: false
+    }
+
+    suspend fun saveFloatingOrbEnabled(enabled: Boolean) {
+        dataStore.edit { preferences -> preferences[FLOATING_ORB_ENABLED] = enabled }
+    }
+
+    // 搜索历史（使用 JSON 序列化）
+    val searchHistoryFlow: Flow<List<String>> = dataStore.data.map { preferences ->
+        val raw = preferences[SEARCH_HISTORY] ?: ""
+        deserializeSearchHistory(raw)
+    }
+
+    suspend fun addSearchHistory(query: String) {
+        if (query.isBlank()) return
+        dataStore.edit { preferences ->
+            val raw = preferences[SEARCH_HISTORY] ?: ""
+            val current = deserializeSearchHistory(raw)
+            val updated = (listOf(query) + current.filter { it != query }).take(MAX_SEARCH_HISTORY)
+            preferences[SEARCH_HISTORY] = gson.toJson(updated)
+        }
+    }
+
+    private fun deserializeSearchHistory(raw: String): List<String> {
+        if (raw.isBlank()) return emptyList()
+        return if (raw.startsWith("[")) {
+            try { gson.fromJson(raw, object : TypeToken<List<String>>() {}.type) ?: emptyList() }
+            catch (e: Exception) { Log.e("AppPreferences", "搜索历史反序列化失败", e); emptyList() }
+        } else {
+            // 兼容旧格式
+            raw.split(";;;").filter { it.isNotBlank() }
+        }
+    }
+
+    suspend fun clearSearchHistory() {
+        dataStore.edit { preferences ->
+            preferences[SEARCH_HISTORY] = ""
+        }
+    }
+}
