@@ -98,54 +98,57 @@ fun BrowsePage(
     Box(modifier = modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).layerBackdrop(backdrop))
         CompositionLocalProvider(LocalGlassBackdrop provides backdrop) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 16.dp, bottom = bottomPadding)
+    Column(
+        modifier = Modifier.fillMaxSize()
     ) {
-        // 标题 + 搜索入口
-                item(contentType = "header") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 8.dp)
-                    .statusBarsPadding(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+        // 标题 + 搜索入口（固定在顶部，不随滚动消失）
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.background)
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .statusBarsPadding(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            LiquidIconButton(
+                onClick = onOpenDrawer,
+                backdrop = LocalGlassBackdrop.current,
+                size = 40.dp
             ) {
-                LiquidIconButton(
-                    onClick = onOpenDrawer,
-                    backdrop = LocalGlassBackdrop.current,
-                    size = 40.dp
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Menu,
-                        contentDescription = "Menu",
-                        tint = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-                
-                Text(
-                    text = "浏览",
-                    style = IanMusicTypography.Headline.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onBackground
+                Icon(
+                    imageVector = Icons.Rounded.Menu,
+                    contentDescription = "Menu",
+                    tint = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.size(24.dp)
                 )
-                LiquidIconButton(
-                    onClick = onSearchClick,
-                    backdrop = LocalGlassBackdrop.current,
-                    size = 40.dp
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = "搜索",
-                        tint = IanMusicTheme.extendedColors.textSecondary,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
             }
-            Spacer(modifier = Modifier.height(16.dp))
+
+            Text(
+                text = "浏览",
+                style = IanMusicTypography.Headline.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            LiquidIconButton(
+                onClick = onSearchClick,
+                backdrop = LocalGlassBackdrop.current,
+                size = 40.dp
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = "Search",
+                    tint = IanMusicTheme.extendedColors.textSecondary,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
         }
 
+        Spacer(modifier = Modifier.height(16.dp))
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = bottomPadding)
+        ) {
         // 分类标签 - 语种
                 item(contentType = "category") {
             CategorySection(
@@ -366,6 +369,7 @@ fun BrowsePage(
             }
         }
     }
+    } // Column
         } // CompositionLocalProvider
     } // Box
 }

@@ -302,12 +302,6 @@ fun MainScreen(
         isFullScreenPlayerOpen = false
     }
 
-    // Handle back press for navigation
-    BackHandler(enabled = !isFullScreenPlayerOpen && navBackStack.size > 1) {
-        navBackStack = navBackStack.dropLast(1)
-        currentRoute = navBackStack.last()
-    }
-
     fun navigateTo(route: Screen) {
         if (route == currentRoute) return
         navBackStack = navBackStack + route
@@ -316,6 +310,17 @@ fun MainScreen(
 
     val drawerState = androidx.compose.material3.rememberDrawerState(initialValue = androidx.compose.material3.DrawerValue.Closed)
     val coroutineScope = androidx.compose.runtime.rememberCoroutineScope()
+
+    // Handle back press for drawer: close drawer instead of navigating back
+    BackHandler(enabled = drawerState.isOpen) {
+        coroutineScope.launch { drawerState.close() }
+    }
+
+    // Handle back press for navigation
+    BackHandler(enabled = !isFullScreenPlayerOpen && !drawerState.isOpen && navBackStack.size > 1) {
+        navBackStack = navBackStack.dropLast(1)
+        currentRoute = navBackStack.last()
+    }
 
     androidx.compose.material3.ModalNavigationDrawer(
         drawerState = drawerState,
@@ -337,7 +342,7 @@ fun MainScreen(
                 backdrop = backdrop
             )
         },
-        gesturesEnabled = !isFullScreenPlayerOpen && navBackStack.size == 1
+        gesturesEnabled = !isFullScreenPlayerOpen
     ) {
     Box(modifier = modifier.fillMaxSize().nestedScroll(nestedScrollConnection)) {
         Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
@@ -407,7 +412,13 @@ fun MainScreen(
                                 onSongClick = { song ->
                                     musicPlayerViewModel.playSong(song.title, song.artist, song.albumUrl, song.id, song.mediaMid)
                                 },
-                                onClearHistory = { searchViewModel.clearSearchHistory() }
+                                onClearHistory = { searchViewModel.clearSearchHistory() },
+                                onBack = {
+                                    if (navBackStack.size > 1) {
+                                        navBackStack = navBackStack.dropLast(1)
+                                        currentRoute = navBackStack.last()
+                                    }
+                                }
                             )
                         }
                         is Screen.Library -> {
@@ -415,6 +426,7 @@ fun MainScreen(
                                 libraryViewModel = libraryViewModel,
                                 onSongClick = { song -> musicPlayerViewModel.playSong(song.title, song.artist, song.albumUrl, song.songmid, song.songmid) },
                                 onOpenDrawer = { coroutineScope.launch { drawerState.open() } },
+                                onSearchClick = { navigateTo(Screen.Search) },
                                 onNavigateToPlaylist = { id, name -> navigateTo(Screen.PlaylistDetail(id, name)) },
                                 bottomPadding = bottomNavHeight + paddingValues.calculateBottomPadding()
                             )

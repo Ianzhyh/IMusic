@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material.icons.outlined.Settings
@@ -48,6 +49,7 @@ fun LibraryPage(
     libraryViewModel: LibraryViewModel,
     onSongClick: (PlaylistItem) -> Unit,
     onOpenDrawer: () -> Unit = {},
+    onSearchClick: () -> Unit = {},
     onNavigateToPlaylist: (Long, String) -> Unit,
     bottomPadding: Dp = 0.dp,
     modifier: Modifier = Modifier
@@ -95,8 +97,21 @@ fun LibraryPage(
                         style = IanMusicTypography.Headline.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onBackground
                     )
-                    Spacer(modifier = Modifier.size(40.dp)) // To keep title centered
+                    LiquidIconButton(
+                        onClick = onSearchClick,
+                        backdrop = LocalGlassBackdrop.current,
+                        size = 40.dp
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = "Search",
+                            tint = IanMusicTheme.extendedColors.textSecondary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
                 }
+
+                Spacer(modifier = Modifier.height(16.dp))
 
                 AppleMusicSegmentedControl(
                     tabs = tabs,
