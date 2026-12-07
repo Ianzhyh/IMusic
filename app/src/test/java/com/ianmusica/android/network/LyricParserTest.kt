@@ -205,4 +205,57 @@ class LyricParserTest {
         assertEquals("只应有 1 行有效歌词", 1, result.size)
         assertEquals("有效歌词", result[0].text)
     }
+
+    @Test
+    fun `parse - QRC 含括号歌词绝不泄漏数字时间戳标签且保留真实 endTimeMs`() {
+        val qrc = """
+            [0,4130]背(0,300)叛(300,300) - (600,100)曹(700,300)格(1000,300) ((2960,370)Gary(3330,400) Cao)(3730,400)
+            [18500,3200]雨(18500,500)不(19000,500)停(19500,500)落(20000,600)下(20600,500)来(21100,600)
+        """.trimIndent()
+
+        val result = parser.parse(qrc, null, null)
+
+        assertEquals(2, result.size)
+        assertEquals("背叛 - 曹格 (Gary Cao)", result[0].text)
+        assertTrue("绝不能残留 (2960,370)", !result[0].text.contains("2960"))
+        assertEquals(4130L, result[0].endTimeMs)
+        assertEquals(18500L, result[1].timeMs)
+        assertEquals(21700L, result[1].endTimeMs)
+    }
+
+    @Test
+    fun `parse - QRC 双括号无尾标变体也不泄漏数字标`() {
+        val qrc = "[0,4000]背(0,300)叛(300,300) ((2960,370)Gary Cao)"
+        val result = parser.parse(qrc, null, null)
+
+        assertEquals(1, result.size)
+        assertEquals("背叛 (Gary Cao)", result[0].text)
+        assertTrue("绝不能残留时间戳", !result[0].text.contains("2960"))
+    }
+
+    @Test
+    fun `parse - QRC 支持 offset 头部偏移`() {
+        val qrc = """
+            [offset:500]
+            [2000,1500]测(2000,700)试(2700,800)
+        """.trimIndent()
+        val result = parser.parse(qrc, null, null)
+        assertEquals(1, result.size)
+        assertEquals(1500L, result[0].timeMs)
+        assertEquals(3000L, result[0].endTimeMs)
+    }
+
+    @Test
+    fun `parse - 纯 LRC 空白时间戳记录上一句结束时间以识别间奏`() {
+        val lrc = """
+            [00:10.00]第一句
+            [00:14.00]
+            [00:25.00]间奏后的第二句
+        """.trimIndent()
+        val result = parser.parse(null, lrc, null)
+        assertEquals(2, result.size)
+        assertEquals(10_000L, result[0].timeMs)
+        assertEquals(14_000L, result[0].endTimeMs)
+        assertEquals(25_000L, result[1].timeMs)
+    }
 }

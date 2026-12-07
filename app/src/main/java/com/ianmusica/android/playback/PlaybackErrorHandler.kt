@@ -12,7 +12,11 @@ class PlaybackErrorHandler @Inject constructor() {
         data class Retry(val message: String, val delayMs: Long) : Action()
         /** 显示错误消息，并在 [hasMore] 为 true 时跳到下一首。 */
         data class SkipToNext(val message: String, val hasMore: Boolean) : Action()
+        /** 显示错误消息，并停止播放（连续跳过已达上限，避免无限跳歌循环）。 */
+        data class Stop(val message: String) : Action()
     }
+
+    private var consecutiveSkips = 0
 
     fun handle(error: PlaybackException, hasMore: Boolean): Action {
         return when (error.errorCode) {
@@ -24,14 +28,29 @@ class PlaybackErrorHandler @Inject constructor() {
 
             PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
             PlaybackException.ERROR_CODE_DECODING_FAILED ->
-                Action.SkipToNext(message = "该歌曲格式不支持，已跳过", hasMore = hasMore)
+                if (consecutiveSkips >= MAX_CONSECUTIVE_SKIPS) {
+                    Action.Stop(message = "连续多首歌曲无法播放，已停止")
+                } else {
+                    consecutiveSkips++
+                    Action.SkipToNext(message = "该歌曲格式不支持，已跳过", hasMore = hasMore)
+                }
 
             else ->
-                Action.SkipToNext(message = "播放出错: ${error.message}", hasMore = hasMore)
+                if (consecutiveSkips >= MAX_CONSECUTIVE_SKIPS) {
+                    Action.Stop(message = "连续多次播放出错，已停止")
+                } else {
+                    consecutiveSkips++
+                    Action.SkipToNext(message = "播放出错: ${error.message}", hasMore = hasMore)
+                }
         }
+    }
+
+    fun resetSkipCounter() {
+        consecutiveSkips = 0
     }
 
     companion object {
         const val NETWORK_RETRY_DELAY_MS = 3000L
+        const val MAX_CONSECUTIVE_SKIPS = 5
     }
 }

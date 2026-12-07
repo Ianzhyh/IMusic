@@ -2,40 +2,130 @@
 
 package com.ianmusica.android
 
+import android.graphics.Color as AndroidColor
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowInsetsController
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ianmusica.android.data.AppPreferences
 import com.ianmusica.android.theme.IanMusicTheme
+import com.ianmusica.android.theme.ThemeColorController
 import com.ianmusica.android.ui.main.MainScreen
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.runtime.getValue
-import androidx.compose.foundation.isSystemInDarkTheme
-
 import dagger.hilt.android.AndroidEntryPoint
+import io.github.neoruaa.glasmio.glass.render.configureGlassDynamicRange
 import javax.inject.Inject
+
+/** 允许全屏播放页或彩色深色页临时覆盖状态栏深浅图标。 */
+val LocalStatusBarDarkSetter = staticCompositionLocalOf<(Boolean?) -> Unit> { {} }
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
   @Inject lateinit var appPreferences: AppPreferences
+  @Inject lateinit var themeColorController: ThemeColorController
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     requestHighRefreshRate()
+    requestNotificationPermissionIfNeeded()
 
-    enableEdgeToEdge()
+    // 配置 Glasmio 光学动态范围（标准 SDR 玻璃，防止高光过曝）
+    runCatching { configureGlassDynamicRange(window, hdrEnabled = false) }
+
+    val transparent = AndroidColor.TRANSPARENT
+    enableEdgeToEdge(
+      statusBarStyle = SystemBarStyle.auto(transparent, transparent),
+      navigationBarStyle = SystemBarStyle.auto(transparent, transparent),
+    )
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      window.attributes = window.attributes.apply {
+        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+      }
+    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      window.attributes = window.attributes.apply {
+        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+      }
+    }
 
     setContent {
       val themeMode by appPreferences.themeModeFlow.collectAsStateWithLifecycle(initialValue = "system")
+      val systemDark = isSystemInDarkTheme()
       val darkTheme = when (themeMode) {
         "dark" -> true
         "light" -> false
-        else -> isSystemInDarkTheme()
+        else -> systemDark
       }
 
-      IanMusicTheme(darkTheme = darkTheme) {
-        MainScreen()
+      var statusBarDarkOverride by remember { mutableStateOf<Boolean?>(null) }
+      val statusBarDark = statusBarDarkOverride ?: darkTheme
+      val configuration = LocalConfiguration.current
+      val insetsController = remember(window) {
+        WindowInsetsControllerCompat(window, window.decorView)
+      }
+
+      DisposableEffect(window, configuration, darkTheme) {
+        enableEdgeToEdge(
+          statusBarStyle = SystemBarStyle.auto(transparent, transparent) { statusBarDark },
+          navigationBarStyle = SystemBarStyle.auto(transparent, transparent) { darkTheme },
+        )
+        @Suppress("DEPRECATION")
+        run {
+          window.statusBarColor = transparent
+          window.navigationBarColor = transparent
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.navigationBarDividerColor = transparent
+          }
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+          }
+        }
+        onDispose {}
+      }
+
+      DisposableEffect(window, insetsController, configuration, darkTheme, statusBarDark) {
+        insetsController.isAppearanceLightStatusBars = !statusBarDark
+        insetsController.isAppearanceLightNavigationBars = !darkTheme
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+          val lightMask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+          window.insetsController?.setSystemBarsAppearance(
+            if (statusBarDark) 0 else lightMask,
+            lightMask,
+          )
+        }
+        onDispose {}
+      }
+
+      // 动态主色与全局玻璃材质：由封面调色板与设置实时驱动
+      val themeColor by themeColorController.themeColorFlow.collectAsStateWithLifecycle()
+      val glassEffectMode by appPreferences.glassEffectModeFlow.collectAsStateWithLifecycle(
+        initialValue = com.ianmusica.android.domain.GlassEffectMode.DEFAULT,
+      )
+      val glassAppearance = remember(glassEffectMode) { glassEffectMode.toGlassAppearance() }
+
+      CompositionLocalProvider(
+        LocalStatusBarDarkSetter provides { override -> statusBarDarkOverride = override }
+      ) {
+        IanMusicTheme(
+          darkTheme = darkTheme,
+          themeColor = themeColor,
+          glassAppearance = glassAppearance,
+        ) {
+          MainScreen()
+        }
       }
     }
   }
@@ -47,10 +137,28 @@ class MainActivity : ComponentActivity() {
     requestHighRefreshRate()
   }
 
+  /**
+   * Android 13+ 播放通知需要 POST_NOTIFICATIONS 运行时授权，
+   * 否则系统通知栏完全不显示媒体控制卡片（targetSdk 35 下必然触发）。
+   */
+  private fun requestNotificationPermissionIfNeeded() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+    val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+      this,
+      android.Manifest.permission.POST_NOTIFICATIONS
+    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    if (granted) return
+    notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+  }
+
+  private val notificationPermissionLauncher =
+    registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) {
+      // 结果不影响播放
+    }
+
   private fun requestHighRefreshRate() {
-    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
       val display = this.display ?: return
-      // 优先选 >=120Hz 中刷新率最低的模式(省电),否则选最高刷新率模式
       val targetMode = display.supportedModes
         .filter { it.refreshRate >= 119f }
         .minByOrNull { it.refreshRate }

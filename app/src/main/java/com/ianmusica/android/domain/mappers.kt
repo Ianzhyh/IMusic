@@ -5,6 +5,10 @@ fun Song.toPlaylistItem() = PlaylistItem(
     title = title,
     artist = artist,
     albumUrl = albumUrl,
-    streamUrl = "",
-    mediaMid = mediaMid
+    // 本地音乐把 content:// URI 带进队列，MediaUriResolver 会据此走本地播放路径
+    streamUrl = localUri,
+    mediaMid = mediaMid,
+    playCount = 0,
+    artistId = artistId,
+    albumName = albumName,
 )

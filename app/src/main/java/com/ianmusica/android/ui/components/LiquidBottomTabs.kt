@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import com.ianmusica.android.theme.IanMusicTheme
+import com.ianmusica.android.theme.MelodixColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -38,17 +40,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastCoerceIn
 import androidx.compose.ui.util.fastRoundToInt
 import androidx.compose.ui.util.lerp
-import com.kyant.backdrop.Backdrop
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import com.kyant.backdrop.drawBackdrop
-import com.kyant.backdrop.effects.blur
-import com.kyant.backdrop.effects.lens
-import com.kyant.backdrop.effects.vibrancy
-import com.kyant.backdrop.highlight.Highlight
-import com.kyant.backdrop.shadow.InnerShadow
-import com.kyant.backdrop.shadow.Shadow
+import io.github.neoruaa.glasmio.glass.render.Backdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCombinedBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
+import io.github.neoruaa.glasmio.glass.render.drawBackdrop
+import io.github.neoruaa.glasmio.glass.render.effects.lens
+import io.github.neoruaa.glasmio.glass.render.highlight.Highlight
+import io.github.neoruaa.glasmio.glass.render.shadow.InnerShadow
+import io.github.neoruaa.glasmio.glass.render.shadow.Shadow
 import com.ianmusica.android.ui.components.utils.DampedDragAnimation
 import com.ianmusica.android.ui.components.utils.InteractiveHighlight
 import kotlinx.coroutines.flow.collectLatest
@@ -67,10 +67,10 @@ fun LiquidBottomTabs(
     content: @Composable RowScope.() -> Unit
 ) {
     val isLightTheme = MaterialTheme.colorScheme.surface.luminance() >= 0.5f
-    val accentColor = Color(0xFFEC4899)
+    // 激活指示器用动态主色（对齐桌面端 --color-primary），而非固定粉色
+    val accentColor = IanMusicTheme.primary
     val containerColor =
-        if (isLightTheme) Color(0xFFFAFAFA).copy(0.4f)
-        else Color(0xFF121212).copy(0.4f)
+        if (isLightTheme) MelodixColors.LightGlassContainer else MelodixColors.GlassContainer
 
     val tabsBackdrop = rememberLayerBackdrop()
 
@@ -165,23 +165,19 @@ fun LiquidBottomTabs(
                 .graphicsLayer {
                     translationX = panelOffset
                 }
-                .drawBackdrop(
+                .glassSurface(
                     backdrop = backdrop,
-                    shape = { RoundedCornerShape(50) },
-                    effects = {
-                        vibrancy()
-                        blur(8f.dp.toPx())
-                        lens(24f.dp.toPx(), 24f.dp.toPx())
-                    },
+                    shape = RoundedCornerShape(50),
+                    role = GlassRole.Bar,
+                    tint = containerColor,
+                    edgeLight = false,
                     layerBlock = {
                         val progress = dampedDragAnimation.pressProgress
                         val scale = lerp(1f, 1f + 16f.dp.toPx() / size.width, progress)
                         scaleX = scale
                         scaleY = scale
-                    },
-                    onDrawSurface = { drawRect(containerColor) }
+                    }
                 )
-                .then(interactiveHighlight.modifier)
                 .height(64f.dp)
                 .fillMaxWidth()
                 .padding(4f.dp),
@@ -202,25 +198,14 @@ fun LiquidBottomTabs(
                     .graphicsLayer {
                         translationX = panelOffset
                     }
-                    .drawBackdrop(
+                    .glassSurface(
                         backdrop = backdrop,
-                        shape = { RoundedCornerShape(50) },
-                        effects = {
-                            val progress = dampedDragAnimation.pressProgress
-                            vibrancy()
-                            blur(8f.dp.toPx())
-                            lens(
-                                24f.dp.toPx() * progress,
-                                24f.dp.toPx() * progress
-                            )
-                        },
-                        highlight = {
-                            val progress = dampedDragAnimation.pressProgress
-                            Highlight.Default.copy(alpha = progress)
-                        },
-                        onDrawSurface = { drawRect(containerColor) }
+                        shape = RoundedCornerShape(50),
+                        role = GlassRole.Bar,
+                        pressProgress = { dampedDragAnimation.pressProgress },
+                        tint = containerColor,
+                        edgeLight = false
                     )
-                    .then(interactiveHighlight.modifier)
                     .height(56f.dp)
                     .fillMaxWidth()
                     .padding(horizontal = 4f.dp)
@@ -240,6 +225,8 @@ fun LiquidBottomTabs(
                 }
                 .then(interactiveHighlight.gestureModifier)
                 .then(dampedDragAnimation.modifier)
+                // 药丸按 git 备份原样恢复：透镜（无模糊，仅折射放大）+ 按压镜面光 + 按压阴影。
+                // 它是"透镜"不是磨砂玻璃，所以不走 glassSurface 的模糊配方。
                 .drawBackdrop(
                     backdrop = rememberCombinedBackdrop(backdrop, tabsBackdrop),
                     shape = { RoundedCornerShape(50) },
@@ -283,6 +270,7 @@ fun LiquidBottomTabs(
                         drawRect(Color.Black.copy(alpha = 0.03f * progress))
                     }
                 )
+                .glassPressGlow(RoundedCornerShape(50), { dampedDragAnimation.pressProgress }, { null })
                 .height(56f.dp)
                 .fillMaxWidth(1f / tabsCount)
         )

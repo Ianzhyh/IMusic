@@ -1,4 +1,4 @@
-package com.ianmusica.android.playback
+﻿package com.ianmusica.android.playback
 
 import androidx.media3.common.C
 import androidx.media3.exoplayer.audio.TeeAudioProcessor
@@ -72,10 +72,24 @@ class VisualizerProcessor @Inject constructor(
     private var targetTreble = 0f
     private var targetEnergy = 0f
 
-    init {
-        processorScope.launch {
+    // 平滑循环只在「有消费者 + 正在播放」时跑。
+    //
+    // 旧实现是 init 里直接 while(true) + delay(16)：只要 Service 建起来就常驻 60fps
+    // 唤醒 + 两个 StateFlow 每秒 120 次写。即便没人读 audioSpectrumFlow、
+    // 即便播放已暂停，也照跑不误 —— 冷启动时这段是纯浪费的 CPU 唤醒源。
+    private var smoothingJob: kotlinx.coroutines.Job? = null
+    private val tickIntervalMs = 33L
+
+    /** 由 [IanMusicService] 在播放状态变化时调用；重复调用安全。 */
+    fun setActive(active: Boolean) {
+        if (active) startSmoothing() else stopSmoothing()
+    }
+
+    private fun startSmoothing() {
+        if (smoothingJob?.isActive == true) return
+        smoothingJob = processorScope.launch {
             while (true) {
-                delay(16) // ~60fps tick
+                delay(tickIntervalMs)
                 val current = _audioSpectrum.value
 
                 fun smooth(currentVal: Float, targetVal: Float): Float {
@@ -104,6 +118,18 @@ class VisualizerProcessor @Inject constructor(
                 targetEnergy = (targetEnergy - 0.015f).coerceAtLeast(0f)
             }
         }
+    }
+
+    private fun stopSmoothing() {
+        smoothingJob?.cancel()
+        smoothingJob = null
+        // 停下时把谱线归零，避免暂停后画面停在最后一帧的峰值上
+        _audioSpectrum.value = AudioSpectrum()
+        _rhythmEnergy.value = 0f
+        targetBass = 0f
+        targetMid = 0f
+        targetTreble = 0f
+        targetEnergy = 0f
     }
 
     override fun flush(sampleRateHz: Int, channelCount: Int, encoding: Int) {

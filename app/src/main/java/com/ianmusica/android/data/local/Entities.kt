@@ -1,5 +1,6 @@
 package com.ianmusica.android.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 import androidx.room.Embedded
@@ -12,6 +13,7 @@ data class SongEntity(
     val title: String,
     val artist: String,
     val albumUrl: String,
+    val playCount: Int = 0,
     val addedAt: Long = System.currentTimeMillis()
 )
 
@@ -20,7 +22,21 @@ data class PlaylistEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
     val isSystemPlaylist: Boolean = false, // true for "Favorites" and "Recent"
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    /**
+     * 该本地歌单在 QQ 音乐云端对应的自建歌单 `dirId`（0 = 尚未绑定）。
+     *
+     * 用途：本地新建歌单时会同步在云端建一份，把 dirId 记下来，之后每次往本地歌单加/删歌
+     * 才能把同样的变更写回云端；否则云端那份会永远是个空壳。
+     *
+     * `defaultValue` 必须显式声明：迁移用 `ALTER TABLE ADD COLUMN ... NOT NULL DEFAULT`，
+     * 只有实体上声明了同样的默认值，Room 升级库与新装库的 `TableInfo` 才会逐字段一致。
+     */
+    @ColumnInfo(defaultValue = "0")
+    val cloudDirId: Int = 0,
+    /** 对应云端歌单的 `dissId`（展示/跳转用，空串 = 未绑定）。 */
+    @ColumnInfo(defaultValue = "''")
+    val cloudDissId: String = "",
 )
 
 data class PlaylistWithCover(
@@ -64,4 +80,37 @@ data class StreamUrlCache(
     val url: String,
     val quality: String,
     val fetchedAt: Long = System.currentTimeMillis()
+)
+
+/**
+ * 待写回 QQ 音乐云端「我喜欢」的红心变更队列（离线 / 网络异常 / 凭据过期时的落盘缓冲）。
+ *
+ * 语义：同一 songmid 只保留**最后一次**用户意图（`OnConflictStrategy.REPLACE`），
+ * 因此「点了又取消」不会在队列里留下两条互相抵消的记录。
+ * `attempts` 用于指数退避与放弃判定，避免一条永远失败的歌把队列彻底堵死。
+ */
+@Entity(tableName = "pending_like_sync")
+data class PendingLikeSyncEntity(
+    @PrimaryKey val songmid: String,
+    val liked: Boolean,
+    val attempts: Int = 0,
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+/**
+ * 已下载（离线）的歌曲，对齐桌面端 DownloadPanel 的下载索引。
+ *
+ * 音频字节存在 `filesDir/downloads/{songmid}.audio`，这里只存元数据与文件信息；
+ * 播放时由 `MediaUriResolver` 走 `file://` 本地路径，不经过网络与流媒体缓存。
+ */
+@Entity(tableName = "downloaded_songs")
+data class DownloadedSongEntity(
+    @PrimaryKey val songmid: String,
+    val title: String,
+    val artist: String,
+    val albumUrl: String,
+    val mediaMid: String = "",
+    val filePath: String,
+    val sizeBytes: Long = 0L,
+    val downloadedAt: Long = System.currentTimeMillis()
 )

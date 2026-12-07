@@ -6,25 +6,21 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 /**
- * 全屏播放器的统一拖拽手势 Modifier。
- *
- * 封装下拽关闭、左右滑切换歌曲的逻辑，依赖外部传入的三个 Animatable
- * 来驱动 UI 偏移（dragOffsetX 用于左右滑动过渡，dragOffsetY/pageOffsetY
- * 用于下拽关闭动画）。
- *
- * @param dragOffsetX 横向拖拽偏移（切换歌曲时的滑动过渡）
- * @param dragOffsetY 纵向拖拽偏移
- * @param pageOffsetY 整页纵向偏移（用于下拽关闭时的页面下沉）
- * @param onCollapse 下拽关闭回调
- * @param onSkipNext 左滑下一首回调
- * @param onSkipPrevious 右滑上一首回调
+ * 全屏播放器的统一拖拽手势 Modifier：
+ * - 向下拖拽直接驱动外层液态壳体收缩进度（[onVerticalDragProgress] / [onVerticalDragEnd]），
+ *   跟手缩回 Mini 播放器真实胶囊位置与圆角，零松手闪回跳帧；
+ * - 左右滑动切换上一首 / 下一首，松手按物理弹簧顺滑回位。
  */
 @Composable
 fun rememberPlayerDragGestures(
@@ -33,68 +29,108 @@ fun rememberPlayerDragGestures(
     pageOffsetY: Animatable<Float, *>,
     onCollapse: () -> Unit,
     onSkipNext: () -> Unit,
-    onSkipPrevious: () -> Unit
+    onSkipPrevious: () -> Unit,
+    onVerticalDragProgress: ((draggedDownPx: Float) -> Unit)? = null,
+    onVerticalDragEnd: ((totalDragDownPx: Float, velocityY: Float) -> Unit)? = null,
 ): Modifier {
     val coroutineScope = rememberCoroutineScope()
+    val currentOnCollapse by rememberUpdatedState(onCollapse)
+    val currentOnSkipNext by rememberUpdatedState(onSkipNext)
+    val currentOnSkipPrevious by rememberUpdatedState(onSkipPrevious)
+    val currentOnVerticalProgress by rememberUpdatedState(onVerticalDragProgress)
+    val currentOnVerticalEnd by rememberUpdatedState(onVerticalDragEnd)
+
     return Modifier.pointerInput(Unit) {
         var isDragging = false
+        var dragAxis = 0 // 0=未定 1=横向切歌 2=纵向收折
         var totalDragX = 0f
         var totalDragY = 0f
+        val velocityTracker = VelocityTracker()
 
         detectDragGestures(
-            onDragStart = { isDragging = true },
+            onDragStart = {
+                isDragging = true
+                dragAxis = 0
+                totalDragX = 0f
+                totalDragY = 0f
+                velocityTracker.resetTracking()
+            },
             onDragEnd = {
                 if (!isDragging) return@detectDragGestures
                 isDragging = false
+                val axis = dragAxis
+                val dx = totalDragX
+                val dy = totalDragY
+                val velocityY = velocityTracker.calculateVelocity().y
+                dragAxis = 0
+                totalDragX = 0f
+                totalDragY = 0f
+
+                if (axis == 2 && currentOnVerticalEnd != null) {
+                    currentOnVerticalEnd?.invoke(dy.coerceAtLeast(0f), velocityY)
+                    coroutineScope.launch {
+                        dragOffsetX.snapTo(0f)
+                        dragOffsetY.snapTo(0f)
+                    }
+                    return@detectDragGestures
+                }
+
                 coroutineScope.launch {
-                    val dx = totalDragX
-                    val dy = totalDragY
-                    if (dy > 200f && abs(dy) > abs(dx)) {
-                        // 向下滑动：关闭
-                        onCollapse()
+                    if (axis == 2 && (dy > 200f || velocityY > 900f)) {
+                        currentOnCollapse()
                         dragOffsetY.snapTo(0f)
                         pageOffsetY.snapTo(0f)
-                    } else if (dx < -150f && abs(dx) > abs(dy)) {
-                        // 向左滑动：下一首
-                        dragOffsetX.animateTo(-1000f, tween(200))
-                        onSkipNext()
-                        dragOffsetX.snapTo(1000f)
-                        dragOffsetX.animateTo(0f, spring(stiffness = Spring.StiffnessLow))
-                    } else if (dx > 150f && abs(dx) > abs(dy)) {
-                        // 向右滑动：上一首
-                        dragOffsetX.animateTo(1000f, tween(200))
-                        onSkipPrevious()
-                        dragOffsetX.snapTo(-1000f)
-                        dragOffsetX.animateTo(0f, spring(stiffness = Spring.StiffnessLow))
+                    } else if (axis == 1 && dx < -140f) {
+                        dragOffsetX.animateTo(-900f, tween(170))
+                        currentOnSkipNext()
+                        dragOffsetX.snapTo(900f)
+                        dragOffsetX.animateTo(0f, SpringPresets.liquidSheet())
+                    } else if (axis == 1 && dx > 140f) {
+                        dragOffsetX.animateTo(900f, tween(170))
+                        currentOnSkipPrevious()
+                        dragOffsetX.snapTo(-900f)
+                        dragOffsetX.animateTo(0f, SpringPresets.liquidSheet())
                     } else {
-                        // 回弹
-                        launch { dragOffsetX.animateTo(0f, spring()) }
-                        launch { dragOffsetY.animateTo(0f, spring()) }
-                        launch { pageOffsetY.animateTo(0f, spring()) }
+                        launch { dragOffsetX.animateTo(0f, SpringPresets.liquidDroplet()) }
+                        launch { dragOffsetY.animateTo(0f, SpringPresets.liquidDroplet()) }
+                        launch { pageOffsetY.animateTo(0f, SpringPresets.liquidSheet()) }
                     }
-                    totalDragX = 0f
-                    totalDragY = 0f
                 }
             },
             onDragCancel = {
+                val axis = dragAxis
                 isDragging = false
+                dragAxis = 0
                 totalDragX = 0f
                 totalDragY = 0f
-                coroutineScope.launch {
-                    launch { dragOffsetX.animateTo(0f, spring()) }
-                    launch { dragOffsetY.animateTo(0f, spring()) }
-                    launch { pageOffsetY.animateTo(0f, spring()) }
+                if (axis == 2 && currentOnVerticalEnd != null) {
+                    currentOnVerticalEnd?.invoke(0f, 0f)
                 }
-            }
+                coroutineScope.launch {
+                    launch { dragOffsetX.animateTo(0f, SpringPresets.liquidDroplet()) }
+                    launch { dragOffsetY.animateTo(0f, SpringPresets.liquidDroplet()) }
+                    launch { pageOffsetY.animateTo(0f, SpringPresets.liquidSheet()) }
+                }
+            },
         ) { change, dragAmount ->
             change.consume()
+            velocityTracker.addPointerInputChange(change)
             totalDragX += dragAmount.x
             totalDragY += dragAmount.y
+            if (dragAxis == 0 && (abs(totalDragX) > 10f || abs(totalDragY) > 10f)) {
+                dragAxis = if (abs(totalDragY) >= abs(totalDragX)) 2 else 1
+            }
             coroutineScope.launch {
-                dragOffsetX.snapTo(dragOffsetX.value + dragAmount.x)
-                dragOffsetY.snapTo(dragOffsetY.value + dragAmount.y)
-                if (abs(totalDragY) > abs(totalDragX)) {
-                    pageOffsetY.snapTo((pageOffsetY.value + dragAmount.y).coerceAtLeast(0f))
+                if (dragAxis == 2) {
+                    val liveHook = currentOnVerticalProgress
+                    if (liveHook != null) {
+                        liveHook(totalDragY.coerceAtLeast(0f))
+                    } else {
+                        dragOffsetY.snapTo(totalDragY.coerceAtLeast(0f))
+                        pageOffsetY.snapTo(totalDragY.coerceAtLeast(0f))
+                    }
+                } else if (dragAxis == 1) {
+                    dragOffsetX.snapTo(totalDragX)
                 }
             }
         }

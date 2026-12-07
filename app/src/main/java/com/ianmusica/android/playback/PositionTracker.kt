@@ -15,14 +15,20 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * 以 8ms 间隔轮询播放器当前位置并暴露为 StateFlow。
+ * 轮询播放器当前位置并暴露为 StateFlow。
+ *
+ * 间隔取 **16ms（≈60Hz）**：之前是 8ms（125Hz），超过了任何屏幕的刷新率 ——
+ * 多出来的那次更新只会让所有 `collectAsStateWithLifecycle()` 的消费方
+ * （播放页 3 处 + 迷你播放器 1 处）多重组一次，纯粹浪费帧预算，
+ * 表现就是歌词/进度条「不丝滑」。16ms 与 60Hz 对齐，
+ * 120Hz 屏由 UI 层的插值动画补足视觉平滑度。
  */
 @Singleton
 class PositionTracker @Inject constructor(
     @ApplicationScope scope: CoroutineScope
 ) {
     companion object {
-        private const val POSITION_POLLING_INTERVAL_MS = 8L
+        private const val POSITION_POLLING_INTERVAL_MS = 16L
     }
 
     // 复用 ApplicationScope 的 SupervisorJob，仅覆盖 Dispatcher 为 Main（轮询需在主线程读 player.currentPosition）
@@ -38,7 +44,12 @@ class PositionTracker @Inject constructor(
         pollingJob = scope.launch {
             while (isActive) {
                 delay(POSITION_POLLING_INTERVAL_MS)
-                _positionFlow.value = player.currentPosition.coerceAtLeast(0)
+                val position = player.currentPosition.coerceAtLeast(0)
+                // 只在真正变化时写入：暂停/拖动时会连续读到同一个值，
+                // StateFlow 虽然会去重，但省掉一次赋值与派发也是有意义的
+                if (_positionFlow.value != position) {
+                    _positionFlow.value = position
+                }
             }
         }
         return _positionFlow

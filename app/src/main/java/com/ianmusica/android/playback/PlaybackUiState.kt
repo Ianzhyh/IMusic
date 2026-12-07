@@ -10,6 +10,8 @@ data class PlaybackUiState(
     val isBuffering: Boolean = false,
     val currentTitle: String = "",
     val currentArtist: String = "",
+    val currentArtistId: String = "",
+    val currentAlbumName: String = "",
     val currentAlbumUrl: String = "",
     val currentSongmid: String = "",
     val durationMs: Long = 0,
@@ -21,5 +23,5 @@ data class PlaybackUiState(
     val lyrics: List<LyricLine> = emptyList(),
     val lyricsLoading: Boolean = false,
     val isFavorite: Boolean = false,
-    val audioQualityLabel: String = "无损"
+    val audioQualityLabel: String = ""
 )

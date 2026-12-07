@@ -1,242 +1,193 @@
 package com.ianmusica.android.ui.main
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.os.Build
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.togetherWith
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.util.lerp
+import androidx.compose.ui.zIndex
+import coil.compose.AsyncImage
+import com.kyant.capsule.ContinuousRoundedRectangle
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.ianmusica.android.LocalStatusBarDarkSetter
+import com.ianmusica.android.R
 import com.ianmusica.android.domain.PlaylistItem
-import kotlinx.coroutines.launch
-import com.ianmusica.android.domain.*
+import com.ianmusica.android.domain.Song
+import com.ianmusica.android.domain.toPlaylistItem
 import com.ianmusica.android.navigation.Screen
 import com.ianmusica.android.playback.MusicPlayerViewModel
-import com.ianmusica.android.playback.PlaybackUiState
-import com.ianmusica.android.theme.Spacing
 import com.ianmusica.android.ui.browse.BrowsePage
 import com.ianmusica.android.ui.components.AddToPlaylistDialog
+import com.ianmusica.android.ui.components.AppToastHost
+import com.ianmusica.android.ui.components.AppToastManager
 import com.ianmusica.android.ui.components.BottomNavItems
-import com.ianmusica.android.ui.components.FloatingOrb
-import com.ianmusica.android.ui.components.LiquidBottomTab
-import com.ianmusica.android.ui.components.LiquidBottomTabs
+import com.ianmusica.android.ui.components.CommentSheet
+import com.ianmusica.android.ui.components.IanBottomBarHorizontalPadding
+import com.ianmusica.android.ui.components.IanMiniPlayerArtworkCornerRadius
+import com.ianmusica.android.ui.components.IanMiniPlayerHeight
+import com.ianmusica.android.ui.components.IanMiniPlayerInlineVerticalTravel
+import com.ianmusica.android.ui.components.IanNavigationBarBottomMargin
+import com.ianmusica.android.ui.components.IanNavigationBarHeight
+import com.ianmusica.android.ui.components.IanNavigationBarSurfaceHeight
+import com.ianmusica.android.ui.components.IanNavigationViewportHost
 import com.ianmusica.android.ui.components.LocalGlassBackdrop
+import com.ianmusica.android.ui.components.LocalPreviousTopBarSlotCount
+import com.ianmusica.android.ui.components.LocalIanNavigationViewportHost
+import com.ianmusica.android.ui.components.LocalSongActions
+import com.ianmusica.android.ui.components.MiniPlayerChromeHint
 import com.ianmusica.android.ui.components.PlayerOptionsBottomSheet
 import com.ianmusica.android.ui.components.QueueBottomSheet
+import com.ianmusica.android.ui.components.SleepTimerDialog
+import com.ianmusica.android.ui.components.SongActionsHost
+import com.ianmusica.android.ui.components.SongInfoBottomSheet
+import com.ianmusica.android.ui.components.SpringPresets
+import com.ianmusica.android.ui.components.prewarmMeshAlbum
+import com.ianmusica.android.ui.components.rememberIanNavigationScrollState
+import com.ianmusica.android.ui.components.rememberMiniPlayerChromeMotion
+import com.ianmusica.android.ui.components.rememberWindowWidthSizeClass
+import com.ianmusica.android.ui.components.shouldUseTabletLayout
+import com.ianmusica.android.ui.downloads.DownloadsPage
+import com.ianmusica.android.ui.downloads.DownloadsViewModel
 import com.ianmusica.android.ui.library.LibraryPage
+import com.ianmusica.android.ui.library.LibrarySection
 import com.ianmusica.android.ui.library.LibraryViewModel
+import com.ianmusica.android.ui.library.LocalMusicViewModel
 import com.ianmusica.android.ui.library.PlaylistDetailPage
+import com.ianmusica.android.ui.listen.AlbumArtistViewModel
+import com.ianmusica.android.ui.listen.AlbumDetailPage
+import com.ianmusica.android.ui.listen.ArtistDetailPage
 import com.ianmusica.android.ui.listen.HomeUiState
 import com.ianmusica.android.ui.listen.HomeViewModel
 import com.ianmusica.android.ui.listen.ListenNowPage
 import com.ianmusica.android.ui.listen.OnlinePlaylistDetailPage
 import com.ianmusica.android.ui.search.SearchPage
 import com.ianmusica.android.ui.search.SearchViewModel
+import com.ianmusica.android.ui.settings.AccountProfilePage
 import com.ianmusica.android.ui.settings.SettingsPage
-import com.kyant.backdrop.backdrops.LayerBackdrop
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-
-@Composable
-fun BoxScope.FloatingBottomBarArea(
-    isFullScreenPlayerOpen: Boolean,
-    currentRoute: Screen,
-    playbackState: PlaybackUiState,
-    musicPlayerViewModel: MusicPlayerViewModel,
-    isFloating: Boolean,
-    floatingProgress: Float,
-    onResetFloating: () -> Unit,
-    onNavChange: (List<Screen>, Screen) -> Unit,
-    onExpandPlayer: () -> Unit,
-    backdrop: LayerBackdrop
-) {
-    AnimatedVisibility(
-        visible = !isFullScreenPlayerOpen && currentRoute.showsMiniPlayer,
-        enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
-        exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
-        modifier = Modifier.align(Alignment.BottomCenter)
-    ) {
-        val hasMiniPlayer = !isFullScreenPlayerOpen && playbackState.currentTitle.isNotBlank()
-        val showBottomNav = currentRoute.showsBottomNav
-        val bottomNavProgress by androidx.compose.animation.core.animateFloatAsState(
-            targetValue = if (showBottomNav) 1f else 0f,
-            animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.8f, stiffness = 400f),
-            label = "bottomNavProgress"
-        )
-
-        val onTabSelected: (Screen) -> Unit = { screen ->
-            onNavChange(emptyList(), screen)
-        }
-        val currentItem = BottomNavItems.find { it.route == currentRoute } ?: BottomNavItems.first()
-
-        androidx.compose.ui.layout.Layout(
-            content = {
-                Box(modifier = Modifier.layoutId("tabs").graphicsLayer {
-                    alpha = (1f - floatingProgress) * bottomNavProgress
-                }) {
-                    LiquidBottomTabs(
-                        selectedTabIndex = { BottomNavItems.indexOfFirst { it.route == currentRoute } },
-                        onTabSelected = { index -> onTabSelected(BottomNavItems[index].route) },
-                        backdrop = backdrop,
-                        tabsCount = BottomNavItems.size,
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        BottomNavItems.forEach { item ->
-                            LiquidBottomTab(onClick = { onTabSelected(item.route) }) {
-                                Icon(imageVector = item.selectedIcon, contentDescription = item.title, tint = MaterialTheme.colorScheme.onSurface)
-                                Text(text = item.title, color = MaterialTheme.colorScheme.onSurface)
-                            }
-                        }
-                    }
-                }
-                Box(modifier = Modifier.layoutId("orb").graphicsLayer {
-                    alpha = floatingProgress * bottomNavProgress
-                    scaleX = 0.8f + 0.2f * floatingProgress
-                    scaleY = 0.8f + 0.2f * floatingProgress
-                }) {
-                    FloatingOrb(
-                        icon = currentItem.selectedIcon,
-                        onClick = onResetFloating,
-                        backdrop = backdrop
-                    )
-                }
-                if (hasMiniPlayer) {
-                    Box(modifier = Modifier.layoutId("miniPlayer")) {
-                        MiniPlayerBar(
-                            viewModel = musicPlayerViewModel,
-                            onExpand = onExpandPlayer,
-                            backdrop = backdrop,
-                            modifier = Modifier
-                        )
-                    }
-                }
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 8.dp)
-                .padding(bottom = 8.dp)
-        ) { measurables, constraints ->
-            val tabsMeasurable = measurables.find { it.layoutId == "tabs" }
-            val orbMeasurable = measurables.find { it.layoutId == "orb" }
-            val playerMeasurable = measurables.find { it.layoutId == "miniPlayer" }
-
-            val tabsHeightPx = 72.dp.roundToPx()
-            val orbSizePx = 64.dp.roundToPx()
-            val spacingPx = 8.dp.roundToPx()
-            val playerPaddingPx = 8.dp.roundToPx() // Spacer between player and tabs in expanded mode
-
-            val expandedTabsWidth = constraints.maxWidth
-            val floatingTabsWidth = orbSizePx
-            val currentTabsWidth = lerp(expandedTabsWidth.toFloat(), floatingTabsWidth.toFloat(), floatingProgress).toInt()
-
-            val tabsPlaceable = tabsMeasurable?.measure(constraints.copy(
-                minWidth = currentTabsWidth,
-                maxWidth = currentTabsWidth,
-                minHeight = tabsHeightPx,
-                maxHeight = tabsHeightPx
-            ))
-
-            val orbPlaceable = orbMeasurable?.measure(constraints.copy(
-                minWidth = orbSizePx,
-                maxWidth = orbSizePx,
-                minHeight = orbSizePx,
-                maxHeight = orbSizePx
-            ))
-
-            val expandedPlayerWidth = constraints.maxWidth
-            val floatingPlayerWidth = constraints.maxWidth - orbSizePx - spacingPx
-            val currentPlayerWidthFull = lerp(expandedPlayerWidth.toFloat(), floatingPlayerWidth.toFloat(), floatingProgress).toInt()
-            
-            val playerWidthHidden = constraints.maxWidth
-            val currentPlayerWidth = lerp(playerWidthHidden.toFloat(), currentPlayerWidthFull.toFloat(), bottomNavProgress).toInt()
-
-            val playerPlaceable = playerMeasurable?.measure(constraints.copy(
-                minWidth = currentPlayerWidth,
-                maxWidth = currentPlayerWidth
-            ))
-
-            val playerHeightPx = playerPlaceable?.height ?: 0
-
-            val expandedLayoutHeightFull = playerHeightPx + tabsHeightPx + playerPaddingPx
-            val floatingLayoutHeightFull = maxOf(playerHeightPx, orbSizePx)
-            val currentLayoutHeightFull = lerp(expandedLayoutHeightFull.toFloat(), floatingLayoutHeightFull.toFloat(), floatingProgress).toInt()
-
-            val currentLayoutHeightHidden = playerHeightPx
-            val currentLayoutHeight = lerp(currentLayoutHeightHidden.toFloat(), currentLayoutHeightFull.toFloat(), bottomNavProgress).toInt()
-
-            layout(constraints.maxWidth, currentLayoutHeight) {
-                val slideOutY = ((1f - bottomNavProgress) * 100.dp.toPx()).toInt()
-
-                // Place Tabs
-                val tabsY = currentLayoutHeight - tabsHeightPx + slideOutY
-                tabsPlaceable?.placeRelative(0, tabsY)
-
-                // Place Orb
-                val orbY = currentLayoutHeight - floatingLayoutHeightFull + (floatingLayoutHeightFull - orbSizePx) / 2 + slideOutY
-                orbPlaceable?.placeRelative(0, orbY)
-
-                // Place Player
-                val playerExpandedYFull = currentLayoutHeight - tabsHeightPx - playerPaddingPx - playerHeightPx
-                val playerFloatingYFull = currentLayoutHeight - floatingLayoutHeightFull + (floatingLayoutHeightFull - playerHeightPx) / 2
-                val currentPlayerYFull = lerp(playerExpandedYFull.toFloat(), playerFloatingYFull.toFloat(), floatingProgress).toInt()
-                
-                val playerYHidden = currentLayoutHeight - playerHeightPx
-                val currentPlayerY = lerp(playerYHidden.toFloat(), currentPlayerYFull.toFloat(), bottomNavProgress).toInt()
-                
-                val currentPlayerXFull = lerp(0f, (orbSizePx + spacingPx).toFloat(), floatingProgress).toInt()
-                val currentPlayerX = lerp(0f, currentPlayerXFull.toFloat(), bottomNavProgress).toInt()
-                
-                playerPlaceable?.placeRelative(currentPlayerX, currentPlayerY)
-            }
-        }
-    }
-}
+import com.ianmusica.android.ui.settings.SettingsViewModel
+import io.github.neoruaa.glasmio.core.IosTypography
+import io.github.neoruaa.glasmio.core.LocalGlassColors
+import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
+import io.github.neoruaa.glasmio.glass.LocalGlassBackdrop as GlasmioLocalGlassBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
+import io.github.neoruaa.glasmio.glass.rememberSharedGlassBackdrop
+import io.github.neoruaa.glasmio.glass.trackBackdropPosition
+import io.github.neoruaa.glasmio.icons.SfIcon
+import io.github.neoruaa.glasmio.icons.SfSymbol
+import io.github.neoruaa.glasmio.scaffold.GlasmioAdaptiveNavigationScaffold
+import io.github.neoruaa.glasmio.scaffold.GlasmioAdaptiveTabBarHost
+import io.github.neoruaa.glasmio.scaffold.GlasmioNavigationBarWithTrailingItem
+import io.github.neoruaa.glasmio.scaffold.GlasmioNavigationLayout
+import io.github.neoruaa.glasmio.scaffold.GlasmioSidebarTransition
+import io.github.neoruaa.glasmio.scaffold.LocalGlasmioSidebarInsets
+import io.github.neoruaa.glasmio.scaffold.glasmioNavigationScrollHint
+import io.github.neoruaa.glasmio.scaffold.rememberGlasmioAdaptiveNavigationState
+import io.github.neoruaa.glasmio.ui.GlasmioIconButton
+import io.github.neoruaa.glasmio.ui.GlasmioSidebarRow
+import io.github.neoruaa.glasmio.ui.GlasmioSidebarSearchField
+import io.github.neoruaa.glasmio.ui.GlasmioSidebarSectionHeader
+import io.github.neoruaa.glasmio.ui.GlasmioSidebarToggleIcon
+import io.github.neoruaa.glasmio.ui.GlasmioSidebarToolbar
+import io.github.neoruaa.glasmio.ui.GlasmioTabBar
+import io.github.neoruaa.glasmio.ui.GlasmioTabBarDefaults
+import io.github.neoruaa.glasmio.ui.GlasmioTabItem
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable
 fun MainScreen(
@@ -247,59 +198,268 @@ fun MainScreen(
     var isFullScreenPlayerOpen by rememberSaveable { mutableStateOf(false) }
     var showQueueBottomSheet by rememberSaveable { mutableStateOf(false) }
     var showOptionsBottomSheet by rememberSaveable { mutableStateOf(false) }
+    var showCommentSheet by rememberSaveable { mutableStateOf(false) }
+    var showSongInfoSheet by rememberSaveable { mutableStateOf(false) }
     var showAddToPlaylistDialog by rememberSaveable { mutableStateOf<Song?>(null) }
     var showSleepTimerDialog by rememberSaveable { mutableStateOf(false) }
 
-    // 简单状态管理:floating 导航栏
-    val isFloating = rememberSaveable { mutableStateOf(false) }
-    val settingsViewModel: com.ianmusica.android.ui.settings.SettingsViewModel = hiltViewModel()
-    val floatingOrbEnabled by settingsViewModel.floatingOrbEnabled.collectAsStateWithLifecycle(initialValue = false)
+    // 响应式布局分级（>= 600dp 平板/折叠屏切换 TopTabs + 可折叠侧边栏 + 宽版迷你播放器）
+    val widthSizeClass = rememberWindowWidthSizeClass()
+    val useTabletLayout = shouldUseTabletLayout(widthSizeClass)
+    val configuration = LocalConfiguration.current
+    val adaptiveNavigation = rememberGlasmioAdaptiveNavigationState(
+        initiallyExpanded = false,
+    )
+    val estimatedSidebarWidthDp = (configuration.screenWidthDp * 0.3125f).coerceIn(
+        280f,
+        if (configuration.screenWidthDp < configuration.screenHeightDp) 320f else 400f,
+    )
+    val isSplitSidebar = useTabletLayout && (configuration.screenWidthDp - estimatedSidebarWidthDp) >= 320f
+    val keyboardController = LocalSoftwareKeyboardController.current
+    var pendingTabletPlayerPanel by rememberSaveable { mutableStateOf(PlayerTabletRightPanel.LYRICS) }
+    var tabletPlayerPanelNonce by rememberSaveable { mutableIntStateOf(0) }
+    var requestedLibrarySection by rememberSaveable { mutableStateOf<LibrarySection?>(null) }
+    var requestedLibrarySectionNonce by rememberSaveable { mutableIntStateOf(0) }
+    var sidebarSearchQuery by rememberSaveable { mutableStateOf("") }
+    var sidebarLibraryExpanded by rememberSaveable { mutableStateOf(true) }
+    var sidebarPlaylistsExpanded by rememberSaveable { mutableStateOf(true) }
 
-    // 关闭时强制收起 floating
-    LaunchedEffect(floatingOrbEnabled) {
-        if (!floatingOrbEnabled) isFloating.value = false
+    // 全屏播放页打开时强制浅色状态栏文字（深色背景）
+    val setStatusBarDark = LocalStatusBarDarkSetter.current
+    DisposableEffect(isFullScreenPlayerOpen) {
+        setStatusBarDark(if (isFullScreenPlayerOpen) true else null)
+        onDispose { setStatusBarDark(null) }
     }
 
-    val floatingProgress by animateFloatAsState(
-        targetValue = if (isFloating.value) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.7f, stiffness = 200f),
-        label = "floatingProgress"
-    )
-    val nestedScrollConnection = remember(floatingOrbEnabled) {
-        object : NestedScrollConnection {
-            override fun onPostScroll(
-                consumed: Offset,
-                available: Offset,
-                source: NestedScrollSource
-            ): Offset {
-                if (!floatingOrbEnabled || isFullScreenPlayerOpen) return Offset.Zero
-                val threshold = 50f
-                when {
-                    consumed.y > threshold -> isFloating.value = true
-                    consumed.y < -threshold -> isFloating.value = false
-                }
-                return Offset.Zero
+    // 搜索页由 Compose 直接接管 WindowInsets.ime，避免 adjustResize 叠加双倍键盘高度导致悬浮搜索栏飞到屏幕中央
+    val hostContext = LocalContext.current
+    val activityWindow = remember(hostContext) { hostContext.findActivity()?.window }
+    val isSearchRoute = currentRoute is Screen.Search
+    DisposableEffect(activityWindow, isSearchRoute) {
+        val window = activityWindow
+        val previousMode = window?.attributes?.softInputMode ?: WindowManager.LayoutParams.SOFT_INPUT_ADJUST_UNSPECIFIED
+        if (window != null && isSearchRoute) {
+            window.setSoftInputMode(
+                (previousMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST.inv()) or
+                    WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING,
+            )
+        }
+        onDispose {
+            if (window != null && isSearchRoute) {
+                window.setSoftInputMode(previousMode)
             }
         }
     }
 
-    val backdrop = rememberLayerBackdrop()
+    // 根层仅保留冷启动必需的 4 个核心 ViewModel，其余按路由/弹层按需初始化，避免首帧创建 9 个 ViewModel 与千曲流订阅拖慢冷启动
+    val settingsViewModel: SettingsViewModel = hiltViewModel()
+    val keepBottomBarExpanded by settingsViewModel.floatingOrbEnabled.collectAsStateWithLifecycle(initialValue = false)
+    val showSettingsTab by settingsViewModel.showSettingsTab.collectAsStateWithLifecycle(initialValue = true)
 
     val homeViewModel: HomeViewModel = hiltViewModel()
     val musicPlayerViewModel: MusicPlayerViewModel = hiltViewModel()
+    val libraryViewModel: LibraryViewModel = hiltViewModel()
     val searchViewModel: SearchViewModel = hiltViewModel()
 
     val homeUiState by homeViewModel.uiState.collectAsStateWithLifecycle()
-    val searchUiState by searchViewModel.uiState.collectAsStateWithLifecycle()
+    val homeIsRefreshing by homeViewModel.isRefreshing.collectAsStateWithLifecycle()
+    val homeLayout by homeViewModel.homeLayout.collectAsStateWithLifecycle()
+    val homeEditMode by homeViewModel.editMode.collectAsStateWithLifecycle()
     val playbackState by musicPlayerViewModel.uiState.collectAsStateWithLifecycle()
-    val libraryViewModel: LibraryViewModel = hiltViewModel()
+    LaunchedEffect(playbackState.currentAlbumUrl, playbackState.currentSongmid) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && playbackState.currentAlbumUrl.isNotBlank()) {
+            prewarmMeshAlbum(
+                context = hostContext,
+                coverUrl = playbackState.currentAlbumUrl,
+                songKey = playbackState.currentSongmid.ifBlank { playbackState.currentAlbumUrl },
+            )
+        }
+    }
+    val playUntilEndActive by musicPlayerViewModel.playUntilEndFlow.collectAsStateWithLifecycle()
+    val radioMode by musicPlayerViewModel.radioModeFlow.collectAsStateWithLifecycle()
     val customPlaylists by libraryViewModel.customPlaylists.collectAsStateWithLifecycle()
+    val favoriteSongs by libraryViewModel.favoriteSongsFlow.collectAsStateWithLifecycle()
+    val cloudCreatedPlaylists by libraryViewModel.cloudCreatedPlaylists.collectAsStateWithLifecycle()
+    val cloudCollectedPlaylists by libraryViewModel.cloudCollectedPlaylists.collectAsStateWithLifecycle()
+    val userProfile by libraryViewModel.userProfile.collectAsStateWithLifecycle()
     val categorySearchState by homeViewModel.categorySearchState.collectAsStateWithLifecycle()
-    val saveableStateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    val saveableStateHolder = rememberSaveableStateHolder()
+    val playlistPlayFailedText = stringResource(R.string.home_play_list_failed)
+    val cookieSavedToast = stringResource(R.string.toast_cookie_saved)
+    val coroutineScope = rememberCoroutineScope()
 
-    // Handle back press for full screen player
-    BackHandler(enabled = isFullScreenPlayerOpen) {
-        isFullScreenPlayerOpen = false
+    // 密度需在 Mini 播放器弹跳动画之前就绪（下方 LaunchedEffect 内的 dp→px 换算依赖它）
+    val density = LocalDensity.current
+
+    // ── Mini 播放器 ↔ 全屏播放页统一连续液态形变进度（0f=收于 Mini 胶囊，1f=全屏展开）──
+    val playerExpandAnim = remember { Animatable(if (isFullScreenPlayerOpen) 1f else 0f) }
+    var isDraggingPlayer by remember { mutableStateOf(false) }
+    var pendingFlingVelocity by remember { mutableStateOf<Float?>(null) }
+    var miniPlayerBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
+    var miniContentBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
+    var miniArtworkBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
+    var fullArtworkBoundsInHost by remember { mutableStateOf<Rect?>(null) }
+    var rootHostSize by remember { mutableStateOf(IntSize.Zero) }
+    var rootHostOrigin by remember { mutableStateOf(Offset.Zero) }
+    val miniHostCaptureLayer = rememberGraphicsLayer()
+    val miniContentLayer = rememberGraphicsLayer()
+    val miniCapturedForTransition = remember { booleanArrayOf(false) }
+    val isPlayerTransitioning by remember {
+        derivedStateOf {
+            isDraggingPlayer ||
+                (isFullScreenPlayerOpen && playerExpandAnim.value < 0.998f) ||
+                (!isFullScreenPlayerOpen && playerExpandAnim.value > 0.002f)
+        }
+    }
+    val showMorphPlayerLayer by remember {
+        derivedStateOf { isFullScreenPlayerOpen || isPlayerTransitioning || playerExpandAnim.value > 0.002f }
+    }
+    val screenCornerRadius = rememberPlayerScreenCornerRadius(rootHostSize)
+    LaunchedEffect(isFullScreenPlayerOpen, isDraggingPlayer) {
+        if (!isDraggingPlayer) {
+            val initialVel = pendingFlingVelocity ?: 0f
+            pendingFlingVelocity = null
+            val target = if (isFullScreenPlayerOpen) 1f else 0f
+            if (abs(playerExpandAnim.value - target) > 0.0005f || abs(initialVel) > 0.01f) {
+                playerExpandAnim.animateTo(
+                    targetValue = target,
+                    initialVelocity = initialVel,
+                    animationSpec = SpringPresets.playerMorph(),
+                )
+            } else {
+                playerExpandAnim.snapTo(target)
+            }
+        }
+    }
+
+    // ── MeiloX 风格单驱动底部导航滚动压缩 ──
+    val navigationViewportHost = remember { IanNavigationViewportHost() }
+    val visibleBottomNavItems = remember(showSettingsTab) {
+        if (showSettingsTab) BottomNavItems else BottomNavItems.filterNot { it.route == Screen.Settings }
+    }
+    fun Screen.isBottomNavTab(): Boolean =
+        this is Screen.Listen || this is Screen.Browse || this is Screen.Library ||
+            (showSettingsTab && this is Screen.Settings)
+
+    val showsBottomNav = currentRoute.isBottomNavTab() && !useTabletLayout
+    val showsTopTabs = currentRoute.isBottomNavTab() && useTabletLayout
+    val activeMiniPlayerHeight = if (useTabletLayout) IanLandscapeMiniPlayerHeight else IanMiniPlayerHeight
+    val hasMiniPlayer = playbackState.currentTitle.isNotBlank() && currentRoute.showsMiniPlayer
+    val navigationScroll = rememberIanNavigationScrollState(
+        viewportProvider = { navigationViewportHost.viewport },
+        enabled = showsBottomNav && !isFullScreenPlayerOpen && !keepBottomBarExpanded,
+    )
+    LaunchedEffect(keepBottomBarExpanded, showsBottomNav) {
+        if (keepBottomBarExpanded || !showsBottomNav) {
+            navigationScroll.expand()
+        }
+    }
+    val shouldCompactMiniPlayer = showsBottomNav && !keepBottomBarExpanded && navigationScroll.compactTarget
+    val miniPlayerChromeMotion = rememberMiniPlayerChromeMotion(
+        compact = shouldCompactMiniPlayer,
+        playerOpen = isFullScreenPlayerOpen,
+        centerTravel = IanMiniPlayerInlineVerticalTravel,
+    )
+
+    // ── MeiloX / Glasmio 三层光学采样架构（杜绝自采样与 PixelCopy 顿卡）──
+    val glassColors = LocalGlassColors.current
+    val staticGlassBackdrop = rememberCanvasBackdrop(glassColors.groupedBackground)
+    val pageContentBackdrop = rememberLayerBackdrop()
+    val playerContentBackdrop = rememberLayerBackdrop()
+    val bottomControlsBackdrop = rememberSharedGlassBackdrop(staticGlassBackdrop, pageContentBackdrop)
+    val playerModalBackdrop = rememberSharedGlassBackdrop(staticGlassBackdrop, playerContentBackdrop)
+    val modalSheetBackdrop = if (isFullScreenPlayerOpen) playerModalBackdrop else bottomControlsBackdrop
+
+    // 底部安全距离：至少 20dp（手势导航/无导航条设备）或系统导航栏高度
+    val navigationInsets = WindowInsets.navigationBars
+    val bottomControlInsets = remember(navigationInsets) {
+        navigationInsets.only(WindowInsetsSides.Bottom)
+            .union(WindowInsets(bottom = IanBottomBarHorizontalPadding))
+    }
+    val navigationBottomMargin by remember(bottomControlInsets, density) {
+        derivedStateOf {
+            with(density) { bottomControlInsets.getBottom(density).toDp() }
+        }
+    }
+
+    // 页面内容底部留白（保证列表最末项滚到浮岛之上可读）
+    val targetPageBottomPadding = when {
+        showsBottomNav && hasMiniPlayer ->
+            navigationBottomMargin + IanNavigationBarHeight - IanNavigationBarBottomMargin + activeMiniPlayerHeight + 8.dp
+        showsBottomNav ->
+            navigationBottomMargin + IanNavigationBarHeight - IanNavigationBarBottomMargin + 8.dp
+        hasMiniPlayer ->
+            navigationBottomMargin + activeMiniPlayerHeight + 8.dp
+        else -> navigationBottomMargin
+    }
+    val pageBottomPadding by animateDpAsState(
+        targetValue = targetPageBottomPadding,
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = 360f),
+        label = "PageBottomPadding",
+    )
+
+    // MiniPlayer 基础底部锚点：
+    // - 主 tab 页位于导航栏上方 8dp；
+    // - 搜索页位于底部悬浮搜索栏（50dp）正上方 10dp，WindowInsets.ime 仅在 MiniPlayer 布局期 offset 消费，
+    //   避免全应用根节点 MainScreen 随输入法动画逐帧重组；
+    // - 其余页面贴底安全区。
+    val searchBarHeight = 50.dp
+    val searchBarMiniGap = 10.dp
+    val imeInsets = WindowInsets.ime
+
+    val targetMiniBaseBottom = when {
+        showsBottomNav -> navigationBottomMargin + IanNavigationBarSurfaceHeight + IanNavigationBarBottomMargin
+        isSearchRoute -> navigationBottomMargin + searchBarHeight + searchBarMiniGap
+        else -> navigationBottomMargin
+    }
+    val miniBaseBottom by animateDpAsState(
+        targetValue = targetMiniBaseBottom,
+        animationSpec = spring(dampingRatio = 0.84f, stiffness = 380f),
+        label = "MiniBaseBottom",
+    )
+
+    // 滑动提示微缩锚点（对应 MeiloX navigationHint / miniPlayerHint）
+    val chromeReservation = remember(hasMiniPlayer, navigationBottomMargin, activeMiniPlayerHeight) {
+        {
+            IanNavigationBarSurfaceHeight + navigationBottomMargin +
+                if (hasMiniPlayer) IanNavigationBarBottomMargin + activeMiniPlayerHeight else 0.dp
+        }
+    }
+    val navigationHint = remember(navigationScroll, chromeReservation, navigationBottomMargin) {
+        MiniPlayerChromeHint(navigationScroll.scrollHintProgress) {
+            IanNavigationBarSurfaceHeight + navigationBottomMargin - chromeReservation() / 2
+        }
+    }
+    val miniPlayerHint = remember(
+        navigationScroll,
+        chromeReservation,
+        miniPlayerChromeMotion,
+        miniBaseBottom,
+        activeMiniPlayerHeight,
+    ) {
+        MiniPlayerChromeHint(navigationScroll.scrollHintProgress) {
+            miniBaseBottom + activeMiniPlayerHeight -
+                IanMiniPlayerInlineVerticalTravel * miniPlayerChromeMotion.verticalProgress.value -
+                chromeReservation() / 2
+        }
+    }
+
+    val overlaySidebarOpen = useTabletLayout && adaptiveNavigation.sidebarExpanded && !isSplitSidebar
+    BackHandler(enabled = isFullScreenPlayerOpen || overlaySidebarOpen || navBackStack.size > 1) {
+        when {
+            isFullScreenPlayerOpen -> isFullScreenPlayerOpen = false
+            overlaySidebarOpen -> adaptiveNavigation.sidebarExpanded = false
+            navBackStack.size > 1 -> {
+                navBackStack = navBackStack.dropLast(1)
+                currentRoute = navBackStack.last()
+            }
+        }
+    }
+
+    fun collapseOverlaySidebarIfNeeded() {
+        if (!isSplitSidebar) {
+            adaptiveNavigation.sidebarExpanded = false
+        }
     }
 
     fun navigateTo(route: Screen) {
@@ -308,308 +468,1456 @@ fun MainScreen(
         currentRoute = route
     }
 
-    val drawerState = androidx.compose.material3.rememberDrawerState(initialValue = androidx.compose.material3.DrawerValue.Closed)
-    val coroutineScope = androidx.compose.runtime.rememberCoroutineScope()
-
-    // Handle back press for drawer: close drawer instead of navigating back
-    BackHandler(enabled = drawerState.isOpen) {
-        coroutineScope.launch { drawerState.close() }
+    // 记录上一次主 Tab 的顶栏次级图标槽位数量（首页=2、发现=1、资料库=2），驱动跨 Tab「多 ↔ 少」水滴吐出/缩回动画
+    var previousMainTabSlotCount by remember { mutableStateOf<Int?>(null) }
+    fun mainTabSlotCount(route: Screen): Int? = when (route) {
+        Screen.Listen -> 2
+        Screen.Browse -> 1
+        Screen.Library -> 2
+        else -> null
     }
 
-    // Handle back press for navigation
-    BackHandler(enabled = !isFullScreenPlayerOpen && !drawerState.isOpen && navBackStack.size > 1) {
-        navBackStack = navBackStack.dropLast(1)
-        currentRoute = navBackStack.last()
+    fun selectMainTab(route: Screen) {
+        if (route != currentRoute) {
+            previousMainTabSlotCount = mainTabSlotCount(currentRoute)
+        }
+        val newStack = if (route == Screen.Listen) listOf(Screen.Listen) else listOf(Screen.Listen, route)
+        navBackStack = newStack
+        currentRoute = route
     }
 
-    androidx.compose.material3.ModalNavigationDrawer(
-        drawerState = drawerState,
-        drawerContent = {
-            com.ianmusica.android.ui.components.SideMenuDrawer(
-                onNavigateToSettings = { 
-                    coroutineScope.launch {
-                        drawerState.close()
-                        navigateTo(Screen.Settings)
-                    }
-                },
-                onSleepTimerClick = {
-                    coroutineScope.launch {
-                        drawerState.close()
-                        showSleepTimerDialog = true
-                    }
-                },
-                onClose = { coroutineScope.launch { drawerState.close() } },
-                backdrop = backdrop
-            )
-        },
-        gesturesEnabled = !isFullScreenPlayerOpen
-    ) {
-    Box(modifier = modifier.fillMaxSize().nestedScroll(nestedScrollConnection)) {
-        Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
-        Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            containerColor = MaterialTheme.colorScheme.background
-        ) { paddingValues ->
-            val bottomNavHeight = when {
-                isFloating.value -> 80.dp
-                playbackState.currentTitle.isNotBlank() -> 160.dp
-                else -> 80.dp
+    val addedNextText = stringResource(R.string.track_added_next)
+    val addedToQueueText = stringResource(R.string.track_added_to_queue)
+    val batchDownloadStartedText = stringResource(R.string.playlist_batch_download_started)
+    val savedToLibraryToastText = stringResource(R.string.online_playlist_saved_to_library)
+    val artistNotFoundText = stringResource(R.string.artist_not_found)
+    fun openCurrentPlayerArtist() {
+        val artistName = playbackState.currentArtist
+        val artistId = playbackState.currentArtistId
+        if (artistName.isBlank() && artistId.isBlank()) return
+        coroutineScope.launch {
+            val (resolvedId, resolvedName) = musicPlayerViewModel.resolveArtistForNavigation(artistId, artistName)
+            if (resolvedId.isNotBlank()) {
+                isFullScreenPlayerOpen = false
+                navigateTo(Screen.ArtistDetail(resolvedId, resolvedName.ifBlank { artistName }))
+            } else {
+                AppToastManager.show(artistNotFoundText)
             }
-            androidx.compose.runtime.CompositionLocalProvider(LocalGlassBackdrop provides null) {
-            Box(
-                modifier = Modifier.fillMaxSize()
-            ) {
-            androidx.compose.animation.Crossfade(targetState = currentRoute, label = "NavigationCrossfade") { screen ->
-                saveableStateHolder.SaveableStateProvider(screen.toString()) {
-                    when (screen) {
-                        is Screen.Listen -> {
-                            ListenNowPage(
-                                uiState = homeUiState,
-                                onSongClick = { song -> 
-                                    musicPlayerViewModel.playSong(song.title, song.artist, song.albumUrl, song.id, song.mediaMid) 
-                                },
-                                onPlayAll = { songs, index ->
-                                    val playlist = songs.map { PlaylistItem(songmid = it.id, title = it.title, artist = it.artist, albumUrl = it.albumUrl, streamUrl = "") }
-                                    musicPlayerViewModel.playPlaylist(playlist, index)
-                                },
-                                onAddToPlaylist = { song, playlistId ->
-                                    libraryViewModel.addSongToPlaylist(playlistId, PlaylistItem(song.id, song.title, song.artist, song.albumUrl, streamUrl = ""))
-                                },
-                                customPlaylists = customPlaylists,
-                                onRetry = { homeViewModel.fetchHomeData() },
-                                onPlaylistClick = { dissId, name -> navigateTo(Screen.OnlinePlaylist(dissId, name)) },
-                                onToplistClick = { id, name, cover -> navigateTo(Screen.ToplistDetail(id, name, cover)) },
-                                onSearchClick = { navigateTo(Screen.Search) },
-                                onOpenDrawer = { coroutineScope.launch { drawerState.open() } },
-                                bottomPadding = bottomNavHeight + paddingValues.calculateBottomPadding()
+        }
+    }
+    val favoriteSongmids = remember(favoriteSongs) {
+        favoriteSongs.map { it.songmid }.filter { it.isNotBlank() }.toSet()
+    }
+    val songActionsHost = remember(
+        musicPlayerViewModel,
+        addedNextText,
+        addedToQueueText,
+        favoriteSongmids,
+    ) {
+        SongActionsHost(
+            onPlayNext = { item ->
+                musicPlayerViewModel.playNext(item)
+                AppToastManager.show(addedNextText)
+            },
+            onAddToQueue = { item ->
+                musicPlayerViewModel.addToQueue(item)
+                AppToastManager.show(addedToQueueText)
+            },
+            onAddToPlaylist = { song ->
+                showAddToPlaylistDialog = song
+            },
+            onDownload = { song ->
+                musicPlayerViewModel.downloadSong(song)
+            },
+            onOpenArtist = { artistId, artistName ->
+                navigateTo(Screen.ArtistDetail(artistId, artistName, ""))
+            },
+            onOpenAlbum = { albumId, albumName, coverUrl ->
+                navigateTo(Screen.AlbumDetail(albumId, albumName, coverUrl))
+            },
+            onPlaySimilar = { song ->
+                musicPlayerViewModel.playSimilarRadio(song)
+            },
+            onToggleFavorite = { song ->
+                musicPlayerViewModel.toggleFavorite(song.toPlaylistItem())
+            },
+            favoriteSongmids = favoriteSongmids,
+        )
+    }
+
+    CompositionLocalProvider(
+        LocalGlassBackdrop provides staticGlassBackdrop,
+        GlasmioLocalGlassBackdrop provides staticGlassBackdrop,
+        LocalBlurBackdrop provides bottomControlsBackdrop,
+        LocalIanNavigationViewportHost provides navigationViewportHost,
+        LocalSongActions provides songActionsHost,
+        LocalPreviousTopBarSlotCount provides previousMainTabSlotCount,
+    ) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .onGloballyPositioned { coords ->
+                    if (coords.isAttached) {
+                        rootHostOrigin = coords.positionInRoot()
+                        rootHostSize = coords.size
+                    }
+                }
+                .background(if (glassColors.isDark) glassColors.groupedBackground else Color.White)
+                .nestedScroll(navigationScroll.nestedScrollConnection),
+        ) {
+            val navigationTabs = visibleBottomNavItems.map { item ->
+                GlasmioTabItem<Screen>(
+                    key = item.route,
+                    label = stringResource(item.titleRes),
+                    symbol = item.symbol,
+                )
+            }
+            val selectedTabKey: Screen = visibleBottomNavItems
+                .firstOrNull { it.route == currentRoute }?.route
+                ?: Screen.Listen
+
+            GlasmioAdaptiveNavigationScaffold(
+                state = adaptiveNavigation,
+                layout = if (useTabletLayout) GlasmioNavigationLayout.TopTabs else GlasmioNavigationLayout.BottomBar,
+                sidebarEnabled = useTabletLayout && !isFullScreenPlayerOpen,
+                sidebarTransition = GlasmioSidebarTransition.Automatic,
+                extendContentUnderSidebar = true,
+                contentBackdrop = pageContentBackdrop,
+                modifier = Modifier.fillMaxSize(),
+                sidebar = {
+                    val hideSidebarLabel = stringResource(R.string.sidebar_hide)
+                    val totalPlaylistCount = customPlaylists.size + cloudCreatedPlaylists.size + cloudCollectedPlaylists.size
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .statusBarsPadding()
+                            .padding(horizontal = 12.dp),
+                    ) {
+                        GlasmioSidebarToolbar(
+                            leading = {
+                                Text(
+                                    text = stringResource(R.string.app_name),
+                                    style = IosTypography.title2,
+                                    fontWeight = FontWeight.Bold,
+                                    color = glassColors.content,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(start = 10.dp),
+                                )
+                            },
+                            trailing = {
+                                GlasmioIconButton(
+                                    onClick = { adaptiveNavigation.toggleSidebar() },
+                                    size = 40.dp,
+                                    modifier = Modifier.semantics { contentDescription = hideSidebarLabel },
+                                ) {
+                                    GlasmioSidebarToggleIcon()
+                                }
+                            },
+                        )
+                        GlasmioSidebarSearchField(
+                            query = sidebarSearchQuery,
+                            onQueryChange = { sidebarSearchQuery = it },
+                            onSearch = {
+                                val trimmed = sidebarSearchQuery.trim()
+                                keyboardController?.hide()
+                                if (trimmed.isNotEmpty()) {
+                                    searchViewModel.updateQuery(trimmed)
+                                    searchViewModel.search(trimmed)
+                                }
+                                collapseOverlaySidebarIfNeeded()
+                                navigateTo(Screen.Search)
+                            },
+                            placeholder = stringResource(R.string.search_hint),
+                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .verticalScroll(rememberScrollState())
+                                .padding(bottom = pageBottomPadding),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            visibleBottomNavItems.forEach { item ->
+                                GlasmioSidebarRow(
+                                    title = stringResource(item.titleRes),
+                                    symbol = item.symbol,
+                                    selected = currentRoute == item.route,
+                                    onClick = {
+                                        selectMainTab(item.route)
+                                        collapseOverlaySidebarIfNeeded()
+                                    },
+                                )
+                            }
+                            GlasmioSidebarSectionHeader(
+                                title = stringResource(R.string.sidebar_library_section),
+                                expanded = sidebarLibraryExpanded,
+                                onExpandedChange = { sidebarLibraryExpanded = it },
                             )
-                        }
-                        is Screen.Browse -> {
-                            val successState = homeUiState as? HomeUiState.Success
-                            BrowsePage(
-                                onSearchClick = { navigateTo(Screen.Search) },
-                                onPlaylistClick = { dissId, name -> navigateTo(Screen.OnlinePlaylist(dissId, name)) },
-                                onToplistClick = { id, name, cover -> navigateTo(Screen.ToplistDetail(id, name, cover)) },
-                                onSongClick = { song -> musicPlayerViewModel.playSong(song.title, song.artist, song.albumUrl, song.id, song.mediaMid) },
-                                onPlayAll = { songs, index ->
-                                    val playlist = songs.map { PlaylistItem(songmid = it.id, title = it.title, artist = it.artist, albumUrl = it.albumUrl, streamUrl = "") }
-                                    musicPlayerViewModel.playPlaylist(playlist, index)
-                                },
-                                playlists = successState?.playlists ?: emptyList(),
-                                toplists = successState?.toplists ?: emptyList(),
-                                onCategorySearch = { category -> homeViewModel.searchCategory(category) },
-                                onClearCategorySearch = { homeViewModel.clearCategorySearch() },
-                                categorySearchState = categorySearchState,
-                                onOpenDrawer = { coroutineScope.launch { drawerState.open() } },
-                                bottomPadding = bottomNavHeight + paddingValues.calculateBottomPadding()
-                            )
-                        }
-                        is Screen.Search -> {
-                            SearchPage(
-                                uiState = searchUiState,
-                                onQueryChange = { searchViewModel.updateQuery(it) },
-                                onSearch = { searchViewModel.search(it) },
-                                onSongClick = { song ->
-                                    musicPlayerViewModel.playSong(song.title, song.artist, song.albumUrl, song.id, song.mediaMid)
-                                },
-                                onClearHistory = { searchViewModel.clearSearchHistory() },
-                                onBack = {
-                                    if (navBackStack.size > 1) {
-                                        navBackStack = navBackStack.dropLast(1)
-                                        currentRoute = navBackStack.last()
+                            if (sidebarLibraryExpanded) {
+                                GlasmioSidebarRow(
+                                    title = stringResource(R.string.sidebar_favorites),
+                                    symbol = SfSymbol.Heart,
+                                    selected = false,
+                                    detail = favoriteSongs.size.takeIf { it > 0 }?.toString(),
+                                    onClick = {
+                                        requestedLibrarySection = LibrarySection.FAVORITES
+                                        requestedLibrarySectionNonce++
+                                        selectMainTab(Screen.Library)
+                                        collapseOverlaySidebarIfNeeded()
+                                    },
+                                )
+                                GlasmioSidebarRow(
+                                    title = stringResource(R.string.sidebar_recent),
+                                    symbol = SfSymbol.Clock,
+                                    selected = false,
+                                    onClick = {
+                                        requestedLibrarySection = LibrarySection.RECENT
+                                        requestedLibrarySectionNonce++
+                                        selectMainTab(Screen.Library)
+                                        collapseOverlaySidebarIfNeeded()
+                                    },
+                                )
+                                GlasmioSidebarRow(
+                                    title = stringResource(R.string.sidebar_downloads),
+                                    symbol = SfSymbol.Download,
+                                    selected = currentRoute is Screen.Downloads,
+                                    onClick = {
+                                        navigateTo(Screen.Downloads)
+                                        collapseOverlaySidebarIfNeeded()
+                                    },
+                                )
+                                GlasmioSidebarRow(
+                                    title = stringResource(R.string.sidebar_local_music),
+                                    symbol = SfSymbol.MusicNote,
+                                    selected = false,
+                                    onClick = {
+                                        requestedLibrarySection = LibrarySection.LOCAL
+                                        requestedLibrarySectionNonce++
+                                        selectMainTab(Screen.Library)
+                                        collapseOverlaySidebarIfNeeded()
+                                    },
+                                )
+                            }
+                            if (totalPlaylistCount > 0) {
+                                GlasmioSidebarSectionHeader(
+                                    title = stringResource(R.string.sidebar_playlists_section),
+                                    expanded = sidebarPlaylistsExpanded,
+                                    onExpandedChange = { sidebarPlaylistsExpanded = it },
+                                    detail = totalPlaylistCount.toString(),
+                                )
+                                if (sidebarPlaylistsExpanded) {
+                                    customPlaylists.forEach { playlist ->
+                                        val selected = (currentRoute as? Screen.PlaylistDetail)?.playlistId == playlist.id
+                                        GlasmioSidebarRow(
+                                            title = playlist.name,
+                                            symbol = SfSymbol.MusicNoteList,
+                                            selected = selected,
+                                            detail = playlist.songCount.takeIf { it > 0 }?.toString(),
+                                            onClick = {
+                                                navigateTo(Screen.PlaylistDetail(playlist.id, playlist.name))
+                                                collapseOverlaySidebarIfNeeded()
+                                            },
+                                        )
+                                    }
+                                    cloudCreatedPlaylists.forEach { playlist ->
+                                        val selected = (currentRoute as? Screen.OnlinePlaylist)?.dissId == playlist.dissId
+                                        GlasmioSidebarRow(
+                                            title = playlist.title,
+                                            symbol = SfSymbol.MusicNoteList,
+                                            selected = selected,
+                                            detail = playlist.songCount.takeIf { it > 0 }?.toString(),
+                                            onClick = {
+                                                navigateTo(Screen.OnlinePlaylist(playlist.dissId, playlist.title, playlist.coverUrl))
+                                                collapseOverlaySidebarIfNeeded()
+                                            },
+                                        )
+                                    }
+                                    cloudCollectedPlaylists.forEach { playlist ->
+                                        val selected = (currentRoute as? Screen.OnlinePlaylist)?.dissId == playlist.dissId
+                                        GlasmioSidebarRow(
+                                            title = playlist.title,
+                                            symbol = SfSymbol.MusicNoteList,
+                                            selected = selected,
+                                            detail = playlist.songCount.takeIf { it > 0 }?.toString(),
+                                            onClick = {
+                                                navigateTo(Screen.OnlinePlaylist(playlist.dissId, playlist.title, playlist.coverUrl))
+                                                collapseOverlaySidebarIfNeeded()
+                                            },
+                                        )
                                     }
                                 }
-                            )
-                        }
-                        is Screen.Library -> {
-                            LibraryPage(
-                                libraryViewModel = libraryViewModel,
-                                onSongClick = { song -> musicPlayerViewModel.playSong(song.title, song.artist, song.albumUrl, song.songmid, song.songmid) },
-                                onOpenDrawer = { coroutineScope.launch { drawerState.open() } },
-                                onSearchClick = { navigateTo(Screen.Search) },
-                                onNavigateToPlaylist = { id, name -> navigateTo(Screen.PlaylistDetail(id, name)) },
-                                bottomPadding = bottomNavHeight + paddingValues.calculateBottomPadding()
-                            )
-                        }
-                        is Screen.Settings -> {
-                            androidx.compose.runtime.CompositionLocalProvider(
-                                LocalGlassBackdrop provides null
-                            ) {
-                                SettingsPage(
-                                    onBack = {
-                                        navBackStack = navBackStack.dropLast(1)
-                                        currentRoute = navBackStack.lastOrNull() ?: Screen.Library
-                                    },
-                                    bottomPadding = bottomNavHeight + paddingValues.calculateBottomPadding()
-                                )
                             }
                         }
-                        is Screen.PlaylistDetail -> {
-                            androidx.compose.runtime.CompositionLocalProvider(
-                                LocalGlassBackdrop provides null
-                            ) {
-                                PlaylistDetailPage(
-                                    playlistId = screen.playlistId,
-                                    playlistName = screen.playlistName,
-                                    libraryViewModel = libraryViewModel,
-                                    onSongClick = { song ->
-                                        musicPlayerViewModel.playSong(song.title, song.artist, song.albumUrl, song.songmid, song.songmid)
-                                    },
-                                    onPlayAll = { songs, index ->
-                                        musicPlayerViewModel.playPlaylist(songs, index)
-                                    },
-                                    onBack = {
-                                        if (navBackStack.size > 1) {
-                                            navBackStack = navBackStack.dropLast(1)
-                                            currentRoute = navBackStack.last()
+                    }
+                },
+                overlay = {
+                    // ── 2b. Glasmio 原生底部导航条 + 独立液态搜索球（仅手机竖屏；随全屏播放页展开协同隐退）──
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showsBottomNav,
+                        enter = fadeIn(tween(200)) + slideInVertically(SpringPresets.liquidSheet()) { it / 2 },
+                        exit = fadeOut(tween(160)) + slideOutVertically(SpringPresets.liquidSheet()) { it / 2 },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .zIndex(0.5f)
+                            .graphicsLayer {
+                                val p = playerExpandAnim.value.coerceIn(0f, 1f)
+                                alpha = (1f - p * 2.4f).coerceIn(0f, 1f)
+                                translationY = 24.dp.toPx() * p
+                            },
+                    ) {
+                        val searchTab = GlasmioTabItem<Screen>(
+                            key = Screen.Search,
+                            label = stringResource(R.string.nav_search),
+                            symbol = SfSymbol.Search,
+                        )
+
+                        GlasmioNavigationBarWithTrailingItem(
+                            items = navigationTabs,
+                            trailingItem = searchTab,
+                            selectedKey = selectedTabKey,
+                            onSelected = { key ->
+                                if (key == Screen.Search) {
+                                    navigateTo(Screen.Search)
+                                } else {
+                                    selectMainTab(key)
+                                }
+                            },
+                            onReselect = { key ->
+                                if (key == Screen.Search) {
+                                    navigateTo(Screen.Search)
+                                } else {
+                                    selectMainTab(key)
+                                }
+                            },
+                            onExpand = navigationScroll::expand,
+                            compactProgress = navigationScroll.compactProgress,
+                            backdrop = bottomControlsBackdrop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = IanBottomBarHorizontalPadding)
+                                .glasmioNavigationScrollHint(navigationHint.progress) {
+                                    TransformOrigin(
+                                        0.5f,
+                                        navigationHint.pivotFromTop().toPx() / size.height.coerceAtLeast(1f),
+                                    )
+                                }
+                                .padding(bottom = navigationBottomMargin),
+                        )
+                    }
+
+                    // ── 3. 悬浮迷你播放器（置于 Scaffold overlay 层确保绝不被侧边栏遮挡）──
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = hasMiniPlayer,
+                        enter = slideInVertically(SpringPresets.liquidSheet()) { it } + fadeIn(tween(180)),
+                        exit = slideOutVertically(SpringPresets.liquidSheet()) { it } + fadeOut(tween(140)),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .then(
+                                if (useTabletLayout) Modifier.windowInsetsPadding(LocalGlasmioSidebarInsets.current)
+                                else Modifier,
+                            )
+                            .zIndex(1f)
+                            .padding(bottom = miniBaseBottom)
+                            .offset {
+                                val liftPx = if (isSearchRoute) {
+                                    val imePx = imeInsets.getBottom(this)
+                                    if (imePx > 0) {
+                                        (imePx + 10.dp.roundToPx() - navigationBottomMargin.roundToPx()).coerceAtLeast(0)
+                                    } else 0
+                                } else 0
+                                androidx.compose.ui.unit.IntOffset(0, -liftPx)
+                            }
+                            .graphicsLayer {
+                                translationY = IanMiniPlayerInlineVerticalTravel.toPx() *
+                                    miniPlayerChromeMotion.verticalProgress.value
+                            }
+                            .drawWithContent {
+                                val transitioning = isPlayerTransitioning
+                                val settledOpen = isFullScreenPlayerOpen && !transitioning
+                                if (!transitioning && !settledOpen) {
+                                    miniCapturedForTransition[0] = false
+                                    drawContent()
+                                } else if (transitioning) {
+                                    if (!miniCapturedForTransition[0]) {
+                                        miniCapturedForTransition[0] = true
+                                        miniHostCaptureLayer.record { this@drawWithContent.drawContent() }
+                                    }
+                                } else {
+                                    miniCapturedForTransition[0] = false
+                                }
+                            },
+                    ) {
+                        val artworkHiddenLambda: () -> Boolean = {
+                            miniArtworkBoundsInRoot != null &&
+                                playbackState.currentAlbumUrl.isNotBlank() &&
+                                isPlayerTransitioning
+                        }
+                        if (useTabletLayout) {
+                            LandscapeMiniPlayer(
+                                viewModel = musicPlayerViewModel,
+                                onExpand = {
+                                    pendingTabletPlayerPanel = PlayerTabletRightPanel.LYRICS
+                                    tabletPlayerPanelNonce++
+                                    isFullScreenPlayerOpen = true
+                                },
+                                onOptionsClick = { showOptionsBottomSheet = true },
+                                onOpenLyrics = {
+                                    pendingTabletPlayerPanel = PlayerTabletRightPanel.LYRICS
+                                    tabletPlayerPanelNonce++
+                                    isFullScreenPlayerOpen = true
+                                },
+                                onOpenQueue = {
+                                    pendingTabletPlayerPanel = PlayerTabletRightPanel.QUEUE
+                                    tabletPlayerPanelNonce++
+                                    isFullScreenPlayerOpen = true
+                                },
+                                backdrop = bottomControlsBackdrop,
+                                contentLayer = miniContentLayer,
+                                isTransitioningProvider = { isPlayerTransitioning },
+                                onCapsuleBoundsChanged = { bounds -> miniPlayerBoundsInRoot = bounds },
+                                onContentBoundsChanged = { bounds -> miniContentBoundsInRoot = bounds },
+                                onArtworkBoundsChanged = { bounds -> miniArtworkBoundsInRoot = bounds },
+                                artworkHiddenProvider = artworkHiddenLambda,
+                            )
+                        } else {
+                            MiniPlayerBar(
+                                viewModel = musicPlayerViewModel,
+                                onExpand = { isFullScreenPlayerOpen = true },
+                                backdrop = bottomControlsBackdrop,
+                                chromeMotion = miniPlayerChromeMotion,
+                                chromeHint = miniPlayerHint,
+                                contentLayer = miniContentLayer,
+                                isTransitioningProvider = { isPlayerTransitioning },
+                                onCapsuleBoundsChanged = { bounds -> miniPlayerBoundsInRoot = bounds },
+                                onContentBoundsChanged = { bounds -> miniContentBoundsInRoot = bounds },
+                                onArtworkBoundsChanged = { bounds -> miniArtworkBoundsInRoot = bounds },
+                                artworkHiddenProvider = artworkHiddenLambda,
+                            )
+                        }
+                    }
+                },
+            ) {
+                Box(Modifier.fillMaxSize()) {
+                    // ── 1. 页面内容录制层（全屏播放器展开时轻柔景深微缩，供底栏、迷你播放器、菜单、弹窗实时光学采样）──
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val p = playerExpandAnim.value.coerceIn(0f, 1f)
+                                compositingStrategy = if (isPlayerTransitioning) {
+                                    CompositingStrategy.Offscreen
+                                } else {
+                                    CompositingStrategy.Auto
+                                }
+                                if (p > 0.001f) {
+                                    val s = 1f - 0.042f * p
+                                    scaleX = s
+                                    scaleY = s
+                                }
+                            }
+                            .layerBackdrop(pageContentBackdrop, reuseContent = true)
+                            .trackBackdropPosition(pageContentBackdrop),
+                    ) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            val routeTransition = updateTransition(
+                                targetState = currentRoute,
+                                label = "NavigationAnimatedContent",
+                            )
+                            routeTransition.AnimatedContent(
+                                modifier = Modifier.fillMaxSize(),
+                                transitionSpec = {
+                                    val isTargetMain = targetState.isBottomNavTab()
+                                    val isInitialMain = initialState.isBottomNavTab()
+                                    if (targetState is Screen.Search || initialState is Screen.Search) {
+                                        fadeIn(tween(180, easing = LinearOutSlowInEasing))
+                                            .togetherWith(fadeOut(tween(140, easing = FastOutLinearInEasing)))
+                                    } else if (isInitialMain && isTargetMain) {
+                                        (fadeIn(tween(200, easing = LinearOutSlowInEasing)) +
+                                            scaleIn(initialScale = 0.99f, animationSpec = tween(200, easing = LinearOutSlowInEasing)))
+                                            .togetherWith(
+                                                fadeOut(tween(150, easing = FastOutLinearInEasing)),
+                                            )
+                                    } else {
+                                        val isPop = if (!isTargetMain && !isInitialMain) {
+                                            val initIdx = navBackStack.indexOf(initialState)
+                                            val targetIdx = navBackStack.indexOf(targetState)
+                                            when {
+                                                // 返回时 onBack 已先从 navBackStack 移除 initialState，因此 initIdx < 0 && targetIdx >= 0 即为 Pop
+                                                initIdx < 0 && targetIdx >= 0 -> true
+                                                initIdx >= 0 && targetIdx >= 0 -> targetIdx < initIdx
+                                                else -> false
+                                            }
+                                        } else {
+                                            isTargetMain && !isInitialMain
                                         }
-                                    },
-                                    bottomPadding = bottomNavHeight + paddingValues.calculateBottomPadding()
-                                )
+
+                                        val transform = if (isPop) {
+                                            (slideInHorizontally(SpringPresets.pageParallax()) { (-it * 0.28f).roundToInt() } +
+                                                fadeIn(tween(220, easing = LinearOutSlowInEasing), initialAlpha = 0.84f))
+                                                .togetherWith(
+                                                    slideOutHorizontally(SpringPresets.pageParallax()) { it } +
+                                                        fadeOut(tween(190, easing = FastOutLinearInEasing)),
+                                                )
+                                        } else {
+                                            (slideInHorizontally(SpringPresets.pageParallax()) { it } +
+                                                fadeIn(tween(200, easing = LinearOutSlowInEasing)))
+                                                .togetherWith(
+                                                    slideOutHorizontally(SpringPresets.pageParallax()) { (-it * 0.28f).roundToInt() } +
+                                                        fadeOut(tween(200, easing = FastOutLinearInEasing), targetAlpha = 0.84f),
+                                                )
+                                        }
+                                        transform.apply {
+                                            targetContentZIndex = if (isPop) 0f else 1f
+                                        }
+                                    }
+                                },
+                            ) { screen ->
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            compositingStrategy = if (routeTransition.isRunning) {
+                                                CompositingStrategy.Offscreen
+                                            } else {
+                                                CompositingStrategy.Auto
+                                            }
+                                        },
+                                ) {
+                                    saveableStateHolder.SaveableStateProvider(screen.toString()) {
+                                    when (screen) {
+                                        is Screen.Listen -> {
+                                            ListenNowPage(
+                                                uiState = homeUiState,
+                                                isRefreshing = homeIsRefreshing,
+                                                onRefresh = { homeViewModel.refresh() },
+                                                onSongClick = { song ->
+                                                    musicPlayerViewModel.playSong(
+                                                        song.title,
+                                                        song.artist,
+                                                        song.albumUrl,
+                                                        song.id,
+                                                        song.mediaMid,
+                                                        song.artistId,
+                                                        song.albumName,
+                                                    )
+                                                },
+                                                onPlayAll = { songs, index ->
+                                                    val playlist = songs.map { it.toPlaylistItem() }
+                                                    musicPlayerViewModel.playPlaylist(playlist, index)
+                                                },
+                                                onAddToPlaylist = { song, playlistId ->
+                                                    libraryViewModel.addSongToPlaylist(playlistId, song.toPlaylistItem())
+                                                },
+                                                onCreatePlaylistAndAdd = { song, name ->
+                                                    libraryViewModel.createPlaylistWithSong(name, song.toPlaylistItem())
+                                                },
+                                                customPlaylists = customPlaylists,
+                                                onRetry = { homeViewModel.fetchHomeData() },
+                                                layout = homeLayout,
+                                                editMode = homeEditMode,
+                                                onCustomizeClick = { homeViewModel.setEditMode(true) },
+                                                onDoneCustomize = { homeViewModel.setEditMode(false) },
+                                                onMoveModuleUp = { homeViewModel.moveModuleUp(it) },
+                                                onMoveModuleDown = { homeViewModel.moveModuleDown(it) },
+                                                onToggleModuleVisible = { homeViewModel.toggleModuleVisible(it) },
+                                                onUpdateModuleConfig = { homeViewModel.updateModuleConfig(it) },
+                                                onApplyPreset = { homeViewModel.applyPreset(it) },
+                                                onResetLayout = { homeViewModel.resetHomeLayout() },
+                                                onSetDensity = { homeViewModel.setDensity(it) },
+                                                onSetRadius = { homeViewModel.setRadius(it) },
+                                                onSectionMoreClick = { navigateTo(Screen.Browse) },
+                                                onPlaylistClick = { dissId, name, coverUrl ->
+                                                    navigateTo(Screen.OnlinePlaylist(dissId, name, coverUrl))
+                                                },
+                                                onToplistClick = { id, name, cover ->
+                                                    navigateTo(Screen.ToplistDetail(id, name, cover))
+                                                },
+                                                onAlbumClick = { album ->
+                                                    navigateTo(Screen.AlbumDetail(album.id, album.name, album.coverUrl))
+                                                },
+                                                onPlayPlaylistNow = { playlist ->
+                                                    coroutineScope.launch {
+                                                        val songs = runCatching { homeViewModel.getPlaylistDetail(playlist.id) }
+                                                            .getOrDefault(emptyList())
+                                                        if (songs.isEmpty()) {
+                                                            AppToastManager.show(playlistPlayFailedText)
+                                                        } else {
+                                                            musicPlayerViewModel.playPlaylist(songs.map { it.toPlaylistItem() }, 0)
+                                                        }
+                                                    }
+                                                },
+                                                onPlayToplistNow = { toplist ->
+                                                    coroutineScope.launch {
+                                                        val songs = runCatching { homeViewModel.getToplistDetail(toplist.id) }
+                                                            .getOrDefault(emptyList())
+                                                        if (songs.isEmpty()) {
+                                                            AppToastManager.show(playlistPlayFailedText)
+                                                        } else {
+                                                            musicPlayerViewModel.playPlaylist(songs.map { it.toPlaylistItem() }, 0)
+                                                        }
+                                                    }
+                                                },
+                                                onSearchClick = { navigateTo(Screen.Search) },
+                                                userAvatarUrl = userProfile?.avatarUrl,
+                                                onNavigateToAccount = { navigateTo(Screen.Account) },
+                                                onNavigateToSettings = { navigateTo(Screen.Settings) },
+                                                onNavigateToDownloads = { navigateTo(Screen.Downloads) },
+                                                onSleepTimerClick = { showSleepTimerDialog = true },
+                                                onClearCache = { settingsViewModel.clearCache() },
+                                                bottomPadding = pageBottomPadding,
+                                            )
+                                        }
+
+                                        is Screen.Browse -> {
+                                            val successState = homeUiState as? HomeUiState.Success
+                                            BrowsePage(
+                                                onSearchClick = { navigateTo(Screen.Search) },
+                                                onPlaylistClick = { dissId, name, coverUrl ->
+                                                    navigateTo(Screen.OnlinePlaylist(dissId, name, coverUrl))
+                                                },
+                                                onToplistClick = { id, name, cover ->
+                                                    navigateTo(Screen.ToplistDetail(id, name, cover))
+                                                },
+                                                onSongClick = { song ->
+                                                    musicPlayerViewModel.playSong(
+                                                        song.title,
+                                                        song.artist,
+                                                        song.albumUrl,
+                                                        song.id,
+                                                        song.mediaMid,
+                                                        song.artistId,
+                                                        song.albumName,
+                                                    )
+                                                },
+                                                onPlayAll = { songs, index ->
+                                                    musicPlayerViewModel.playPlaylist(songs.map { it.toPlaylistItem() }, index)
+                                                },
+                                                playlists = successState?.playlists ?: emptyList(),
+                                                toplists = successState?.toplists ?: emptyList(),
+                                                onCategorySearch = { category, categoryId ->
+                                                    homeViewModel.searchCategory(category, categoryId)
+                                                },
+                                                onClearCategorySearch = { homeViewModel.clearCategorySearch() },
+                                                categorySearchState = categorySearchState,
+                                                userAvatarUrl = userProfile?.avatarUrl,
+                                                onNavigateToAccount = { navigateTo(Screen.Account) },
+                                                onNavigateToSettings = { navigateTo(Screen.Settings) },
+                                                onNavigateToDownloads = { navigateTo(Screen.Downloads) },
+                                                onSleepTimerClick = { showSleepTimerDialog = true },
+                                                onClearCache = { settingsViewModel.clearCache() },
+                                                bottomPadding = pageBottomPadding,
+                                            )
+                                        }
+
+                                        is Screen.Search -> {
+                                            val searchUiState by searchViewModel.uiState.collectAsStateWithLifecycle()
+                                            val recommendedPlaylists = (homeUiState as? HomeUiState.Success)?.playlists.orEmpty()
+                                            SearchPage(
+                                                uiState = searchUiState,
+                                                onQueryChange = { searchViewModel.updateQuery(it) },
+                                                onSearch = { searchViewModel.search(it) },
+                                                onSongClick = { song ->
+                                                    musicPlayerViewModel.playSong(
+                                                        song.title,
+                                                        song.artist,
+                                                        song.albumUrl,
+                                                        song.id,
+                                                        song.mediaMid,
+                                                        song.artistId,
+                                                        song.albumName,
+                                                    )
+                                                },
+                                                recommendedPlaylists = recommendedPlaylists,
+                                                onPlaylistClick = { dissId, name, coverUrl ->
+                                                    navigateTo(Screen.OnlinePlaylist(dissId, name, coverUrl))
+                                                },
+                                                onClearHistory = { searchViewModel.clearSearchHistory() },
+                                                onSearchTypeChange = { searchViewModel.setSearchType(it) },
+                                                onArtistClick = { artist ->
+                                                    navigateTo(Screen.ArtistDetail(artist.id, artist.name, artist.coverUrl))
+                                                },
+                                                onAlbumClick = { album ->
+                                                    navigateTo(Screen.AlbumDetail(album.id, album.name, album.coverUrl))
+                                                },
+                                                onBack = {
+                                                    if (navBackStack.size > 1) {
+                                                        navBackStack = navBackStack.dropLast(1)
+                                                        currentRoute = navBackStack.last()
+                                                    }
+                                                },
+                                                searchBarRestBottomPadding = navigationBottomMargin,
+                                                hasMiniPlayerAbove = hasMiniPlayer,
+                                            )
+                                        }
+
+                                        is Screen.Library -> {
+                                            val localMusicViewModel: LocalMusicViewModel = hiltViewModel()
+                                            val downloadsViewModel: DownloadsViewModel = hiltViewModel()
+                                            val downloadsList by downloadsViewModel.downloads.collectAsStateWithLifecycle()
+                                            LibraryPage(
+                                                libraryViewModel = libraryViewModel,
+                                                onSongClick = { song ->
+                                                    musicPlayerViewModel.playSong(
+                                                        song.title,
+                                                        song.artist,
+                                                        song.albumUrl,
+                                                        song.songmid,
+                                                        song.mediaMid ?: song.songmid,
+                                                        song.artistId,
+                                                        song.albumName,
+                                                    )
+                                                },
+                                                onPlayAll = { items, index ->
+                                                    musicPlayerViewModel.playPlaylist(items, index)
+                                                },
+                                                onSearchClick = { navigateTo(Screen.Search) },
+                                                onNavigateToPlaylist = { id, name ->
+                                                    navigateTo(Screen.PlaylistDetail(id, name))
+                                                },
+                                                onNavigateToOnlinePlaylist = { dissId, name, coverUrl ->
+                                                    navigateTo(Screen.OnlinePlaylist(dissId, name, coverUrl))
+                                                },
+                                                onNavigateToAlbum = { albumMid, name, cover ->
+                                                    navigateTo(Screen.AlbumDetail(albumMid, name, cover))
+                                                },
+                                                onNavigateToArtist = { singerMid, name, cover ->
+                                                    navigateTo(Screen.ArtistDetail(singerMid, name, cover))
+                                                },
+                                                onNavigateToAccount = { navigateTo(Screen.Account) },
+                                                downloadedCount = downloadsList.size,
+                                                onNavigateToSettings = { navigateTo(Screen.Settings) },
+                                                onNavigateToDownloads = { navigateTo(Screen.Downloads) },
+                                                onSleepTimerClick = { showSleepTimerDialog = true },
+                                                onClearCache = { settingsViewModel.clearCache() },
+                                                localMusicViewModel = localMusicViewModel,
+                                                onLocalSongClick = { song ->
+                                                    musicPlayerViewModel.playPlaylist(listOf(song.toPlaylistItem()), 0)
+                                                },
+                                                onLocalPlayAll = { songs, index ->
+                                                    musicPlayerViewModel.playPlaylist(songs.map { it.toPlaylistItem() }, index)
+                                                },
+                                                requestedSection = requestedLibrarySection,
+                                                requestedSectionNonce = requestedLibrarySectionNonce,
+                                                bottomPadding = pageBottomPadding,
+                                            )
+                                        }
+
+                                        is Screen.Account -> {
+                                            val favoriteSongs by libraryViewModel.favoriteSongsFlow.collectAsStateWithLifecycle()
+                                            val recentSongs by libraryViewModel.recentSongsFlow.collectAsStateWithLifecycle()
+                                            val cloudCreatedPlaylists by libraryViewModel.cloudCreatedPlaylists.collectAsStateWithLifecycle()
+                                            val cloudCollectedPlaylists by libraryViewModel.cloudCollectedPlaylists.collectAsStateWithLifecycle()
+                                            val cloudAlbums by libraryViewModel.cloudAlbums.collectAsStateWithLifecycle()
+                                            val cloudArtists by libraryViewModel.cloudArtists.collectAsStateWithLifecycle()
+                                            val isSyncingCloud by libraryViewModel.isSyncingCloud.collectAsStateWithLifecycle()
+                                            val lastSyncTimeMs by libraryViewModel.lastSyncTimeMs.collectAsStateWithLifecycle()
+                                            val weekListenRank by libraryViewModel.weekListenRank.collectAsStateWithLifecycle()
+                                            val monthListenRank by libraryViewModel.monthListenRank.collectAsStateWithLifecycle()
+                                            val allCloudPlaylists = remember(cloudCreatedPlaylists, cloudCollectedPlaylists) {
+                                                cloudCreatedPlaylists + cloudCollectedPlaylists
+                                            }
+                                            AccountProfilePage(
+                                                userProfile = userProfile,
+                                                isSyncing = isSyncingCloud,
+                                                lastSyncTimeMs = lastSyncTimeMs,
+                                                favoriteCount = favoriteSongs.size,
+                                                recentCount = recentSongs.size,
+                                                createdPlaylistCount = cloudCreatedPlaylists.size,
+                                                collectedPlaylistCount = cloudCollectedPlaylists.size,
+                                                collectedAlbumCount = cloudAlbums.size,
+                                                followedArtistCount = cloudArtists.size,
+                                                cloudPlaylists = allCloudPlaylists,
+                                                weekListenRank = weekListenRank,
+                                                monthListenRank = monthListenRank,
+                                                onPlaySongs = { items, index ->
+                                                    musicPlayerViewModel.playSongs(items, index)
+                                                },
+                                                onCookieIntercepted = { cookie ->
+                                                    settingsViewModel.saveCookie(cookie)
+                                                    AppToastManager.show(cookieSavedToast)
+                                                },
+                                                onSyncNow = { libraryViewModel.syncCloudNow() },
+                                                onLogout = { libraryViewModel.logoutAccount() },
+                                                onOpenLibrary = { selectMainTab(Screen.Library) },
+                                                onOpenOnlinePlaylist = { dissId, name, coverUrl ->
+                                                    navigateTo(Screen.OnlinePlaylist(dissId, name, coverUrl))
+                                                },
+                                                onNavigateToSettings = { navigateTo(Screen.Settings) },
+                                                onBack = {
+                                                    if (navBackStack.size > 1) {
+                                                        navBackStack = navBackStack.dropLast(1)
+                                                        currentRoute = navBackStack.last()
+                                                    }
+                                                },
+                                                bottomPadding = pageBottomPadding,
+                                            )
+                                        }
+
+                                        is Screen.Downloads -> {
+                                            val downloadsViewModel: DownloadsViewModel = hiltViewModel()
+                                            DownloadsPage(
+                                                viewModel = downloadsViewModel,
+                                                onBack = {
+                                                    navBackStack = navBackStack.dropLast(1)
+                                                    currentRoute = navBackStack.lastOrNull() ?: Screen.Library
+                                                },
+                                                onPlay = { download ->
+                                                    val list = downloadsViewModel.downloads.value
+                                                    val index = list.indexOfFirst { it.songmid == download.songmid }.coerceAtLeast(0)
+                                                    musicPlayerViewModel.playPlaylist(
+                                                        list.map { downloadsViewModel.toPlayableSong(it).toPlaylistItem() },
+                                                        index,
+                                                    )
+                                                },
+                                                onPlayAll = { downloads, index ->
+                                                    musicPlayerViewModel.playPlaylist(
+                                                        downloads.map { downloadsViewModel.toPlayableSong(it).toPlaylistItem() },
+                                                        index,
+                                                    )
+                                                },
+                                                currentSongmid = playbackState.currentSongmid,
+                                                isPlaying = playbackState.isPlaying,
+                                                bottomPadding = pageBottomPadding,
+                                            )
+                                        }
+
+                                        is Screen.Settings -> {
+                                            SettingsPage(
+                                                onBack = {
+                                                    if (navBackStack.size > 1) {
+                                                        navBackStack = navBackStack.dropLast(1)
+                                                        currentRoute = navBackStack.last()
+                                                    } else {
+                                                        selectMainTab(Screen.Listen)
+                                                    }
+                                                },
+                                                showBackButton = !showSettingsTab,
+                                                bottomPadding = pageBottomPadding,
+                                            )
+                                        }
+
+                                        is Screen.PlaylistDetail -> {
+                                            PlaylistDetailPage(
+                                                playlistId = screen.playlistId,
+                                                playlistName = screen.playlistName,
+                                                libraryViewModel = libraryViewModel,
+                                                onSongClick = { song ->
+                                                    musicPlayerViewModel.playSong(
+                                                        song.title,
+                                                        song.artist,
+                                                        song.albumUrl,
+                                                        song.songmid,
+                                                        song.mediaMid ?: song.songmid,
+                                                        song.artistId,
+                                                        song.albumName,
+                                                    )
+                                                },
+                                                onPlayAll = { songs, index ->
+                                                    musicPlayerViewModel.playPlaylist(songs, index)
+                                                },
+                                                onBack = {
+                                                    if (navBackStack.size > 1) {
+                                                        navBackStack = navBackStack.dropLast(1)
+                                                        currentRoute = navBackStack.last()
+                                                    }
+                                                },
+                                                bottomPadding = pageBottomPadding,
+                                                onRemoveSongs = { ids ->
+                                                    libraryViewModel.removeSongsFromPlaylist(screen.playlistId, ids)
+                                                },
+                                            )
+                                        }
+
+                                        is Screen.OnlinePlaylist -> {
+                                            val isSavedPlaylist = remember(
+                                                cloudCreatedPlaylists,
+                                                cloudCollectedPlaylists,
+                                                customPlaylists,
+                                                screen.dissId,
+                                                screen.playlistName,
+                                            ) {
+                                                cloudCreatedPlaylists.any { it.dissId == screen.dissId } ||
+                                                    cloudCollectedPlaylists.any { it.dissId == screen.dissId } ||
+                                                    customPlaylists.any { it.name == screen.playlistName }
+                                            }
+                                            OnlinePlaylistDetailPage(
+                                                fetchKey = screen.dissId,
+                                                title = screen.playlistName,
+                                                coverUrl = screen.coverUrl,
+                                                isSaved = isSavedPlaylist,
+                                                onToggleSavePlaylist = {
+                                                    libraryViewModel.toggleCollectOnlinePlaylist(
+                                                        dissId = screen.dissId,
+                                                        save = !isSavedPlaylist,
+                                                    )
+                                                },
+                                                onLoad = { loadPlaylist(screen.dissId) },
+                                                onBack = {
+                                                    navBackStack = navBackStack.dropLast(1)
+                                                    currentRoute = navBackStack.lastOrNull() ?: Screen.Listen
+                                                },
+                                                onAddToPlaylist = { song -> showAddToPlaylistDialog = song },
+                                                onPlaySong = { song ->
+                                                    musicPlayerViewModel.playSong(
+                                                        song.title,
+                                                        song.artist,
+                                                        song.albumUrl,
+                                                        song.id,
+                                                        song.mediaMid,
+                                                        song.artistId,
+                                                        song.albumName,
+                                                    )
+                                                },
+                                                onPlaySongs = { songs, index ->
+                                                    musicPlayerViewModel.playPlaylist(songs.map { it.toPlaylistItem() }, index)
+                                                },
+                                                onImportSongsToNewPlaylist = { name, items ->
+                                                    libraryViewModel.importSongsToNewPlaylist(name, items)
+                                                },
+                                                onBatchAddToPlaylist = { selected ->
+                                                    if (selected.isNotEmpty()) {
+                                                        libraryViewModel.importSongsToNewPlaylist(
+                                                            screen.playlistName,
+                                                            selected.map { it.toPlaylistItem() },
+                                                        )
+                                                        AppToastManager.show(savedToLibraryToastText)
+                                                    }
+                                                },
+                                                onBatchDownload = { selected ->
+                                                    if (selected.isNotEmpty()) {
+                                                        selected.forEach { musicPlayerViewModel.downloadSong(it) }
+                                                        AppToastManager.show(batchDownloadStartedText)
+                                                    }
+                                                },
+                                                onBatchPlayNext = { selected ->
+                                                    if (selected.isNotEmpty()) {
+                                                        selected.asReversed().forEach { musicPlayerViewModel.playNext(it.toPlaylistItem()) }
+                                                        AppToastManager.show(addedNextText)
+                                                    }
+                                                },
+                                                bottomPadding = pageBottomPadding,
+                                            )
+                                        }
+
+                                        is Screen.ToplistDetail -> {
+                                            OnlinePlaylistDetailPage(
+                                                fetchKey = screen.topId,
+                                                title = screen.playlistName,
+                                                coverUrl = screen.cover,
+                                                subtitle = stringResource(R.string.main_toplist_subtitle),
+                                                onLoad = { loadToplist(screen.topId) },
+                                                onBack = {
+                                                    navBackStack = navBackStack.dropLast(1)
+                                                    currentRoute = navBackStack.lastOrNull() ?: Screen.Listen
+                                                },
+                                                onAddToPlaylist = { song -> showAddToPlaylistDialog = song },
+                                                onPlaySong = { song ->
+                                                    musicPlayerViewModel.playSong(
+                                                        song.title,
+                                                        song.artist,
+                                                        song.albumUrl,
+                                                        song.id,
+                                                        song.mediaMid,
+                                                        song.artistId,
+                                                        song.albumName,
+                                                    )
+                                                },
+                                                onPlaySongs = { songs, index ->
+                                                    musicPlayerViewModel.playPlaylist(songs.map { it.toPlaylistItem() }, index)
+                                                },
+                                                onImportSongsToNewPlaylist = { name, items ->
+                                                    libraryViewModel.importSongsToNewPlaylist(name, items)
+                                                },
+                                                onBatchAddToPlaylist = { selected ->
+                                                    if (selected.isNotEmpty()) {
+                                                        libraryViewModel.importSongsToNewPlaylist(
+                                                            screen.playlistName,
+                                                            selected.map { it.toPlaylistItem() },
+                                                        )
+                                                        AppToastManager.show(savedToLibraryToastText)
+                                                    }
+                                                },
+                                                onBatchDownload = { selected ->
+                                                    if (selected.isNotEmpty()) {
+                                                        selected.forEach { musicPlayerViewModel.downloadSong(it) }
+                                                        AppToastManager.show(batchDownloadStartedText)
+                                                    }
+                                                },
+                                                onBatchPlayNext = { selected ->
+                                                    if (selected.isNotEmpty()) {
+                                                        selected.asReversed().forEach { musicPlayerViewModel.playNext(it.toPlaylistItem()) }
+                                                        AppToastManager.show(addedNextText)
+                                                    }
+                                                },
+                                                bottomPadding = pageBottomPadding,
+                                            )
+                                        }
+
+                                        is Screen.AlbumDetail -> {
+                                            val albumArtistViewModel: AlbumArtistViewModel = hiltViewModel()
+                                            AlbumDetailPage(
+                                                albummid = screen.albummid,
+                                                albumName = screen.albumName,
+                                                viewModel = albumArtistViewModel,
+                                                onBack = {
+                                                    navBackStack = navBackStack.dropLast(1)
+                                                    currentRoute = navBackStack.lastOrNull() ?: Screen.Listen
+                                                },
+                                                onSongClick = { song ->
+                                                    musicPlayerViewModel.playSong(
+                                                        song.title,
+                                                        song.artist,
+                                                        song.albumUrl,
+                                                        song.id,
+                                                        song.mediaMid,
+                                                        song.artistId,
+                                                        song.albumName,
+                                                    )
+                                                },
+                                                onPlayAll = { songs, index -> musicPlayerViewModel.playSongs(songs, index) },
+                                                onShuffleAll = { songs ->
+                                                    if (!playbackState.shuffleMode) musicPlayerViewModel.toggleShuffleMode()
+                                                    musicPlayerViewModel.playSongs(songs, 0)
+                                                },
+                                                onAddAllToPlaylist = { songs ->
+                                                    libraryViewModel.importSongsToNewPlaylist(
+                                                        screen.albumName.ifEmpty { "专辑" },
+                                                        songs.map { it.toPlaylistItem() },
+                                                    )
+                                                },
+                                                onAddToPlaylist = { song -> showAddToPlaylistDialog = song },
+                                                onOpenArtist = { artistId, artistName ->
+                                                    navigateTo(Screen.ArtistDetail(artistId, artistName))
+                                                },
+                                                bottomPadding = pageBottomPadding,
+                                            )
+                                        }
+
+                                        is Screen.ArtistDetail -> {
+                                            val albumArtistViewModel: AlbumArtistViewModel = hiltViewModel()
+                                            val cloudArtists by libraryViewModel.cloudArtists.collectAsStateWithLifecycle()
+                                            val recentSongs by libraryViewModel.recentSongsFlow.collectAsStateWithLifecycle()
+                                            val favoriteSongs by libraryViewModel.favoriteSongsFlow.collectAsStateWithLifecycle()
+                                            val isFollowedArtist = remember(cloudArtists, screen.singermid) {
+                                                cloudArtists.any { it.singerMid == screen.singermid }
+                                            }
+                                            val listenedSongmids = remember(recentSongs, favoriteSongs) {
+                                                buildSet {
+                                                    recentSongs.forEach { if (it.songmid.isNotBlank()) add(it.songmid) }
+                                                    favoriteSongs.forEach { if (it.songmid.isNotBlank()) add(it.songmid) }
+                                                }
+                                            }
+                                            ArtistDetailPage(
+                                                singermid = screen.singermid,
+                                                artistName = screen.artistName,
+                                                initialCoverUrl = screen.cover,
+                                                viewModel = albumArtistViewModel,
+                                                isFollowed = isFollowedArtist,
+                                                onToggleFollow = { follow ->
+                                                    libraryViewModel.toggleFollowArtist(screen.singermid, follow)
+                                                },
+                                                listenedSongmids = listenedSongmids,
+                                                onBack = {
+                                                    navBackStack = navBackStack.dropLast(1)
+                                                    currentRoute = navBackStack.lastOrNull() ?: Screen.Listen
+                                                },
+                                                onSongClick = { song ->
+                                                    musicPlayerViewModel.playSong(
+                                                        song.title,
+                                                        song.artist,
+                                                        song.albumUrl,
+                                                        song.id,
+                                                        song.mediaMid,
+                                                        song.artistId,
+                                                        song.albumName,
+                                                    )
+                                                },
+                                                onPlayAll = { songs, index -> musicPlayerViewModel.playSongs(songs, index) },
+                                                onAddToPlaylist = { song -> showAddToPlaylistDialog = song },
+                                                onOpenAlbum = { album ->
+                                                    navigateTo(Screen.AlbumDetail(album.id, album.name, album.coverUrl))
+                                                },
+                                                bottomPadding = pageBottomPadding,
+                                            )
+                                        }
+                                    }
+                                }
+                                }
                             }
                         }
-                        is Screen.OnlinePlaylist -> {
-                            androidx.compose.runtime.CompositionLocalProvider(
-                                LocalGlassBackdrop provides null
-                            ) {
-                                OnlinePlaylistDetailPage(
-                                    fetchKey = screen.dissId,
-                                    title = screen.playlistName,
-                                    onLoad = { loadPlaylist(screen.dissId) },
-                                    onBack = {
-                                        navBackStack = navBackStack.dropLast(1)
-                                        currentRoute = navBackStack.lastOrNull() ?: Screen.Listen
+                    }
+
+                    // ── 2a. 平板 / 折叠屏展开态顶部液态导航栏（GlasmioAdaptiveTabBarHost：驱动原生 TabBar ↔ Sidebar GPU 液态形变）──
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(0.6f),
+                    ) {
+                        val tabPreferredWidth = minOf(
+                            560.dp,
+                            GlasmioTabBarDefaults.preferredWidth(navigationTabs, showsSidebar = true),
+                        )
+                        val rightClusterClearance = 176.dp
+                        val canCenterTabBar = (maxWidth - tabPreferredWidth) / 2f >= rightClusterClearance
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = showsTopTabs,
+                            enter = fadeIn(tween(180)) + scaleIn(
+                                initialScale = 0.94f,
+                                animationSpec = SpringPresets.liquidDroplet(),
+                            ),
+                            exit = fadeOut(tween(140)) + scaleOut(
+                                targetScale = 0.94f,
+                                animationSpec = tween(140, easing = FastOutLinearInEasing),
+                            ),
+                            modifier = Modifier
+                                .align(if (canCenterTabBar) Alignment.TopCenter else Alignment.TopStart)
+                                .statusBarsPadding()
+                                .then(
+                                    if (canCenterTabBar) {
+                                        Modifier.padding(top = 6.dp)
+                                    } else {
+                                        Modifier.padding(start = 16.dp, top = 6.dp, end = rightClusterClearance)
                                     },
-                                    onAddToPlaylist = { song -> showAddToPlaylistDialog = song },
-                                    onPlaySong = { song -> musicPlayerViewModel.playSong(song.title, song.artist, song.albumUrl, song.id, song.mediaMid) },
-                                    onPlaySongs = { songs, index ->
-                                        val playlist = songs.map { PlaylistItem(songmid = it.id, title = it.title, artist = it.artist, albumUrl = it.albumUrl, streamUrl = "") }
-                                        musicPlayerViewModel.playPlaylist(playlist, index)
-                                    },
-                                    onImportSongsToNewPlaylist = { name, items -> libraryViewModel.importSongsToNewPlaylist(name, items) },
-                                    bottomPadding = bottomNavHeight + paddingValues.calculateBottomPadding()
                                 )
-                            }
-                        }
-                        is Screen.ToplistDetail -> {
-                            androidx.compose.runtime.CompositionLocalProvider(
-                                LocalGlassBackdrop provides null
-                            ) {
-                                OnlinePlaylistDetailPage(
-                                    fetchKey = screen.topId,
-                                    title = screen.playlistName,
-                                    coverUrl = screen.cover,
-                                    subtitle = "巅峰榜",
-                                    onLoad = { loadToplist(screen.topId) },
-                                    onBack = {
-                                        navBackStack = navBackStack.dropLast(1)
-                                        currentRoute = navBackStack.lastOrNull() ?: Screen.Listen
+                                .graphicsLayer {
+                                    val p = playerExpandAnim.value.coerceIn(0f, 1f)
+                                    alpha = (1f - p * 2.4f).coerceIn(0f, 1f)
+                                    translationY = (-14).dp.toPx() * p
+                                },
+                        ) {
+                            GlasmioAdaptiveTabBarHost(active = showsTopTabs) {
+                                GlasmioTabBar(
+                                    items = navigationTabs,
+                                    selectedKey = selectedTabKey,
+                                    onSelected = { selectMainTab(it) },
+                                    onReselect = { selectMainTab(it) },
+                                    onSearchClick = { navigateTo(Screen.Search) },
+                                    searchKey = Screen.Search,
+                                    searchLabel = stringResource(R.string.nav_search),
+                                    onSidebarToggle = { adaptiveNavigation.toggleSidebar() },
+                                    sidebarToggleLabel = stringResource(R.string.sidebar_show),
+                                    backdrop = bottomControlsBackdrop,
+                                    onSearchBoundsChanged = { bounds ->
+                                        adaptiveNavigation.tabBarBounds.value = bounds
                                     },
-                                    onAddToPlaylist = { song -> showAddToPlaylistDialog = song },
-                                    onPlaySong = { song -> musicPlayerViewModel.playSong(song.title, song.artist, song.albumUrl, song.id, song.mediaMid) },
-                                    onPlaySongs = { songs, index ->
-                                        val playlist = songs.map { PlaylistItem(songmid = it.id, title = it.title, artist = it.artist, albumUrl = it.albumUrl, streamUrl = "") }
-                                        musicPlayerViewModel.playPlaylist(playlist, index)
+                                    modifier = if (canCenterTabBar) {
+                                        Modifier.width(tabPreferredWidth)
+                                    } else {
+                                        Modifier.widthIn(max = tabPreferredWidth)
                                     },
-                                    onImportSongsToNewPlaylist = { name, items -> libraryViewModel.importSongsToNewPlaylist(name, items) },
-                                    bottomPadding = bottomNavHeight + paddingValues.calculateBottomPadding()
                                 )
                             }
                         }
                     }
                 }
             }
-            }
-            }
-        }
-        }
 
-        // 浮动导航栏区域
-        FloatingBottomBarArea(
-            isFullScreenPlayerOpen = isFullScreenPlayerOpen,
-            currentRoute = currentRoute,
-            playbackState = playbackState,
-            musicPlayerViewModel = musicPlayerViewModel,
-            isFloating = isFloating.value,
-            floatingProgress = floatingProgress,
-            onResetFloating = { isFloating.value = false },
-            onNavChange = { stack, route ->
-                if (stack.isNotEmpty()) {
-                    navBackStack = stack
-                }
-                currentRoute = route
-            },
-            onExpandPlayer = { isFullScreenPlayerOpen = true },
-            backdrop = backdrop
-        )
-    }
+            // ── 4. 全屏播放器真·液态玻璃壳体连续形变层（Glasmio GPU Morph + 实录 Mini 淡出 + 容器锚定 Shared Hero 封面）──
+            fun hostRect(): Rect = Rect(
+                left = 0f,
+                top = 0f,
+                right = rootHostSize.width.toFloat().coerceAtLeast(1f),
+                bottom = rootHostSize.height.toFloat().coerceAtLeast(1f),
+            )
 
-    androidx.compose.animation.AnimatedVisibility(
-        visible = isFullScreenPlayerOpen,
-        enter = androidx.compose.animation.slideInVertically(initialOffsetY = { it }) + androidx.compose.animation.fadeIn(),
-        exit = androidx.compose.animation.slideOutVertically(targetOffsetY = { it }) + androidx.compose.animation.fadeOut()
-    ) {
-        FullScreenPlayer(
-            viewModel = musicPlayerViewModel,
-            onCollapse = { isFullScreenPlayerOpen = false },
-            isOpen = isFullScreenPlayerOpen,
-            onShowQueue = { showQueueBottomSheet = true },
-            onOptionsClick = { showOptionsBottomSheet = true }
-        )
-    }
-
-    if (showQueueBottomSheet) {
-        QueueBottomSheet(
-            queue = playbackState.playlist,
-            currentIndex = playbackState.currentIndex,
-            onDismiss = { showQueueBottomSheet = false },
-            onPlayNext = { index -> musicPlayerViewModel.playFromPlaylist(index) }
-        )
-    }
-
-    if (showOptionsBottomSheet) {
-        PlayerOptionsBottomSheet(
-            uiState = playbackState,
-            viewModel = musicPlayerViewModel,
-            onDismiss = { showOptionsBottomSheet = false },
-            onAddToPlaylist = {
-                showAddToPlaylistDialog = Song(
-                    id = playbackState.currentSongmid,
-                    title = playbackState.currentTitle,
-                    artist = playbackState.currentArtist,
-                    albumUrl = playbackState.currentAlbumUrl,
-                    mediaMid = ""
+            fun sourceContainerInHost(): Rect {
+                val host = hostRect()
+                val raw = miniPlayerBoundsInRoot?.translate(-rootHostOrigin)
+                if (raw != null && raw.isUsableBounds()) return raw
+                val fallbackH = with(density) { activeMiniPlayerHeight.toPx() }
+                val fallbackPad = with(density) { IanBottomBarHorizontalPadding.toPx() }
+                val fallbackTop = (host.height - fallbackH - with(density) { 96.dp.toPx() }).coerceAtLeast(0f)
+                return Rect(
+                    left = fallbackPad.coerceIn(0f, host.width),
+                    top = fallbackTop.coerceIn(0f, host.height),
+                    right = (host.width - fallbackPad).coerceAtLeast(fallbackPad + 1f),
+                    bottom = (fallbackTop + fallbackH).coerceAtMost(host.height),
                 )
-            },
-            onSleepTimerClick = { showSleepTimerDialog = true },
-            onQualityChange = { musicPlayerViewModel.reloadCurrentTrack() }
-        )
-    }
+            }
 
-    if (showSleepTimerDialog) {
-        com.ianmusica.android.ui.components.SleepTimerDialog(
-            onDismiss = { showSleepTimerDialog = false },
-            onTimerSet = { minutes ->
-                musicPlayerViewModel.setSleepTimer(minutes)
-            },
-            backdrop = backdrop
-        )
-    }
+            fun currentContainerInHost(p: Float): Rect =
+                playerContainerRect(sourceContainerInHost(), hostRect(), p)
 
-    showAddToPlaylistDialog?.let { song ->
-        AddToPlaylistDialog(
-            playlists = customPlaylists,
-            onDismiss = { showAddToPlaylistDialog = null },
-            onPlaylistSelected = { playlistId ->
-                libraryViewModel.addSongToPlaylist(playlistId, PlaylistItem(song.id, song.title, song.artist, song.albumUrl, streamUrl = ""))
-                showAddToPlaylistDialog = null
-            },
-            backdrop = backdrop
-        )
-    }
+            fun currentCornerRadius(p: Float): Float =
+                playerContainerCornerRadius(sourceContainerInHost().height / 2f, screenCornerRadius, p)
 
-    com.ianmusica.android.ui.components.AppToastHost(
-        backdrop = backdrop
-    )
+            // 预热并在展开/收起期间实时折射下层页面内容的真实液态玻璃变形壳体（无黑/灰实心块）
+            if (hasMiniPlayer || showMorphPlayerLayer) {
+                PlayerTransitionGlassShell(
+                    backdrop = bottomControlsBackdrop,
+                    active = isPlayerTransitioning,
+                    progressProvider = { playerExpandAnim.value },
+                    containerBoundsProvider = { currentContainerInHost(playerExpandAnim.value) },
+                    cornerRadiusProvider = { currentCornerRadius(playerExpandAnim.value) },
+                    modifier = Modifier.zIndex(2.0f),
+                )
+            }
+
+            if (showMorphPlayerLayer) {
+                // 底层景深暗幕（随展开进度平滑浮现，收起时自然散去）
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(1.9f)
+                        .graphicsLayer {
+                            val p = playerExpandAnim.value.coerceIn(0f, 1f)
+                            alpha = playerEaseOutCubic(p) * 0.28f
+                        }
+                        .background(Color.Black),
+                )
+
+                // A. 全屏播放器主体：恒定全屏尺寸与坐标（零逐帧重排、帧 0 精准回传目标封面坐标），
+                //    通过连续圆角裁剪与分段立方背景/前景淡入，与底层液态玻璃壳体无缝融为一体。
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(2.05f)
+                        .clipPlayerMorphContainer(
+                            activeProvider = { isPlayerTransitioning },
+                            boundsProvider = { currentContainerInHost(playerExpandAnim.value) },
+                            cornerRadiusProvider = { currentCornerRadius(playerExpandAnim.value) },
+                        )
+                        .layerBackdrop(playerContentBackdrop, reuseContent = true)
+                        .trackBackdropPosition(playerContentBackdrop),
+                ) {
+                    FullScreenPlayer(
+                        viewModel = musicPlayerViewModel,
+                        onCollapse = { isFullScreenPlayerOpen = false },
+                        isOpen = isFullScreenPlayerOpen,
+                        onShowQueue = { showQueueBottomSheet = true },
+                        onOptionsClick = { showOptionsBottomSheet = true },
+                        onCommentsClick = { showCommentSheet = true },
+                        onSleepTimerClick = { showSleepTimerDialog = true },
+                        onArtistClick = { openCurrentPlayerArtist() },
+                        initialTabletPanel = pendingTabletPlayerPanel,
+                        tabletPanelRequestKey = tabletPlayerPanelNonce,
+                        backgroundAlphaProvider = {
+                            if (isPlayerTransitioning) playerBackgroundAlpha(playerExpandAnim.value) else 1f
+                        },
+                        foregroundAlphaProvider = {
+                            if (isPlayerTransitioning) playerContentAlpha(playerExpandAnim.value) else 1f
+                        },
+                        onArtworkBoundsChanged = { bounds ->
+                            if (bounds.isUsableBounds()) {
+                                fullArtworkBoundsInHost = bounds
+                            }
+                        },
+                        artworkHiddenProvider = {
+                            miniArtworkBoundsInRoot != null &&
+                                playbackState.currentAlbumUrl.isNotBlank() &&
+                                isPlayerTransitioning
+                        },
+                        onVerticalDragProgress = { draggedDownPx ->
+                            isDraggingPlayer = true
+                            val travel = (rootHostSize.height.toFloat() * 0.62f).coerceAtLeast(320f)
+                            val nextP = (1f - draggedDownPx / travel).coerceIn(0.04f, 1f)
+                            coroutineScope.launch { playerExpandAnim.snapTo(nextP) }
+                        },
+                        onVerticalDragEnd = { totalDragDownPx, velocityY ->
+                            val travel = (rootHostSize.height.toFloat() * 0.62f).coerceAtLeast(320f)
+                            val thresholdPx = with(density) { 128.dp.toPx() }
+                            val shouldCollapse = totalDragDownPx >= thresholdPx || velocityY >= 850f
+                            val flingVelocity = (-velocityY / travel).coerceIn(-6f, 6f)
+                            pendingFlingVelocity = flingVelocity
+                            isDraggingPlayer = false
+                            if (shouldCollapse) {
+                                isFullScreenPlayerOpen = false
+                            }
+                        },
+                    )
+                }
+
+                // B. Mini 播放器真实内容层平滑淡出（实录 GraphicsLayer，随形变容器精准平移，杜绝重影与假行拼接）
+                if (isPlayerTransitioning) {
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(2.1f),
+                    ) {
+                        val p = playerExpandAnim.value.coerceIn(0f, 1f)
+                        val miniAlpha = playerMiniContentAlpha(p)
+                        if (miniAlpha <= 0.001f || miniContentLayer.size.width <= 0) return@Canvas
+                        val srcContainer = sourceContainerInHost()
+                        val bounds = currentContainerInHost(p)
+                        val srcContent = miniContentBoundsInRoot?.translate(-rootHostOrigin)
+                            ?.takeIf { it.isUsableBounds() }
+                            ?: srcContainer
+                        val origin = playerMiniContentOrigin(srcContent, srcContainer, bounds)
+                        clipRect(bounds.left, bounds.top, bounds.right, bounds.bottom) {
+                            miniContentLayer.alpha = miniAlpha
+                            withTransform({
+                                translate(origin.x, origin.y)
+                            }) {
+                                drawLayer(miniContentLayer)
+                            }
+                        }
+                    }
+                }
+
+                // C. 容器锚定 Shared Hero Artwork 直飞层（零逐帧重排，固定目标尺寸 GPU 缩放 + 反比连续圆角，绝不漂移撞字）
+                val heroArtBoundsRoot = miniArtworkBoundsInRoot
+                if (isPlayerTransitioning && heroArtBoundsRoot != null && playbackState.currentAlbumUrl.isNotBlank()) {
+                    val host = hostRect()
+                    val fallbackSizePx = (host.width * 0.76f).coerceAtMost(with(density) { 310.dp.toPx() })
+                    val fallbackLeft = (host.width - fallbackSizePx) / 2f
+                    val fallbackTop = (host.height * 0.14f).coerceAtLeast(with(density) { 88.dp.toPx() })
+                    val fallbackDst = Rect(
+                        left = fallbackLeft,
+                        top = fallbackTop,
+                        right = fallbackLeft + fallbackSizePx,
+                        bottom = fallbackTop + fallbackSizePx,
+                    )
+                    val dstForLayout = fullArtworkBoundsInHost?.takeIf { it.isUsableBounds() } ?: fallbackDst
+                    val heroBaseWidthDp = with(density) { dstForLayout.width.toDp() }
+                    val heroBaseHeightDp = with(density) { dstForLayout.height.toDp() }
+                    val miniArtCornerDp = if (useTabletLayout) 7.dp else IanMiniPlayerArtworkCornerRadius
+
+                    Box(
+                        modifier = Modifier
+                            .zIndex(2.2f)
+                            .size(heroBaseWidthDp, heroBaseHeightDp)
+                            .graphicsLayer {
+                                val p = playerExpandAnim.value.coerceIn(0f, 1f)
+                                val srcContainer = sourceContainerInHost()
+                                val srcArt = heroArtBoundsRoot.translate(-rootHostOrigin)
+                                val dstArt = fullArtworkBoundsInHost?.takeIf { it.isUsableBounds() } ?: fallbackDst
+                                val rect = playerContainerAnchoredArtworkRect(
+                                    sourceArtwork = srcArt,
+                                    targetArtwork = dstArt,
+                                    sourceContainer = srcContainer,
+                                    targetContainer = hostRect(),
+                                    progress = p,
+                                )
+                                val baseW = size.width.coerceAtLeast(1f)
+                                val baseH = size.height.coerceAtLeast(1f)
+                                val sx = (rect.width / baseW).coerceAtLeast(0.01f)
+                                val sy = (rect.height / baseH).coerceAtLeast(0.01f)
+                                transformOrigin = TransformOrigin(0f, 0f)
+                                translationX = rect.left
+                                translationY = rect.top
+                                scaleX = sx
+                                scaleY = sy
+                                val targetCornerPx = if (dstArt.width < 120.dp.toPx()) 9.dp.toPx() else 14.dp.toPx()
+                                val screenCornerPx = lerp(miniArtCornerDp.toPx(), targetCornerPx, p)
+                                clip = true
+                                shape = ContinuousRoundedRectangle((screenCornerPx / sx).toDp())
+                                shadowElevation = lerp(0f, 18.dp.toPx(), p)
+                            },
+                    ) {
+                        AsyncImage(
+                            model = playbackState.currentAlbumUrl,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+            }
+
+            // ── 5. 模态弹层与对话框（打开全屏播放页时折射播放页，否则折射当前主页面）──
+            CompositionLocalProvider(LocalBlurBackdrop provides modalSheetBackdrop) {
+                if (showQueueBottomSheet) {
+                    QueueBottomSheet(
+                        queue = playbackState.playlist,
+                        currentIndex = playbackState.currentIndex,
+                        onDismiss = { showQueueBottomSheet = false },
+                        onPlayNext = { index -> musicPlayerViewModel.playFromPlaylist(index) },
+                        onRemove = { index -> musicPlayerViewModel.removeFromPlaylist(index) },
+                        onMove = { from, to -> musicPlayerViewModel.moveInPlaylist(from, to) },
+                        onClear = { musicPlayerViewModel.clearQueue() },
+                    )
+                }
+
+                if (showOptionsBottomSheet) {
+                    PlayerOptionsBottomSheet(
+                        uiState = playbackState,
+                        viewModel = musicPlayerViewModel,
+                        onDismiss = { showOptionsBottomSheet = false },
+                        onAddToPlaylist = {
+                            showAddToPlaylistDialog = Song(
+                                id = playbackState.currentSongmid,
+                                title = playbackState.currentTitle,
+                                artist = playbackState.currentArtist,
+                                albumUrl = playbackState.currentAlbumUrl,
+                                mediaMid = "",
+                            )
+                        },
+                        onSleepTimerClick = { showSleepTimerDialog = true },
+                        onQualityChange = { musicPlayerViewModel.reloadCurrentTrack() },
+                        onCommentsClick = { showCommentSheet = true },
+                        onSongInfoClick = { showSongInfoSheet = true },
+                        radioMode = radioMode,
+                        onToggleRadioMode = { musicPlayerViewModel.toggleRadioMode() },
+                        onDownloadClick = { musicPlayerViewModel.downloadCurrentTrack() },
+                    )
+                }
+
+                if (showSongInfoSheet && playbackState.currentTitle.isNotEmpty()) {
+                    SongInfoBottomSheet(
+                        uiState = playbackState,
+                        isDownloaded = musicPlayerViewModel.isCurrentTrackDownloaded(),
+                        onDismiss = { showSongInfoSheet = false },
+                        onArtistClick = { openCurrentPlayerArtist() },
+                    )
+                }
+
+                if (showCommentSheet && playbackState.currentSongmid.isNotEmpty()) {
+                    val commentViewModel: CommentViewModel = hiltViewModel()
+                    CommentSheet(
+                        songmid = playbackState.currentSongmid,
+                        songTitle = playbackState.currentTitle,
+                        viewModel = commentViewModel,
+                        onDismiss = { showCommentSheet = false },
+                        currentUserNickname = userProfile?.nickname.orEmpty(),
+                        currentUserAvatarUrl = userProfile?.avatarUrl.orEmpty(),
+                    )
+                }
+
+                if (showSleepTimerDialog) {
+                    SleepTimerDialog(
+                        onDismiss = { showSleepTimerDialog = false },
+                        onTimerSet = { minutes -> musicPlayerViewModel.setSleepTimer(minutes) },
+                        playUntilEndActive = playUntilEndActive,
+                        onPlayUntilEndChange = { enabled -> musicPlayerViewModel.setPlayUntilEnd(enabled) },
+                        backdrop = modalSheetBackdrop,
+                    )
+                }
+
+                showAddToPlaylistDialog?.let { song ->
+                    AddToPlaylistDialog(
+                        playlists = customPlaylists,
+                        onDismiss = { showAddToPlaylistDialog = null },
+                        onPlaylistSelected = { playlistId ->
+                            libraryViewModel.addSongToPlaylist(
+                                playlistId,
+                                PlaylistItem(song.id, song.title, song.artist, song.albumUrl, streamUrl = ""),
+                            )
+                            showAddToPlaylistDialog = null
+                        },
+                        onCreatePlaylist = { name ->
+                            libraryViewModel.createPlaylistWithSong(
+                                name,
+                                PlaylistItem(song.id, song.title, song.artist, song.albumUrl, streamUrl = ""),
+                            )
+                            showAddToPlaylistDialog = null
+                        },
+                    )
+                }
+            }
+
+            AppToastHost(
+                backdrop = modalSheetBackdrop,
+                modifier = Modifier.zIndex(5f),
+            )
+        }
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

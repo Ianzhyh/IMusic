@@ -61,7 +61,8 @@ class PlaylistQueueManager @Inject constructor(
 
     private fun PlaylistItem.toMediaItem(): MediaItem = MediaItem.Builder()
         .setMediaId(songmid)
-        .setUri(if (streamUrl.isNotEmpty()) streamUrl else PlaybackConstants.buildPlaceholderUri(songmid))
+        // 本地文件直接用原 URI；在线歌曲用占位 URI 交给数据源层按 TTL 解析
+        .setUri(MediaUriResolver.playbackUriFor(this))
         .setMediaMetadata(
             androidx.media3.common.MediaMetadata.Builder()
                 .setTitle(title)

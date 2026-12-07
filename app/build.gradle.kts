@@ -1,22 +1,42 @@
+import com.android.build.api.dsl.ApplicationExtension
+
 plugins {
   alias(libs.plugins.android.application)
-  alias(libs.plugins.kotlin.android)
+  // AGP 9 compiles Kotlin itself; only Kotlin *compiler plugins* are applied here.
   alias(libs.plugins.compose.compiler)
   alias(libs.plugins.kotlin.serialization)
   alias(libs.plugins.ksp)
   alias(libs.plugins.hilt.android)
-  id("kotlin-parcelize")
+  id("org.jetbrains.kotlin.plugin.parcelize")
 }
 
 android {
     namespace = "com.ianmusica.android"
-    compileSdk = 35
+    // Glasmio's AARs declare minCompileSdk=37 / minor 1 — 37.1 is required, not optional.
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
+    signingConfigs {
+        create("release") {
+            storeFile = file("release.jks")
+            storePassword = "REDACTED_KEYSTORE_PASSWORD"
+            keyAlias = "key0"
+            keyPassword = "REDACTED_KEYSTORE_PASSWORD"
+        }
+    }
     defaultConfig {
         applicationId = "com.ianmusica.android"
-        minSdk = 24
+        // Raised from 24: Glasmio ships minSdkVersion 31 (Android 12).
+        minSdk = 31
         targetSdk = 35
         versionCode = 1
         versionName = "1.0"
+    }
+
+    androidResources {
+        noCompress += "flac"
     }
 
     buildTypes {
@@ -30,13 +50,15 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            signingConfig = signingConfigs.getByName("release")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             buildConfigField("String", "QQ_DES_KEY", "\"REDACTED_QQ_DES_KEY\"")
         }
     }
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
+        // Glasmio is published as Java 21 bytecode (class file major 65).
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
     }
     buildFeatures {
       compose = true
@@ -46,8 +68,13 @@ android {
     }
 
     packaging {
+      // 直发 Release APK 优先压缩安装体积（同 MeiloX 标准）：压缩 DEX 与 JNI，节省 ~20MB+
+      jniLibs.useLegacyPackaging = true
+      dex.useLegacyPackaging = true
       resources {
         excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        excludes += "/META-INF/versions/**"
+        excludes += "DebugProbesKt.bin"
       }
     }
 
@@ -59,7 +86,7 @@ android {
 }
 
 kotlin {
-    jvmToolchain(17)
+    jvmToolchain(21)
 }
 
 dependencies {
@@ -81,7 +108,8 @@ dependencies {
   implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.compose.material3)
   implementation(libs.androidx.compose.material.icons.extended)
-  // implementation(libs.backdrop)
+  // Window size class for adaptive layouts (managed by Compose BOM)
+  implementation("androidx.compose.material3:material3-window-size-class")
   // Tooling
   debugImplementation(libs.androidx.compose.ui.tooling)
   // Instrumented tests
@@ -92,6 +120,9 @@ dependencies {
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
   testImplementation("io.mockk:mockk:1.13.12")
+  // 提供 org.json.JSONObject 的真实实现，替代 android.jar 的 stub
+  // StreamProtocol 等使用 JSONObject 构建请求体的代码在单元测试中需要真实实现
+  testImplementation("org.json:json:20240303")
 
   // Instrumented tests: jUnit rules and runners
   androidTestImplementation(libs.androidx.test.core)
@@ -113,7 +144,10 @@ dependencies {
 
   // Image Loading & UI Utilities
   implementation(libs.coil.compose)
+  implementation(libs.coil.gif)
   implementation(libs.androidx.palette.ktx)
+  // HCT 色彩空间（用于主题色对比度修正与背景色生成）
+  implementation(libs.material.color.utilities)
 
   // Local Storage
   implementation(libs.androidx.datastore.preferences)
@@ -136,14 +170,11 @@ dependencies {
   implementation(libs.androidx.media3.cast)
   implementation(libs.androidx.mediarouter)
   implementation(libs.play.services.cast.framework)
+
+  // ── Glasmio: Liquid Glass / iOS 27 rendering + components ──
+  // 取代原先 vendored 的 com.kyant.backdrop 源码（已删除）。
+  // scaffold / preference 会传递 glass / ui / core / icons。
+  implementation(libs.glasmio.scaffold)
+  implementation(libs.glasmio.preference)
+  implementation(libs.glasmio.icons)
 }
-
-tasks.matching { it.name.contains("AarMetadata") }.configureEach {
-    enabled = false
-}
-
-tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
-    compilerOptions.freeCompilerArgs.add("-Xcontext-receivers")
-}
-
-

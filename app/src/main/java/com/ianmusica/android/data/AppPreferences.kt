@@ -11,8 +11,10 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.ianmusica.android.di.ApplicationScope
+import com.ianmusica.android.domain.toJson
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 
 import kotlinx.coroutines.flow.StateFlow
@@ -37,12 +39,30 @@ class AppPreferences @Inject constructor(
         val BG_DRIFT_SPEED = androidx.datastore.preferences.core.floatPreferencesKey("bg_drift_speed")
         val BG_COLOR_INTENSITY = androidx.datastore.preferences.core.floatPreferencesKey("bg_color_intensity")
         val FLOATING_ORB_ENABLED = androidx.datastore.preferences.core.booleanPreferencesKey("floating_orb_enabled")
+        val HOME_LAYOUT = stringPreferencesKey("home_layout")
+        val RADIO_MODE = androidx.datastore.preferences.core.booleanPreferencesKey("radio_mode")
+        val AUDIO_EFFECTS = stringPreferencesKey("audio_effects")
+        val LYRIC_SETTINGS = stringPreferencesKey("lyric_settings")
+        val PLAYER_BACKGROUND_STYLE = stringPreferencesKey("player_background_style")
+        val GLASS_EFFECT_MODE = stringPreferencesKey("glass_effect_mode")
+        val SHOW_SETTINGS_TAB = androidx.datastore.preferences.core.booleanPreferencesKey("show_settings_tab")
+
+        /** 搜索历史反序列化用的泛型 Type，提前解析避免 R8 剥掉匿名 TypeToken 的泛型签名。 */
+        private val SEARCH_HISTORY_TYPE: java.lang.reflect.Type =
+            object : TypeToken<List<String>>() {}.type
     }
 
     /** 使用 JSON 序列化，避免分隔符与歌曲名/艺术家名冲突 */
     private val gson = Gson()
 
-    val cookieFlow: Flow<String> = dataStore.data.map { preferences ->
+    /** DataStore 安全读取：文件损坏时 emit 空偏好而非崩溃 */
+    private val safeData: Flow<Preferences> = dataStore.data
+        .catch { e ->
+            Log.e("AppPreferences", "DataStore 读取失败，重置为默认值", e)
+            emit(androidx.datastore.preferences.core.emptyPreferences())
+        }
+
+    val cookieFlow: Flow<String> = safeData.map { preferences ->
         preferences[QQ_MUSIC_COOKIE] ?: ""
     }
     
@@ -54,7 +74,7 @@ class AppPreferences @Inject constructor(
         }
     }
 
-    val themeModeFlow: Flow<String> = dataStore.data.map { preferences ->
+    val themeModeFlow: Flow<String> = safeData.map { preferences ->
         preferences[THEME_MODE] ?: "system" // "system", "dark", "light"
     }
 
@@ -64,7 +84,7 @@ class AppPreferences @Inject constructor(
         }
     }
 
-    val audioQualityFlow: Flow<String> = dataStore.data.map { preferences ->
+    val audioQualityFlow: Flow<String> = safeData.map { preferences ->
         preferences[AUDIO_QUALITY] ?: "high"
     }
     
@@ -79,14 +99,14 @@ class AppPreferences @Inject constructor(
 
 
     
-    val gaplessPlaybackFlow: Flow<Boolean> = dataStore.data.map { preferences ->
+    val gaplessPlaybackFlow: Flow<Boolean> = safeData.map { preferences ->
         preferences[GAPLESS_PLAYBACK] ?: true
     }
     suspend fun saveGaplessPlayback(enabled: Boolean) {
         dataStore.edit { preferences -> preferences[GAPLESS_PLAYBACK] = enabled }
     }
 
-    val showTranslationFlow: Flow<Boolean> = dataStore.data.map { preferences ->
+    val showTranslationFlow: Flow<Boolean> = safeData.map { preferences ->
         preferences[SHOW_TRANSLATION] ?: true
     }
     suspend fun saveShowTranslation(enabled: Boolean) {
@@ -97,7 +117,7 @@ class AppPreferences @Inject constructor(
      * 背景流动速度倍率。0=静止，1=默认速度，2=两倍速。
      * 实际漂移周期 = 基础周期 / 速度。
      */
-    val bgDriftSpeedFlow: Flow<Float> = dataStore.data.map { preferences ->
+    val bgDriftSpeedFlow: Flow<Float> = safeData.map { preferences ->
         preferences[BG_DRIFT_SPEED] ?: 1f
     }
 
@@ -109,7 +129,7 @@ class AppPreferences @Inject constructor(
      * 背景色块饱和度/强度倍率。0=几乎无色（仅深灰），1=默认，1.5=浓郁。
      * 影响三个径向渐变的不透明度。
      */
-    val bgColorIntensityFlow: Flow<Float> = dataStore.data.map { preferences ->
+    val bgColorIntensityFlow: Flow<Float> = safeData.map { preferences ->
         preferences[BG_COLOR_INTENSITY] ?: 1f
     }
 
@@ -118,7 +138,7 @@ class AppPreferences @Inject constructor(
     }
 
     /** 浮动圆球模式开关，默认 false */
-    val floatingOrbEnabledFlow: Flow<Boolean> = dataStore.data.map { preferences ->
+    val floatingOrbEnabledFlow: Flow<Boolean> = safeData.map { preferences ->
         preferences[FLOATING_ORB_ENABLED] ?: false
     }
 
@@ -126,8 +146,17 @@ class AppPreferences @Inject constructor(
         dataStore.edit { preferences -> preferences[FLOATING_ORB_ENABLED] = enabled }
     }
 
+    /** 底部导航栏是否显示「设置」标签，默认 true；关闭后可从顶栏头像/更多菜单进入设置。 */
+    val showSettingsTabFlow: Flow<Boolean> = safeData.map { preferences ->
+        preferences[SHOW_SETTINGS_TAB] ?: true
+    }
+
+    suspend fun saveShowSettingsTab(show: Boolean) {
+        dataStore.edit { preferences -> preferences[SHOW_SETTINGS_TAB] = show }
+    }
+
     // 搜索历史（使用 JSON 序列化）
-    val searchHistoryFlow: Flow<List<String>> = dataStore.data.map { preferences ->
+    val searchHistoryFlow: Flow<List<String>> = safeData.map { preferences ->
         val raw = preferences[SEARCH_HISTORY] ?: ""
         deserializeSearchHistory(raw)
     }
@@ -145,7 +174,7 @@ class AppPreferences @Inject constructor(
     private fun deserializeSearchHistory(raw: String): List<String> {
         if (raw.isBlank()) return emptyList()
         return if (raw.startsWith("[")) {
-            try { gson.fromJson(raw, object : TypeToken<List<String>>() {}.type) ?: emptyList() }
+            try { gson.fromJson(raw, SEARCH_HISTORY_TYPE) ?: emptyList() }
             catch (e: Exception) { Log.e("AppPreferences", "搜索历史反序列化失败", e); emptyList() }
         } else {
             // 兼容旧格式
@@ -156,6 +185,116 @@ class AppPreferences @Inject constructor(
     suspend fun clearSearchHistory() {
         dataStore.edit { preferences ->
             preferences[SEARCH_HISTORY] = ""
+        }
+    }
+
+    // 首页可编辑布局（JSON，对齐桌面端 melodix-home-layout）
+    val homeLayoutFlow: Flow<com.ianmusica.android.domain.HomeLayout> = safeData.map { preferences ->
+        com.ianmusica.android.domain.parseHomeLayout(preferences[HOME_LAYOUT])
+    }
+
+    val homeLayoutStateFlow: StateFlow<com.ianmusica.android.domain.HomeLayout> =
+        homeLayoutFlow.stateIn(
+            scope,
+            SharingStarted.Eagerly,
+            com.ianmusica.android.domain.HomeLayout()
+        )
+
+    suspend fun saveHomeLayout(layout: com.ianmusica.android.domain.HomeLayout) {
+        dataStore.edit { preferences ->
+            preferences[HOME_LAYOUT] = layout.toJson()
+        }
+    }
+
+    // 相似歌曲电台（对齐桌面端 melodix-radio-mode）
+    val radioModeFlow: Flow<Boolean> = safeData.map { preferences ->
+        preferences[RADIO_MODE] ?: false
+    }
+
+    val radioModeStateFlow: StateFlow<Boolean> =
+        radioModeFlow.stateIn(scope, SharingStarted.Eagerly, false)
+
+    suspend fun saveRadioMode(enabled: Boolean) {
+        dataStore.edit { preferences -> preferences[RADIO_MODE] = enabled }
+    }
+
+    // 音效（均衡器 / 低音增强 / 声场 / 响度），JSON 存储
+    val audioEffectsFlow: Flow<com.ianmusica.android.domain.AudioEffectSettings> =
+        safeData.map { preferences ->
+            com.ianmusica.android.domain.parseAudioEffectSettings(preferences[AUDIO_EFFECTS])
+        }
+
+    val audioEffectsStateFlow: StateFlow<com.ianmusica.android.domain.AudioEffectSettings> =
+        audioEffectsFlow.stateIn(
+            scope,
+            SharingStarted.Eagerly,
+            com.ianmusica.android.domain.AudioEffectSettings()
+        )
+
+    suspend fun saveAudioEffects(settings: com.ianmusica.android.domain.AudioEffectSettings) {
+        dataStore.edit { preferences ->
+            preferences[AUDIO_EFFECTS] = settings.toJson()
+        }
+    }
+
+    // 歌词外观（JSON，见 LyricSettings）
+    val lyricSettingsFlow: Flow<com.ianmusica.android.domain.LyricSettings> =
+        safeData.map { preferences ->
+            com.ianmusica.android.domain.LyricSettings.parse(preferences[LYRIC_SETTINGS])
+        }
+
+    val lyricSettingsStateFlow: StateFlow<com.ianmusica.android.domain.LyricSettings> =
+        lyricSettingsFlow.stateIn(
+            scope,
+            SharingStarted.Eagerly,
+            com.ianmusica.android.domain.LyricSettings()
+        )
+
+    suspend fun saveLyricSettings(settings: com.ianmusica.android.domain.LyricSettings) {
+        dataStore.edit { preferences ->
+            preferences[LYRIC_SETTINGS] = settings.sanitized().toJson()
+        }
+    }
+
+    // 播放器背景样式（默认 MeiloX 流光网格 MESH，用户可随时切回经典氛围 CLASSIC）
+    val playerBackgroundStyleFlow: Flow<com.ianmusica.android.domain.PlayerBackgroundStyle> =
+        safeData.map { preferences ->
+            preferences[PLAYER_BACKGROUND_STYLE]
+                ?.let { com.ianmusica.android.domain.PlayerBackgroundStyle.fromKey(it) }
+                ?: com.ianmusica.android.domain.PlayerBackgroundStyle.MESH
+        }
+
+    val playerBackgroundStyleStateFlow: StateFlow<com.ianmusica.android.domain.PlayerBackgroundStyle> =
+        playerBackgroundStyleFlow.stateIn(
+            scope,
+            SharingStarted.Eagerly,
+            com.ianmusica.android.domain.PlayerBackgroundStyle.MESH
+        )
+
+    suspend fun savePlayerBackgroundStyle(
+        style: com.ianmusica.android.domain.PlayerBackgroundStyle
+    ) {
+        dataStore.edit { preferences ->
+            preferences[PLAYER_BACKGROUND_STYLE] = style.key
+        }
+    }
+
+    // 全局玻璃材质（通透 / 默认 / 高斯模糊 / 实心）
+    val glassEffectModeFlow: Flow<com.ianmusica.android.domain.GlassEffectMode> =
+        safeData.map { preferences ->
+            com.ianmusica.android.domain.GlassEffectMode.fromKey(preferences[GLASS_EFFECT_MODE])
+        }
+
+    val glassEffectModeStateFlow: StateFlow<com.ianmusica.android.domain.GlassEffectMode> =
+        glassEffectModeFlow.stateIn(
+            scope,
+            SharingStarted.Eagerly,
+            com.ianmusica.android.domain.GlassEffectMode.DEFAULT,
+        )
+
+    suspend fun saveGlassEffectMode(mode: com.ianmusica.android.domain.GlassEffectMode) {
+        dataStore.edit { preferences ->
+            preferences[GLASS_EFFECT_MODE] = mode.key
         }
     }
 }

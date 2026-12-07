@@ -1,15 +1,25 @@
 package com.ianmusica.android.network
 
+import okhttp3.RequestBody
 import okhttp3.ResponseBody
 import retrofit2.http.*
 
 interface QQMusicApiService {
-    @GET("soso/fcgi-bin/client_search_cp")
+    /**
+     * 搜索。
+     *
+     * 注意用的是 `search_for_qq_cp` 而不是 `client_search_cp`：
+     * 后者已被腾讯关停，任何 `t` 取值都会返回 **HTTP 500**。
+     * `t` 只在搜专辑时传 8；单曲/歌手搜索不传（对齐桌面端）。
+     */
+    @GET("soso/fcgi-bin/search_for_qq_cp")
     suspend fun search(
         @Query("w") keyword: String,
         @Query("format") format: String = "json",
         @Query("p") page: Int = 1,
-        @Query("n") num: Int = 30
+        @Query("n") num: Int = 30,
+        /** 8=专辑；单曲搜索不传 */
+        @Query("t") type: Int? = null
     ): QQMusicSearchResponse
 
     @GET("v8/fcg-bin/fcg_play_single_song.fcg")
@@ -32,12 +42,20 @@ interface QQMusicApiService {
     ): LyricResponse
 
     /**
-     * 通用 musicu.fcg 接口（返回原始 JSON，手动解析）
-     * 用于推荐歌单、排行榜、新歌、歌单详情等
+     * 通用 musicu.fcg GET 接口（返回原始 JSON，手动解析）。
      */
     @GET
     suspend fun getMusicuRaw(
         @Url url: String,
         @Query("data") data: String
+    ): ResponseBody
+
+    /**
+     * 通用 musicu.fcg POST 接口（用于个性化推荐、登录、云端歌单/收藏读写等接口）。
+     */
+    @POST
+    suspend fun postMusicuRaw(
+        @Url url: String,
+        @Body body: RequestBody,
     ): ResponseBody
 }

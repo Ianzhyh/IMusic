@@ -6,12 +6,19 @@ import androidx.media3.session.MediaController
 import com.ianmusica.android.data.AppPreferences
 import com.ianmusica.android.data.repository.LyricsCacheRepository
 import com.ianmusica.android.data.repository.MusicRepository
+import com.ianmusica.android.data.repository.QQAccountRepository
 import com.ianmusica.android.data.repository.StreamUrlCacheRepository
+import com.ianmusica.android.domain.PlaylistRepository
 import com.ianmusica.android.domain.PlaylistItem
 import com.ianmusica.android.domain.AudioQuality
+import com.ianmusica.android.theme.MelodixColors
+import com.ianmusica.android.theme.ThemeColorController
+import androidx.compose.ui.graphics.Color
+import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.unmockkAll
+import io.mockk.verify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -51,8 +58,15 @@ class MusicPlayerViewModelTest {
     private lateinit var lyricsCacheRepository: LyricsCacheRepository
     private lateinit var streamUrlCacheRepository: StreamUrlCacheRepository
     private lateinit var albumPaletteExtractor: AlbumPaletteExtractor
+    private lateinit var themeColorController: ThemeColorController
+    private lateinit var albumArtistRepository: com.ianmusica.android.domain.AlbumArtistRepository
+    private lateinit var searchRepository: com.ianmusica.android.domain.SearchRepository
+    private lateinit var songDownloadManager: SongDownloadManager
+    private lateinit var qqAccountRepository: QQAccountRepository
+    private lateinit var playlistRepository: PlaylistRepository
     private lateinit var mediaController: MediaController
     private lateinit var viewModel: MusicPlayerViewModel
+    private val radioModeState = MutableStateFlow(false)
 
     @Before
     fun setup() {
@@ -67,6 +81,8 @@ class MusicPlayerViewModelTest {
         every { appPreferences.audioQualityFlow } returns flowOf("无损")
         every { appPreferences.bgDriftSpeedFlow } returns flowOf(1f)
         every { appPreferences.bgColorIntensityFlow } returns flowOf(1f)
+        radioModeState.value = false
+        every { appPreferences.radioModeStateFlow } returns radioModeState
 
         coverPrefetcher = mockk(relaxed = true)
         sleepTimerManager = mockk(relaxed = true)
@@ -83,9 +99,23 @@ class MusicPlayerViewModelTest {
         lyricsCacheRepository = mockk(relaxed = true)
         streamUrlCacheRepository = mockk(relaxed = true)
         every { streamUrlCacheRepository.currentActualQuality } returns MutableStateFlow(AudioQuality.LOSSLESS)
+        every { streamUrlCacheRepository.qualityUpdates } returns kotlinx.coroutines.flow.MutableSharedFlow(extraBufferCapacity = 16)
+        every { streamUrlCacheRepository.getActualQuality(any()) } returns null
 
         albumPaletteExtractor = mockk(relaxed = true)
-        every { albumPaletteExtractor.extract(any()) } returns null
+        coEvery { albumPaletteExtractor.extract(any()) } returns null
+
+        // 真实实例（无依赖、纯 StateFlow），便于断言动态主色是否被写入
+        themeColorController = ThemeColorController()
+        albumArtistRepository = mockk(relaxed = true)
+        searchRepository = mockk(relaxed = true)
+        songDownloadManager = mockk(relaxed = true)
+        qqAccountRepository = mockk(relaxed = true)
+        playlistRepository = mockk(relaxed = true)
+        // downloadedPaths 是 StateFlow：relaxed mock 会返回裸 Object 导致 ClassCastException，
+        // 必须给一个真实的 StateFlow（空表示没有已下载曲目，行为与改动前一致）
+        io.mockk.every { songDownloadManager.downloadedPaths } returns
+            kotlinx.coroutines.flow.MutableStateFlow(emptyMap<String, String>())
 
         mediaController = mockk(relaxed = true)
 
@@ -103,6 +133,12 @@ class MusicPlayerViewModelTest {
             lyricsCacheRepository,
             streamUrlCacheRepository,
             albumPaletteExtractor,
+            themeColorController,
+            albumArtistRepository,
+            searchRepository,
+            songDownloadManager,
+            qqAccountRepository,
+            playlistRepository,
         )
 
         // 反射注入 mediaController，使播放列表方法不再提前返回
@@ -202,5 +238,165 @@ class MusicPlayerViewModelTest {
         assertEquals("s1", playlist[2].songmid)
         // fromIndex == currentIndex → newIndex = toIndex
         assertEquals(2, viewModel.uiState.value.currentIndex)
+    }
+
+    // ---- 队列管理（对齐桌面端 QueuePanel：清空 / 移除 / 排序）----
+
+    @Test
+    fun `clearQueue 清空队列并复位播放态`() = runTest(testDispatcher) {
+        setPlaylist(testItems(), 1)
+
+        viewModel.clearQueue()
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertEquals(0, state.playlist.size)
+        assertEquals("", state.currentSongmid)
+        assertEquals("", state.currentTitle)
+        assertEquals(0, state.currentIndex)
+        assertEquals(false, state.isPlaying)
+        verify { mediaController.stop() }
+        verify { mediaController.clearMediaItems() }
+        assertEquals(0, queueManager.playlist.value.size)
+    }
+
+    // ---- 动态主色：封面取色 → ThemeColorController（对齐桌面端 --color-primary）----
+    private fun invokeUpdatePalette(url: String) {
+        val m = MusicPlayerViewModel::class.java
+            .getDeclaredMethod("updatePalette", String::class.java)
+        m.isAccessible = true
+        m.invoke(viewModel, url)
+    }
+
+    @Test
+    fun `封面取色成功后把主色推给 ThemeColorController`() = runTest(testDispatcher) {
+        val albumColor = Color(0xFF1DB954)
+        coEvery { albumPaletteExtractor.extract(any()) } returns AlbumPalette(
+            primary = albumColor,
+            secondary = albumColor,
+            tertiary = albumColor,
+            base = Color.Black,
+            themeColor = albumColor,
+        )
+
+        invokeUpdatePalette("https://example.com/cover.jpg")
+        advanceUntilIdle()
+
+        assertEquals(albumColor, themeColorController.themeColorFlow.value)
+    }
+
+    @Test
+    fun `封面取色失败时主色保持品牌默认靛蓝`() = runTest(testDispatcher) {
+        coEvery { albumPaletteExtractor.extract(any()) } returns null
+
+        invokeUpdatePalette("https://example.com/cover.jpg")
+        advanceUntilIdle()
+
+        assertEquals(MelodixColors.Primary, themeColorController.themeColorFlow.value)
+    }
+
+    // ---- 防连点：首页卡片/横幅连点两下会触发两次 onClick ----
+
+    @Test
+    fun `同一首歌连点两次只跑一次播放`() = runTest(testDispatcher) {
+        coEvery { streamUrlCacheRepository.getStreamUrl(any(), any()) } returns "https://cdn.example/s1.mp3"
+
+        // 模拟连点：两次调用之间没有等待
+        viewModel.playSong("Song 1", "A1", "cover", "s1")
+        viewModel.playSong("Song 1", "A1", "cover", "s1")
+        advanceUntilIdle()
+
+        // 旧行为：两次都会各记一次（播放量翻倍 + 最近播放重复）
+        io.mockk.coVerify(exactly = 1) { musicRepository.incrementPlayCount("s1") }
+        io.mockk.coVerify(exactly = 1) { musicRepository.addRecentSong(any()) }
+    }
+
+    @Test
+    fun `连点后换一首歌不受防连点影响`() = runTest(testDispatcher) {
+        coEvery { streamUrlCacheRepository.getStreamUrl(any(), any()) } returns "https://cdn.example/x.mp3"
+
+        viewModel.playSong("Song 1", "A1", "cover", "s1")
+        viewModel.playSong("Song 2", "A2", "cover", "s2")
+        advanceUntilIdle()
+
+        io.mockk.coVerify(exactly = 1) { musicRepository.incrementPlayCount("s1") }
+        io.mockk.coVerify(exactly = 1) { musicRepository.incrementPlayCount("s2") }
+    }
+
+    @Test
+    fun `同一份播放列表连点两次只建一次队列`() = runTest(testDispatcher) {
+        val items = testItems()
+        every { mediaController.currentMediaItemIndex } returns 0
+        every { mediaController.mediaItemCount } returns items.size
+
+        viewModel.playPlaylist(items, startIndex = 0)
+        viewModel.playPlaylist(items, startIndex = 0)
+        advanceUntilIdle()
+
+        verify(exactly = 1) { mediaController.setMediaItems(any(), any<Int>(), any<Long>()) }
+    }
+
+    @Test
+    fun `qualityUpdates 仅更新当前播放曲目的音质铭牌，不被预缓冲下一首覆盖`() = runTest(testDispatcher) {
+        val updatesFlow = kotlinx.coroutines.flow.MutableSharedFlow<Pair<String, AudioQuality>>(extraBufferCapacity = 16)
+        val localRepo = mockk<StreamUrlCacheRepository>(relaxed = true)
+        every { localRepo.currentActualQuality } returns MutableStateFlow(AudioQuality.LOSSLESS)
+        every { localRepo.qualityUpdates } returns updatesFlow
+        every { localRepo.getActualQuality(any()) } returns null
+
+        val vm = MusicPlayerViewModel(
+            musicRepository,
+            appPreferences,
+            coverPrefetcher,
+            sleepTimerManager,
+            positionTracker,
+            visualizerProcessor,
+            sessionConnector,
+            queueManager,
+            errorHandler,
+            lyricsLoader,
+            lyricsCacheRepository,
+            localRepo,
+            albumPaletteExtractor,
+            themeColorController,
+            albumArtistRepository,
+            searchRepository,
+            songDownloadManager,
+            qqAccountRepository,
+            playlistRepository,
+        )
+        val uiStateField = MusicPlayerViewModel::class.java.getDeclaredField("_uiState").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val stateFlow = uiStateField.get(vm) as MutableStateFlow<PlaybackUiState>
+        stateFlow.value = PlaybackUiState(currentSongmid = "cur_song", audioQualityLabel = AudioQuality.MASTER.label)
+
+        advanceUntilIdle()
+        // 下一首预缓冲解析出标准音质时，不得覆盖当前曲目的臻品母带铭牌
+        updatesFlow.tryEmit("next_song" to AudioQuality.STANDARD)
+        advanceUntilIdle()
+        assertEquals(AudioQuality.MASTER.label, vm.uiState.value.audioQualityLabel)
+
+        // 当前曲目自身命中 Hi-Res 时立刻刷新
+        updatesFlow.tryEmit("cur_song" to AudioQuality.HIRES)
+        advanceUntilIdle()
+        assertEquals(AudioQuality.HIRES.label, vm.uiState.value.audioQualityLabel)
+    }
+
+    @Test
+    fun `开启相似电台后在队列最后一首手动切下一首会自动静默续播`() = runTest(testDispatcher) {
+        radioModeState.value = true
+        coEvery { playlistRepository.getSimilarSongs("s3") } returns listOf(
+            com.ianmusica.android.domain.Song(id = "sim1", title = "Similar 1", artist = "A1", albumUrl = ""),
+        )
+        setPlaylist(testItems(), 2)
+        every { mediaController.hasNextMediaItem() } returns false
+        every { mediaController.currentMediaItemIndex } returns 2
+
+        viewModel.skipToNext()
+        advanceUntilIdle()
+
+        io.mockk.coVerify(exactly = 1) { playlistRepository.getSimilarSongs("s3") }
+        assertEquals(4, queueManager.playlist.value.size)
+        assertEquals("sim1", queueManager.playlist.value.last().songmid)
     }
 }

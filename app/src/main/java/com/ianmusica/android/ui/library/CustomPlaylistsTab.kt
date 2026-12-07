@@ -1,165 +1,352 @@
-package com.ianmusica.android.ui.library
+﻿package com.ianmusica.android.ui.library
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.List
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.dropShadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.PlaylistCard
-import com.ianmusica.android.theme.IanMusicTheme
-import com.ianmusica.android.theme.IanMusicTypography
-import com.ianmusica.android.ui.components.LocalGlassBackdrop
-import com.ianmusica.android.ui.components.LiquidIconButton
-import com.ianmusica.android.ui.components.bounceClick
+import com.ianmusica.android.ui.components.IanHomeRowHorizontalPadding
+import com.ianmusica.android.ui.components.homeArtworkBorder
+import com.kyant.capsule.ContinuousRoundedRectangle
+import io.github.neoruaa.glasmio.core.IosTypography
+import io.github.neoruaa.glasmio.core.LocalGlassColors
+import io.github.neoruaa.glasmio.glass.GlassEmphasis
+import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
+import io.github.neoruaa.glasmio.icons.SfIcon
+import io.github.neoruaa.glasmio.icons.SfSymbol
+import io.github.neoruaa.glasmio.ui.GlasmioButton
+import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
+import io.github.neoruaa.glasmio.ui.GlasmioMenu
+import io.github.neoruaa.glasmio.ui.GlasmioMenuItem
+import kotlin.math.abs
 
-@Composable
-internal fun CustomPlaylistsList(
+/**
+ * 资料库「自建歌单」视觉画廊网格（在 MeiloX 资料库结构上进一步提升审美）：
+ * - 双列/自适应列方形连续圆角卡片 + 柔和环境投影 + 0.5dp 发丝边框；
+ * - 无封面歌单自动赋予 Apple Music 风格低饱和高级感渐变艺术封皮，避免灰块；
+ * - 卡片右上角提供轻盈半透明 `...` 液态玻璃菜单（删除歌单等），顶部提供精简双胶囊快捷入口。
+ */
+internal fun LazyListScope.customPlaylistsItems(
     playlists: List<PlaylistCard>,
+    query: String,
+    columns: Int = 2,
     onCreateClick: () -> Unit,
     onImportClick: () -> Unit,
     onPlaylistClick: (PlaylistCard) -> Unit,
     onDeletePlaylist: (Long) -> Unit,
-    bottomPadding: Dp
 ) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
-            top = 12.dp,
-            bottom = 12.dp + bottomPadding,
-        ),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .bounceClick { onCreateClick() }
-                    .background(IanMusicTheme.extendedColors.surfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
-                    .padding(12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(56.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(IanMusicTheme.extendedColors.accent.copy(alpha = 0.15f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Outlined.Add, contentDescription = null, tint = IanMusicTheme.extendedColors.accent, modifier = Modifier.size(32.dp))
-                }
-                Spacer(modifier = Modifier.width(16.dp))
-                Text(text = stringResource(R.string.lib_new_playlist), style = IanMusicTypography.Headline, color = IanMusicTheme.extendedColors.textPrimary)
-            }
-        }
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .bounceClick { onImportClick() }
-                    .background(IanMusicTheme.extendedColors.surfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
-                    .padding(12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(56.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.15f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(32.dp))
-                }
-                Spacer(modifier = Modifier.width(16.dp))
-                Text(text = "导入 QQ 音乐歌单", style = IanMusicTypography.Headline, color = IanMusicTheme.extendedColors.textPrimary)
-            }
-        }
+    val filtered = if (query.isBlank()) playlists else {
+        val q = query.lowercase()
+        playlists.filter { it.name.lowercase().contains(q) }
+    }
 
-        items(playlists, key = { it.id }) { item ->
-            Row(
+    if (playlists.isEmpty()) {
+        item(key = "custom-empty-hero") {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .bounceClick { onPlaylistClick(item) }
-                    .background(androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(16.dp))
-                    .padding(horizontal = 4.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 32.dp, vertical = 48.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(64.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(IanMusicTheme.extendedColors.surfaceVariant)
-                        .border(0.5.dp, IanMusicTheme.extendedColors.borderImage, RoundedCornerShape(12.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (item.coverUrl.isEmpty()) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.List,
-                            contentDescription = null,
-                            tint = IanMusicTheme.extendedColors.textSecondary,
-                            modifier = Modifier.size(28.dp)
-                        )
-                    } else {
-                        AsyncImage(
-                            model = item.coverUrl,
-                            contentDescription = "Cover",
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Crop
-                        )
+                val colors = LocalGlassColors.current
+                SfIcon(
+                    symbol = SfSymbol.MusicNoteList,
+                    contentDescription = null,
+                    tint = colors.tertiaryContent,
+                    size = 42.dp,
+                )
+                Text(
+                    text = stringResource(R.string.lib_custom_playlists),
+                    style = IosTypography.headline,
+                    color = colors.content,
+                )
+                Text(
+                    text = stringResource(R.string.playlist_empty_hint),
+                    style = IosTypography.subheadline,
+                    color = colors.secondaryContent,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    GlasmioButton(
+                        onClick = onCreateClick,
+                        emphasis = GlassEmphasis.Prominent,
+                    ) {
+                        SfIcon("plus", null, size = 14.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.lib_new_playlist))
+                    }
+                    GlasmioButton(onClick = onImportClick) {
+                        SfIcon("square.and.arrow.down", null, size = 14.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.lib_import_qq_playlist))
                     }
                 }
-                Spacer(modifier = Modifier.width(16.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    val displayPlaylistName = when (item.name) {
-                        "Recent" -> "最近播放"
-                        "Favorite" -> "我喜欢"
-                        else -> item.name
-                    }
-                    Text(text = displayPlaylistName, style = IanMusicTypography.Headline, color = IanMusicTheme.extendedColors.textPrimary)
+            }
+        }
+        return
+    }
+
+    // 精简双胶囊快捷操作条（不抢视觉重心，同时触手可及）
+    item(key = "custom-quick-pills") {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = IanHomeRowHorizontalPadding, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            GlasmioButton(
+                onClick = onCreateClick,
+                size = GlasmioButtonSize.Medium,
+                emphasis = GlassEmphasis.Prominent,
+                modifier = Modifier.weight(1f),
+            ) {
+                SfIcon("plus", null, size = 14.dp)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = stringResource(R.string.lib_new_playlist),
+                    style = IosTypography.subheadline,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            GlasmioButton(
+                onClick = onImportClick,
+                size = GlasmioButtonSize.Medium,
+                modifier = Modifier.weight(1f),
+            ) {
+                SfIcon("square.and.arrow.down", null, size = 14.dp)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = stringResource(R.string.lib_import_qq_playlist),
+                    style = IosTypography.subheadline,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+
+    if (filtered.isEmpty()) {
+        item(key = "custom-no-match") {
+            EmptyState(message = stringResource(R.string.lib_no_matching_songs))
+        }
+        return
+    }
+
+    val safeCols = columns.coerceAtLeast(2)
+    val chunked = filtered.chunked(safeCols)
+    itemsIndexed(
+        items = chunked,
+        key = { idx, row -> "custom_grid_row_${row.first().id}_$idx" },
+    ) { _, row ->
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = IanHomeRowHorizontalPadding, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            row.forEach { playlist ->
+                CustomPlaylistGalleryCard(
+                    item = playlist,
+                    onClick = { onPlaylistClick(playlist) },
+                    onDelete = { onDeletePlaylist(playlist.id) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (row.size < safeCols) {
+                repeat(safeCols - row.size) {
+                    Spacer(Modifier.weight(1f))
                 }
-                LiquidIconButton(
-                    onClick = { onDeletePlaylist(item.id) },
-                    backdrop = LocalGlassBackdrop.current,
-                    size = 36.dp
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Delete,
-                        contentDescription = "Delete",
-                        tint = IanMusicTheme.extendedColors.textSecondary,
-                        modifier = Modifier.size(20.dp)
+            }
+        }
+    }
+}
+
+private val PlaceholderGradients = listOf(
+    listOf(Color(0xFFFF6B81), Color(0xFFD6336C)),
+    listOf(Color(0xFF5C7CFA), Color(0xFF3B5BDB)),
+    listOf(Color(0xFF20C997), Color(0xFF0CA678)),
+    listOf(Color(0xFF9775FA), Color(0xFF6741D9)),
+    listOf(Color(0xFFFF922B), Color(0xFFE8590C)),
+    listOf(Color(0xFF339AF0), Color(0xFF1971C2)),
+)
+
+@Composable
+private fun CustomPlaylistGalleryCard(
+    item: PlaylistCard,
+    onClick: () -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalGlassColors.current
+    val blurBackdrop = LocalBlurBackdrop.current
+    val shape = remember { ContinuousRoundedRectangle(14.dp) }
+    var menuExpanded by remember(item.id) { mutableStateOf(false) }
+
+    val displayName = when (item.name) {
+        "Recent" -> stringResource(R.string.lib_recent)
+        "Favorite" -> stringResource(R.string.lib_my_favorites)
+        else -> item.name
+    }
+    val gradientColors = remember(item.id) {
+        PlaceholderGradients[abs(item.id.toInt()) % PlaceholderGradients.size]
+    }
+    val subtitleText = stringResource(R.string.lib_custom_playlists)
+    val removeLabel = stringResource(R.string.selection_remove)
+    val moreDesc = stringResource(R.string.track_more_actions)
+
+    Column(
+        modifier = modifier.clickable(
+            interactionSource = null,
+            indication = null,
+            role = Role.Button,
+            onClick = onClick,
+        ),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .dropShadow(
+                    shape = shape,
+                    shadow = Shadow(
+                        radius = 12.dp,
+                        color = Color.Black.copy(alpha = if (colors.isDark) 0.34f else 0.12f),
+                        offset = DpOffset(0.dp, 4.dp),
+                    ),
+                )
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .clip(shape)
+                .background(Brush.linearGradient(gradientColors))
+                .homeArtworkBorder(shape),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (item.coverUrl.isEmpty()) {
+                SfIcon(
+                    symbol = SfSymbol.MusicNoteList,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.86f),
+                    size = 40.dp,
+                )
+            } else {
+                AsyncImage(
+                    model = item.coverUrl,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                )
+            }
+
+            // 右上角轻盈毛玻璃风格圆点菜单
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp),
+            ) {
+                GlasmioMenu(
+                    expanded = menuExpanded,
+                    onExpandedChange = { menuExpanded = it },
+                    itemCount = 1,
+                    backdrop = blurBackdrop,
+                    anchor = { onOpen ->
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.42f))
+                                .clickable(
+                                    interactionSource = null,
+                                    indication = null,
+                                    role = Role.Button,
+                                    onClickLabel = moreDesc,
+                                    onClick = onOpen,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            SfIcon(
+                                symbol = SfSymbol.Ellipsis,
+                                contentDescription = moreDesc,
+                                tint = Color.White,
+                                size = 14.dp,
+                            )
+                        }
+                    },
+                ) { childBackdrop, close ->
+                    GlasmioMenuItem(
+                        title = removeLabel,
+                        systemName = "trash",
+                        destructive = true,
+                        backdrop = childBackdrop,
+                        onClick = {
+                            close()
+                            onDelete()
+                        },
                     )
                 }
             }
         }
+
+        Spacer(Modifier.height(8.dp))
+
+        Text(
+            text = displayName,
+            fontSize = 14.sp,
+            lineHeight = 19.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.content,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = subtitleText,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            color = colors.secondaryContent,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

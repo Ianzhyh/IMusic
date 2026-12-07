@@ -1,36 +1,34 @@
 package com.ianmusica.android.ui.main
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.ui.draw.blur
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.ColorMatrix
-
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -38,207 +36,95 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.automirrored.rounded.VolumeMute
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.Cast
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.Lyrics
-import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Repeat
-import androidx.compose.material.icons.rounded.RepeatOne
-import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.mediarouter.app.MediaRouteButton
-import com.google.android.gms.cast.framework.CastButtonFactory
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Snackbar
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.shadow.Shadow
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
+import com.ianmusica.android.R
+import com.ianmusica.android.domain.LyricSettings
+import com.ianmusica.android.domain.PlayerBackgroundStyle
+import com.ianmusica.android.domain.PlaylistItem
+import com.ianmusica.android.network.QqCoverUrlUtils
 import com.ianmusica.android.playback.MusicPlayerViewModel
 import com.ianmusica.android.playback.PlaybackUiState
-import com.ianmusica.android.theme.IanMusicTheme
-import com.ianmusica.android.theme.IanMusicTypography
-import com.ianmusica.android.ui.components.IanMusicSlider
-import com.ianmusica.android.ui.components.JellyLyricsList
-import com.ianmusica.android.ui.components.LiquidButton
-import com.ianmusica.android.ui.components.LiquidIconButton
-import com.ianmusica.android.ui.components.LocalGlassBackdrop
+import com.ianmusica.android.theme.MelodixColors
+import com.ianmusica.android.ui.components.FullscreenMediaViewerDialog
+import com.ianmusica.android.ui.components.GlasmioGlassBackdropHost
+import com.ianmusica.android.ui.components.MeshGradientBackground
 import com.ianmusica.android.ui.components.PlayerControls
 import com.ianmusica.android.ui.components.ProgressSection
+import com.ianmusica.android.ui.components.SpringPresets
 import com.ianmusica.android.ui.components.SystemVolumeSlider
+import com.ianmusica.android.ui.components.rememberIsCompactLandscape
 import com.ianmusica.android.ui.components.rememberPlayerDragGestures
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import com.ianmusica.android.ui.components.bounceClick
+import com.ianmusica.android.ui.components.rememberWindowWidthSizeClass
+import com.ianmusica.android.ui.components.shouldUseTabletLayout
+import com.ianmusica.android.ui.lyrics.LyricsSurface
+import com.kyant.capsule.ContinuousRoundedRectangle
+import com.kyant.shapes.Capsule
+import io.github.neoruaa.glasmio.core.IosTypography
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
+import io.github.neoruaa.glasmio.icons.SfIcon
+import io.github.neoruaa.glasmio.icons.SfSymbol
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private const val CONTROLS_AUTO_HIDE_DELAY_MS = 3000L
-
-@Composable
-fun PlayerBackgroundLayer(
-    backdrop: com.kyant.backdrop.backdrops.LayerBackdrop,
-    palette: com.ianmusica.android.playback.AlbumPalette?,
-    driftSpeed: Float,
-    colorIntensity: Float,
-    modifier: Modifier = Modifier
-) {
-    // 默认调色板：中性深灰，绝不引入封面之外的颜色
-    val neutralPalette = remember {
-        com.ianmusica.android.playback.AlbumPalette(
-            primary = Color(0xFF2A2A2A),
-            secondary = Color(0xFF1F1F1F),
-            tertiary = Color(0xFF333333),
-            base = Color(0xFF121212)
-        )
-    }
-    val current = palette ?: neutralPalette
-
-    // 颜色平滑过渡（切歌时 800ms 渐变）
-    val primary by animateColorAsState(current.primary, tween(800), label = "primary")
-    val secondary by animateColorAsState(current.secondary, tween(800), label = "secondary")
-    val tertiary by animateColorAsState(current.tertiary, tween(800), label = "tertiary")
-    val base by animateColorAsState(current.base, tween(800), label = "base")
-
-    // 三个径向渐变的中心点漂移，不同周期避免同步感
-    // driftSpeed=0 时周期无限大（静止）；driftSpeed=1 时为 base 周期；driftSpeed=2 时周期减半
-    val speedFactor = if (driftSpeed <= 0.01f) 0f else 1f / driftSpeed
-    val transition = rememberInfiniteTransition(label = "bg_drift")
-    val phase1 by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2 * Math.PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween((14000 * speedFactor).toInt().coerceAtLeast(1), easing = androidx.compose.animation.core.LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "phase1"
-    )
-    val phase2 by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2 * Math.PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween((18000 * speedFactor).toInt().coerceAtLeast(1), easing = androidx.compose.animation.core.LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "phase2"
-    )
-    val phase3 by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2 * Math.PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween((24000 * speedFactor).toInt().coerceAtLeast(1), easing = androidx.compose.animation.core.LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "phase3"
-    )
-
-    val density = LocalDensity.current
-    val config = LocalConfiguration.current
-    val screenWidthPx = with(density) { config.screenWidthDp.dp.toPx() }
-    val screenHeightPx = with(density) { config.screenHeightDp.dp.toPx() }
-
-    // 三个渐变中心点，在屏幕范围内做圆周漂移
-    val center1 = Offset(
-        x = screenWidthPx * (0.3f + 0.35f * kotlin.math.cos(phase1).toFloat()),
-        y = screenHeightPx * (0.3f + 0.30f * kotlin.math.sin(phase1).toFloat())
-    )
-    val center2 = Offset(
-        x = screenWidthPx * (0.7f + 0.35f * kotlin.math.cos(phase2 + Math.PI).toFloat()),
-        y = screenHeightPx * (0.4f + 0.30f * kotlin.math.sin(phase2 + Math.PI).toFloat())
-    )
-    val center3 = Offset(
-        x = screenWidthPx * (0.5f + 0.40f * kotlin.math.cos(phase3 + Math.PI / 2).toFloat()),
-        y = screenHeightPx * (0.7f + 0.30f * kotlin.math.sin(phase3 + Math.PI / 2).toFloat())
-    )
-    // 缩小半径让色块更集中，漂移时视觉变化更明显
-    val radius = maxOf(screenWidthPx, screenHeightPx) * 0.55f
-
-    Box(modifier.fillMaxSize().layerBackdrop(backdrop)) {
-        // 基底深色（不受 intensity 影响，始终保留底色避免纯白）
-        Box(Modifier.fillMaxSize().background(base))
-        // 主色径向渐变
-        Box(
-            Modifier.fillMaxSize().background(
-                Brush.radialGradient(
-                    colors = listOf(primary.copy(alpha = (0.75f * colorIntensity).coerceIn(0f, 1f)), Color.Transparent),
-                    center = center1,
-                    radius = radius
-                )
-            )
-        )
-        // 次色径向渐变
-        Box(
-            Modifier.fillMaxSize().background(
-                Brush.radialGradient(
-                    colors = listOf(secondary.copy(alpha = (0.65f * colorIntensity).coerceIn(0f, 1f)), Color.Transparent),
-                    center = center2,
-                    radius = radius
-                )
-            )
-        )
-        // 第三色径向渐变
-        Box(
-            Modifier.fillMaxSize().background(
-                Brush.radialGradient(
-                    colors = listOf(tertiary.copy(alpha = (0.55f * colorIntensity).coerceIn(0f, 1f)), Color.Transparent),
-                    center = center3,
-                    radius = radius
-                )
-            )
-        )
-    }
-}
 
 @Composable
 fun PlayerTitleRow(
@@ -247,56 +133,178 @@ fun PlayerTitleRow(
     isFavorite: Boolean,
     onToggleFavorite: () -> Unit,
     onOptionsClick: () -> Unit,
-    modifier: Modifier = Modifier
+    onArtistClick: () -> Unit = {},
+    modifier: Modifier = Modifier,
 ) {
     Row(
         modifier = modifier,
         horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
-            Text(
-                text = currentTitle,
-                style = IanMusicTypography.Title2,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE),
-                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
-            )
-            Text(
-                text = currentArtist,
-                style = IanMusicTypography.Subheadline,
-                color = Color.White.copy(alpha = 0.7f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
-            )
+        AnimatedContent(
+            targetState = currentTitle to currentArtist,
+            transitionSpec = {
+                fadeIn(tween(220)).togetherWith(fadeOut(tween(140)))
+            },
+            modifier = Modifier.weight(1f).padding(end = 12.dp),
+            label = "PlayerTitleTrackCrossfade",
+        ) { (title, artist) ->
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = title,
+                    fontSize = 20.sp,
+                    lineHeight = 25.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE),
+                )
+                Spacer(Modifier.height(2.dp))
+                val artistInteraction = remember { MutableInteractionSource() }
+                val artistPressed by artistInteraction.collectIsPressedAsState()
+                val artistAlpha = animateFloatAsState(
+                    targetValue = if (artistPressed) 0.45f else 0.72f,
+                    animationSpec = SpringPresets.liquidPress(),
+                    label = "PlayerArtistPressAlpha",
+                )
+                Text(
+                    text = artist,
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .graphicsLayer { alpha = artistAlpha.value }
+                        .clickable(
+                            interactionSource = artistInteraction,
+                            indication = null,
+                            enabled = artist.isNotBlank(),
+                            role = Role.Button,
+                            onClick = onArtistClick,
+                        )
+                        .basicMarquee(iterations = Int.MAX_VALUE),
+                )
+            }
         }
-        LiquidIconButton(
-            onClick = onToggleFavorite,
-            backdrop = null,
-            tint = if (isFavorite) IanMusicTheme.extendedColors.accent else Color.Unspecified,
-            size = 40.dp
-        ) {
-            Icon(
-                imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(24.dp)
-            )
+
+        val haptics = LocalHapticFeedback.current
+        val favScope = rememberCoroutineScope()
+        val favScale = remember { Animatable(1f) }
+        val favJob = remember(currentTitle, currentArtist) { arrayOfNulls<Job>(1) }
+        LaunchedEffect(isFavorite) {
+            if (!isFavorite) {
+                favJob[0]?.cancel()
+                favScale.snapTo(1f)
+            }
         }
-        LiquidIconButton(
-            onClick = onOptionsClick,
-            backdrop = LocalGlassBackdrop.current,
-            size = 40.dp
+        val favInteraction = remember { MutableInteractionSource() }
+        val favPressed by favInteraction.collectIsPressedAsState()
+        val favPressScale = animateFloatAsState(
+            targetValue = if (favPressed) 0.86f else 1f,
+            animationSpec = SpringPresets.liquidPress(),
+            label = "PlayerFavPressScale",
+        )
+        val optInteraction = remember { MutableInteractionSource() }
+        val optPressed by optInteraction.collectIsPressedAsState()
+        val optPressScale = animateFloatAsState(
+            targetValue = if (optPressed) 0.86f else 1f,
+            animationSpec = SpringPresets.liquidPress(),
+            label = "PlayerOptPressScale",
+        )
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                imageVector = Icons.Rounded.MoreHoriz,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(24.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .graphicsLayer {
+                        val s = favPressScale.value
+                        scaleX = s
+                        scaleY = s
+                    }
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.14f))
+                    .clickable(
+                        interactionSource = favInteraction,
+                        indication = null,
+                        role = Role.Button,
+                        onClick = {
+                            haptics.performHapticFeedback(
+                                if (isFavorite) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn,
+                            )
+                            favJob[0]?.cancel()
+                            favJob[0] = favScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                if (isFavorite) {
+                                    favScale.snapTo(1f)
+                                } else {
+                                    favScale.animateTo(1.30f, tween(140, easing = FastOutSlowInEasing))
+                                    favScale.animateTo(1f, SpringPresets.bouncy())
+                                }
+                            }
+                            onToggleFavorite()
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier.graphicsLayer {
+                        scaleX = favScale.value
+                        scaleY = favScale.value
+                    },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AnimatedContent(
+                        targetState = isFavorite,
+                        transitionSpec = {
+                            (scaleIn(SpringPresets.liquidPress(), initialScale = 0.72f) + fadeIn(tween(140)))
+                                .togetherWith(scaleOut(tween(120), targetScale = 0.72f) + fadeOut(tween(120)))
+                        },
+                        label = "FavIconTransition",
+                    ) { fav ->
+                        SfIcon(
+                            systemName = if (fav) "heart.fill" else "heart",
+                            contentDescription = null,
+                            tint = if (fav) MelodixColors.Favorite else Color.White,
+                            size = 16.dp,
+                            weight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .graphicsLayer {
+                        val s = optPressScale.value
+                        scaleX = s
+                        scaleY = s
+                    }
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.14f))
+                    .clickable(
+                        interactionSource = optInteraction,
+                        indication = null,
+                        role = Role.Button,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOptionsClick()
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                SfIcon(
+                    systemName = "ellipsis",
+                    contentDescription = stringResource(R.string.player_options),
+                    tint = Color.White,
+                    size = 16.dp,
+                    weight = FontWeight.SemiBold,
+                )
+            }
         }
     }
 }
@@ -306,53 +314,111 @@ fun PlayerBottomToolbar(
     showLyrics: Boolean,
     onToggleLyrics: () -> Unit,
     onShowQueue: () -> Unit,
-    modifier: Modifier = Modifier
+    onCommentsClick: () -> Unit = {},
+    onSleepTimerClick: () -> Unit = {},
+    modifier: Modifier = Modifier,
 ) {
     Row(
         modifier = modifier,
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        LiquidIconButton(
+        PlayerFooterAction(
+            systemName = if (showLyrics) "quote.bubble.fill" else "quote.bubble",
+            contentDescription = stringResource(R.string.player_lyrics),
+            active = showLyrics,
             onClick = onToggleLyrics,
-            backdrop = null,
-            size = 40.dp
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Lyrics,
-                contentDescription = null,
-                tint = if (showLyrics) Color.White else Color.White.copy(alpha = 0.5f),
-                modifier = Modifier.size(24.dp)
-            )
-        }
-        Box(
-            modifier = Modifier.size(48.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            AndroidView(
-                factory = { ctx ->
-                    MediaRouteButton(ctx).apply {
-                        CastButtonFactory.setUpMediaRouteButton(ctx, this)
-                    }
-                },
-                modifier = Modifier.size(32.dp)
-            )
-        }
-        LiquidIconButton(
+        )
+        PlayerFooterAction(
+            systemName = "bubble.left",
+            contentDescription = stringResource(R.string.comments_title),
+            active = false,
+            onClick = onCommentsClick,
+        )
+        PlayerFooterAction(
+            systemName = "moon.zzz",
+            contentDescription = stringResource(R.string.player_sleep_timer),
+            active = false,
+            onClick = onSleepTimerClick,
+        )
+        PlayerFooterAction(
+            systemName = "list.bullet",
+            contentDescription = stringResource(R.string.player_queue_title),
+            active = false,
             onClick = onShowQueue,
-            backdrop = null,
-            size = 40.dp
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
-                contentDescription = null,
-                tint = Color.White.copy(alpha = 0.5f),
-                modifier = Modifier.size(24.dp)
-            )
-        }
+        )
     }
 }
 
+@Composable
+private fun PlayerFooterAction(
+    systemName: String,
+    contentDescription: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scaleState = animateFloatAsState(
+        targetValue = if (pressed) 0.88f else 1f,
+        animationSpec = com.ianmusica.android.ui.components.SpringPresets.liquidPress(),
+        label = "FooterActionScale",
+    )
+    val bgColorState = animateColorAsState(
+        targetValue = when {
+            active -> Color.White.copy(alpha = 0.86f)
+            pressed -> Color.White.copy(alpha = 0.16f)
+            else -> Color.Transparent
+        },
+        animationSpec = tween(180),
+        label = "FooterActionBg",
+    )
+    val iconTint by animateColorAsState(
+        targetValue = if (active) Color(0xFF1C1C1E) else Color.White.copy(alpha = 0.65f),
+        animationSpec = tween(180),
+        label = "FooterActionTint",
+    )
+
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
+            .clip(CircleShape)
+            .drawBehind {
+                val c = bgColorState.value
+                if (c.alpha > 0.001f) drawRect(c)
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClickLabel = contentDescription,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        SfIcon(
+            systemName = systemName,
+            contentDescription = contentDescription,
+            tint = iconTint,
+            size = 20.dp,
+            weight = FontWeight.Medium,
+        )
+    }
+}
+
+/** 平板/横屏全屏播放页右侧分栏内容状态（仿 MeiloX `AppleMusicTabletLayout`）。 */
+enum class PlayerTabletRightPanel {
+    LYRICS,
+    QUEUE,
+    NONE,
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FullScreenPlayer(
     viewModel: MusicPlayerViewModel,
@@ -360,26 +426,52 @@ fun FullScreenPlayer(
     isOpen: Boolean,
     onShowQueue: () -> Unit,
     onOptionsClick: () -> Unit,
-    modifier: Modifier = Modifier
+    onCommentsClick: () -> Unit = {},
+    onSleepTimerClick: () -> Unit = {},
+    onArtistClick: () -> Unit = {},
+    onVerticalDragProgress: ((Float) -> Unit)? = null,
+    onVerticalDragEnd: ((Float, Float) -> Unit)? = null,
+    onArtworkBoundsChanged: ((Rect) -> Unit)? = null,
+    artworkHiddenProvider: () -> Boolean = { false },
+    backgroundAlphaProvider: () -> Float = { 1f },
+    foregroundAlphaProvider: () -> Float = { 1f },
+    initialTabletPanel: PlayerTabletRightPanel = PlayerTabletRightPanel.LYRICS,
+    tabletPanelRequestKey: Int = 0,
+    modifier: Modifier = Modifier,
 ) {
-    // 播放页用独立 backdrop，避免污染主 backdrop（退出时导航栏不会染上播放页颜色）
     val backdrop = rememberLayerBackdrop()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val coverHaptics = LocalHapticFeedback.current
     var showLyrics by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
+    var viewerCoverUrl by remember { mutableStateOf<String?>(null) }
 
-    BackHandler(enabled = showLyrics) {
+    val widthSizeClass = rememberWindowWidthSizeClass()
+    val useCompactLandscape = rememberIsCompactLandscape()
+    val useSplitTabletLayout = shouldUseTabletLayout(widthSizeClass) || useCompactLandscape
+    var rightPanel by rememberSaveable { mutableStateOf(initialTabletPanel) }
+    LaunchedEffect(tabletPanelRequestKey) {
+        if (tabletPanelRequestKey > 0) {
+            rightPanel = initialTabletPanel
+        }
+    }
+
+    BackHandler(enabled = !useSplitTabletLayout && showLyrics) {
         showLyrics = false
         controlsVisible = true
     }
 
-    val dragOffsetX = remember { androidx.compose.animation.core.Animatable(0f) }
-    val dragOffsetY = remember { androidx.compose.animation.core.Animatable(0f) }
-    val pageOffsetY = remember { androidx.compose.animation.core.Animatable(0f) }
+    val dragOffsetX = remember { Animatable(0f) }
+    val dragOffsetY = remember { Animatable(0f) }
+    val pageOffsetY = remember { Animatable(0f) }
 
     val albumPalette by viewModel.albumPaletteFlow.collectAsStateWithLifecycle()
     val bgDriftSpeed by viewModel.bgDriftSpeedFlow.collectAsStateWithLifecycle(initialValue = 1f)
     val bgColorIntensity by viewModel.bgColorIntensityFlow.collectAsStateWithLifecycle(initialValue = 1f)
+    val backgroundStyle by viewModel.playerBackgroundStyleFlow.collectAsStateWithLifecycle(
+        initialValue = PlayerBackgroundStyle.MESH,
+    )
 
     LaunchedEffect(isOpen) {
         if (isOpen) {
@@ -387,289 +479,1079 @@ fun FullScreenPlayer(
         }
     }
 
-    LaunchedEffect(controlsVisible, showLyrics, uiState.isPlaying) {
-        if (controlsVisible && showLyrics && uiState.isPlaying) {
-            kotlinx.coroutines.delay(CONTROLS_AUTO_HIDE_DELAY_MS)
+    LaunchedEffect(controlsVisible, showLyrics, uiState.isPlaying, useSplitTabletLayout) {
+        if (!useSplitTabletLayout && controlsVisible && showLyrics && uiState.isPlaying) {
+            delay(CONTROLS_AUTO_HIDE_DELAY_MS)
             controlsVisible = false
         }
     }
 
+    val effectiveBehindLyrics = if (useSplitTabletLayout) {
+        rightPanel == PlayerTabletRightPanel.LYRICS
+    } else {
+        showLyrics
+    }
+    var playerRootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+
     Box(
         modifier = modifier
             .fillMaxSize()
-            .offset { androidx.compose.ui.unit.IntOffset(0, pageOffsetY.value.toInt()) }
-            .background(Color.Black)
+            .onGloballyPositioned { playerRootCoords = it }
+            .offset { IntOffset(0, pageOffsetY.value.toInt()) }
             .clickable(
-                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                indication = null
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
             ) {
-                if (showLyrics && !controlsVisible) {
+                if (!useSplitTabletLayout && showLyrics && !controlsVisible) {
                     controlsVisible = true
                 }
-            }
+            },
     ) {
-        // Background layer - RECORD to backdrop
-        PlayerBackgroundLayer(
-            backdrop = backdrop,
-            palette = albumPalette,
-            driftSpeed = bgDriftSpeed,
-            colorIntensity = bgColorIntensity
-        )
-
-        // Content - provide backdrop to children
-        CompositionLocalProvider(LocalGlassBackdrop provides backdrop) {
-        // Drag handlers
-        val unifiedGestures = rememberPlayerDragGestures(
-            dragOffsetX = dragOffsetX,
-            dragOffsetY = dragOffsetY,
-            pageOffsetY = pageOffsetY,
-            onCollapse = onCollapse,
-            onSkipNext = viewModel::skipToNext,
-            onSkipPrevious = viewModel::skipToPrevious
-        )
-
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(horizontal = 28.dp)
+                .graphicsLayer {
+                    alpha = backgroundAlphaProvider().coerceIn(0f, 1f)
+                }
+                .background(albumPalette?.base ?: Color(0xFF1A1826)),
         ) {
-            // Header Drag Handle
+            when (backgroundStyle) {
+                PlayerBackgroundStyle.MESH -> MeshGradientBackground(
+                    coverUrl = uiState.currentAlbumUrl,
+                    palette = albumPalette,
+                    flowSpeed = bgDriftSpeed,
+                    colorIntensity = bgColorIntensity,
+                    backdrop = backdrop,
+                    isPlaying = uiState.isPlaying,
+                    behindLyrics = effectiveBehindLyrics,
+                    songKey = uiState.currentSongmid.ifBlank { uiState.currentAlbumUrl },
+                    isVisible = isOpen,
+                )
+
+                PlayerBackgroundStyle.AMBIENT -> PlayerBackgroundLayer(
+                    backdrop = backdrop,
+                    palette = albumPalette,
+                    driftSpeed = bgDriftSpeed,
+                    colorIntensity = bgColorIntensity,
+                    behindLyrics = effectiveBehindLyrics,
+                )
+
+                PlayerBackgroundStyle.COVER_BLUR -> CoverBlurBackground(
+                    coverUrl = uiState.currentAlbumUrl,
+                    palette = albumPalette,
+                    driftSpeed = bgDriftSpeed,
+                    colorIntensity = bgColorIntensity,
+                    backdrop = backdrop,
+                    behindLyrics = effectiveBehindLyrics,
+                )
+
+                PlayerBackgroundStyle.AURORA -> AuroraRibbonBackground(
+                    palette = albumPalette,
+                    driftSpeed = bgDriftSpeed,
+                    colorIntensity = bgColorIntensity,
+                    backdrop = backdrop,
+                    behindLyrics = effectiveBehindLyrics,
+                )
+
+                PlayerBackgroundStyle.CLASSIC -> StaticDeepBackground(
+                    palette = albumPalette,
+                    colorIntensity = bgColorIntensity,
+                    backdrop = backdrop,
+                    behindLyrics = effectiveBehindLyrics,
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    alpha = foregroundAlphaProvider().coerceIn(0f, 1f)
+                },
+        ) {
+        GlasmioGlassBackdropHost(backdrop = backdrop) {
+            val unifiedGestures = rememberPlayerDragGestures(
+                dragOffsetX = dragOffsetX,
+                dragOffsetY = dragOffsetY,
+                pageOffsetY = pageOffsetY,
+                onCollapse = onCollapse,
+                onSkipNext = viewModel::skipToNext,
+                onSkipPrevious = viewModel::skipToPrevious,
+                onVerticalDragProgress = onVerticalDragProgress,
+                onVerticalDragEnd = onVerticalDragEnd,
+            )
+
+            if (useSplitTabletLayout) {
+                TabletFullScreenPlayerContent(
+                    viewModel = viewModel,
+                    uiState = uiState,
+                    isOpen = isOpen,
+                    useCompactLandscape = useCompactLandscape,
+                    rightPanel = rightPanel,
+                    onRightPanelChange = { rightPanel = it },
+                    onOptionsClick = onOptionsClick,
+                    onCommentsClick = onCommentsClick,
+                    onSleepTimerClick = onSleepTimerClick,
+                    onArtistClick = onArtistClick,
+                    unifiedGestures = unifiedGestures,
+                    dragOffsetXProvider = { dragOffsetX.value },
+                    playerRootCoordsProvider = { playerRootCoords },
+                    onArtworkBoundsChanged = onArtworkBoundsChanged,
+                    artworkHiddenProvider = artworkHiddenProvider,
+                    onLongPressCover = { url -> viewerCoverUrl = url },
+                )
+            } else {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                        .padding(horizontal = 24.dp),
+                ) {
+                    // 顶部下拉关闭抓柄
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 12.dp, bottom = 12.dp)
+                            .then(unifiedGestures),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(38.dp)
+                                .height(5.dp)
+                                .clip(Capsule())
+                                .background(Color.White.copy(alpha = 0.42f)),
+                        )
+                    }
+
+                    // 封面 + 标题 / 歌词区
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                    ) {
+                        run {
+                            val titleBlockReservedHeight = 88.dp
+                            val maxAlbumSize = maxHeight - titleBlockReservedHeight
+                            val albumModeSize = minOf(maxWidth, maxAlbumSize).coerceAtLeast(100.dp)
+                            val lyricsModeSize = 60.dp
+
+                            val albumModeY = ((maxHeight - (albumModeSize + titleBlockReservedHeight)) / 2f)
+                                .coerceAtLeast(0.dp)
+                            val albumModeX = ((maxWidth - albumModeSize) / 2f).coerceAtLeast(0.dp)
+
+                            val albumSizeState = animateDpAsState(
+                                targetValue = if (showLyrics) lyricsModeSize else albumModeSize,
+                                animationSpec = SpringPresets.liquidSheet(),
+                                label = "albumSize",
+                            )
+                            val albumXState = animateDpAsState(
+                                targetValue = if (showLyrics) 0.dp else albumModeX,
+                                animationSpec = SpringPresets.liquidSheet(),
+                                label = "albumX",
+                            )
+                            val albumYState = animateDpAsState(
+                                targetValue = if (showLyrics) 0.dp else albumModeY,
+                                animationSpec = SpringPresets.liquidSheet(),
+                                label = "albumY",
+                            )
+
+                            val titleAlbumY = albumModeY + albumModeSize + 28.dp
+                            val titleLyricsX = lyricsModeSize + 14.dp
+                            val titleLyricsY = 8.dp
+
+                            val titleXState = animateDpAsState(
+                                targetValue = if (showLyrics) titleLyricsX else 0.dp,
+                                animationSpec = SpringPresets.liquidSheet(),
+                                label = "titleX",
+                            )
+                            val titleYState = animateDpAsState(
+                                targetValue = if (showLyrics) titleLyricsY else titleAlbumY,
+                                animationSpec = SpringPresets.liquidSheet(),
+                                label = "titleY",
+                            )
+
+                            val playPauseScaleState = animateFloatAsState(
+                                targetValue = if (!showLyrics && !uiState.isPlaying) 0.84f else 1f,
+                                animationSpec = spring(dampingRatio = 0.65f, stiffness = 360f),
+                                label = "playPauseScale",
+                            )
+                            val lyricsAlphaState = animateFloatAsState(
+                                targetValue = if (showLyrics) 1f else 0f,
+                                animationSpec = tween(
+                                    durationMillis = if (showLyrics) 300 else 160,
+                                    delayMillis = if (showLyrics) 60 else 0,
+                                ),
+                                label = "lyricsAlpha",
+                            )
+                            val lyricsOffsetState = animateDpAsState(
+                                targetValue = if (showLyrics) 0.dp else 32.dp,
+                                animationSpec = SpringPresets.liquidSheet(),
+                                label = "lyricsOffset",
+                            )
+
+                            // 歌词面板（外层仅做位移动画，淡入由 LyricsSurface 直接并入 BlendMode.Plus 单一离屏层，彻底消除进入首帧深色闪烁）
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .height((maxHeight - lyricsModeSize - 20.dp).coerceAtLeast(0.dp))
+                                    .graphicsLayer {
+                                        translationY = if (lyricsAlphaState.value <= 0.001f) 10000f else lyricsOffsetState.value.toPx()
+                                    },
+                            ) {
+                                val positionState = viewModel.currentPositionMs.collectAsStateWithLifecycle()
+                                val lyricSettings by viewModel.lyricSettingsFlow.collectAsStateWithLifecycle(
+                                    initialValue = LyricSettings(),
+                                )
+                                LyricsSurface(
+                                    lyrics = uiState.lyrics,
+                                    isLoading = uiState.lyricsLoading,
+                                    positionState = positionState,
+                                    settings = lyricSettings,
+                                    onSeekTo = { viewModel.seekTo(it) },
+                                    isPlaying = uiState.isPlaying,
+                                    isVisible = isOpen && showLyrics,
+                                    bottomPadding = 40.dp,
+                                    entryAlphaProvider = { lyricsAlphaState.value },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+
+                            val hdCoverUrl = remember(uiState.currentAlbumUrl) {
+                                if (uiState.currentAlbumUrl.isNotBlank()) {
+                                    QqCoverUrlUtils.upgradeCoverUrl(uiState.currentAlbumUrl, 800)
+                                } else ""
+                            }
+                            val coverShape = remember(showLyrics) {
+                                ContinuousRoundedRectangle(if (showLyrics) 9.dp else 14.dp)
+                            }
+                            val targetShadowAlpha = if (!showLyrics && uiState.isPlaying) 0.42f else 0.14f
+                            val targetVisualScale = if (!showLyrics && !uiState.isPlaying) 0.84f else 1f
+                            var portraitArtworkCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+                            fun publishPortraitArtworkBounds(coords: LayoutCoordinates?) {
+                                val root = playerRootCoords ?: return
+                                if (coords == null || !coords.isAttached || !root.isAttached) return
+                                val topLeft = root.localPositionOf(coords, Offset.Zero)
+                                val rawW = coords.size.width.toFloat()
+                                val rawH = coords.size.height.toFloat()
+                                if (rawW <= 0.5f || rawH <= 0.5f) return
+                                val scaledW = rawW * targetVisualScale
+                                val scaledH = rawH * targetVisualScale
+                                val insetX = (rawW - scaledW) / 2f
+                                val insetY = (rawH - scaledH) / 2f
+                                onArtworkBoundsChanged?.invoke(
+                                    Rect(
+                                        left = topLeft.x + insetX,
+                                        top = topLeft.y + insetY,
+                                        right = topLeft.x + insetX + scaledW,
+                                        bottom = topLeft.y + insetY + scaledH,
+                                    ),
+                                )
+                            }
+                            SideEffect { publishPortraitArtworkBounds(portraitArtworkCoords) }
+                            Box(
+                                modifier = Modifier
+                                    .offset { IntOffset(dragOffsetX.value.toInt(), 0) }
+                                    .offset { IntOffset(albumXState.value.roundToPx(), albumYState.value.roundToPx()) }
+                                    .layout { measurable, _ ->
+                                        val sizePx = albumSizeState.value.roundToPx().coerceAtLeast(1)
+                                        val placeable = measurable.measure(Constraints.fixed(sizePx, sizePx))
+                                        layout(sizePx, sizePx) { placeable.placeRelative(0, 0) }
+                                    }
+                                    .onGloballyPositioned { coords ->
+                                        portraitArtworkCoords = coords
+                                        publishPortraitArtworkBounds(coords)
+                                    }
+                                    .graphicsLayer {
+                                        val s = playPauseScaleState.value
+                                        scaleX = s
+                                        scaleY = s
+                                        alpha = if (artworkHiddenProvider()) 0f else 1f
+                                    }
+                                    .dropShadow(
+                                        shape = coverShape,
+                                        shadow = Shadow(
+                                            radius = if (showLyrics) 8.dp else 28.dp,
+                                            color = Color.Black.copy(alpha = targetShadowAlpha),
+                                            offset = DpOffset(0.dp, if (showLyrics) 2.dp else 12.dp),
+                                        ),
+                                    )
+                                    .clip(coverShape)
+                                    .background(Color.White.copy(alpha = 0.08f))
+                                    .border(0.5.dp, Color.White.copy(alpha = 0.16f), coverShape)
+                                    .then(
+                                        if (!showLyrics) {
+                                            Modifier
+                                                .pointerInput(hdCoverUrl) {
+                                                    detectTapGestures(
+                                                        onLongPress = {
+                                                            if (hdCoverUrl.isNotBlank()) {
+                                                                coverHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                viewerCoverUrl = hdCoverUrl
+                                                            }
+                                                        },
+                                                    )
+                                                }
+                                                .then(unifiedGestures)
+                                        } else {
+                                            Modifier.combinedClickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null,
+                                                onClick = {
+                                                    showLyrics = false
+                                                    controlsVisible = true
+                                                },
+                                                onLongClick = {
+                                                    if (hdCoverUrl.isNotBlank()) {
+                                                        coverHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        viewerCoverUrl = hdCoverUrl
+                                                    }
+                                                },
+                                            )
+                                        },
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AnimatedContent(
+                                    targetState = hdCoverUrl,
+                                    transitionSpec = {
+                                        (fadeIn(tween(260)) + scaleIn(SpringPresets.liquidSheet(), initialScale = 0.94f))
+                                            .togetherWith(fadeOut(tween(180)) + scaleOut(tween(180), targetScale = 1.03f))
+                                    },
+                                    label = "PlayerArtworkTrackCrossfade",
+                                ) { coverUrl ->
+                                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        SfIcon(
+                                            symbol = SfSymbol.MusicNote,
+                                            contentDescription = null,
+                                            tint = Color.White.copy(alpha = 0.35f),
+                                            size = if (showLyrics) 22.dp else 48.dp,
+                                        )
+                                        if (coverUrl.isNotBlank()) {
+                                            // 强制锁死 800×800 缓存键：绝不因歌词模式小窗（60dp）下采样缓存后切回专辑页变糊
+                                            val hdRequest = remember(coverUrl, context) {
+                                                ImageRequest.Builder(context)
+                                                    .data(coverUrl)
+                                                    .size(800, 800)
+                                                    .precision(Precision.INEXACT)
+                                                    .memoryCacheKey("${coverUrl}_800")
+                                                    .crossfade(false)
+                                                    .build()
+                                            }
+                                            AsyncImage(
+                                                model = hdRequest,
+                                                contentDescription = null,
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentScale = ContentScale.Crop,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 歌曲名 / 歌手名 / 喜欢 / 更多
+                            PlayerTitleRow(
+                                currentTitle = uiState.currentTitle,
+                                currentArtist = uiState.currentArtist,
+                                isFavorite = uiState.isFavorite,
+                                onToggleFavorite = { viewModel.toggleFavorite() },
+                                onOptionsClick = onOptionsClick,
+                                onArtistClick = onArtistClick,
+                                modifier = Modifier
+                                    .offset { IntOffset(titleXState.value.roundToPx(), titleYState.value.roundToPx()) }
+                                    .width(maxWidth - if (showLyrics) (lyricsModeSize + 14.dp) else 0.dp),
+                            )
+                        }
+                    }
+
+                    // 播放错误提示条（液态弹性进出）
+                    val playbackError = uiState.playbackError
+                    var lastPlaybackError by remember { mutableStateOf<String?>(null) }
+                    if (playbackError != null) {
+                        lastPlaybackError = playbackError
+                    }
+                    AnimatedVisibility(
+                        visible = playbackError != null,
+                        enter = expandVertically(SpringPresets.liquidDroplet(), expandFrom = Alignment.Top) +
+                            fadeIn(tween(180)),
+                        exit = shrinkVertically(SpringPresets.liquidDroplet(), shrinkTowards = Alignment.Top) +
+                            fadeOut(tween(140)),
+                    ) {
+                        val activeError = playbackError ?: lastPlaybackError
+                        if (activeError != null) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 6.dp)
+                                    .clip(ContinuousRoundedRectangle(12.dp))
+                                    .background(Color.White.copy(alpha = 0.16f))
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = activeError,
+                                    style = IosTypography.caption1,
+                                    color = Color.White.copy(alpha = 0.88f),
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = stringResource(R.string.player_close),
+                                    style = IosTypography.caption1,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White,
+                                    modifier = Modifier
+                                        .clip(Capsule())
+                                        .background(Color.White.copy(alpha = 0.18f))
+                                        .clickable(role = Role.Button, onClick = { viewModel.clearError() })
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    // 控制区（歌词模式下自动淡出，点击屏幕恢复）
+                    AnimatedVisibility(
+                        visible = controlsVisible,
+                        enter = fadeIn(tween(340)) + expandVertically(tween(340), expandFrom = Alignment.Top),
+                        exit = fadeOut(tween(300)) + shrinkVertically(tween(300), shrinkTowards = Alignment.Top),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 18.dp),
+                        ) {
+                            Spacer(Modifier.height(10.dp))
+                            val progressPositionState = viewModel.currentPositionMs.collectAsStateWithLifecycle()
+                            ProgressSection(
+                                uiState = uiState,
+                                positionState = progressPositionState,
+                                onSeek = { viewModel.seekTo(it) },
+                            )
+
+                            Spacer(Modifier.height(20.dp))
+
+                            PlayerControls(
+                                uiState = uiState,
+                                onPlayPause = { viewModel.playOrPause() },
+                                onSkipNext = { viewModel.skipToNext() },
+                                onSkipPrevious = { viewModel.skipToPrevious() },
+                                onToggleShuffle = { viewModel.toggleShuffleMode() },
+                                onToggleRepeat = { viewModel.toggleRepeatMode() },
+                            )
+
+                            Spacer(Modifier.height(22.dp))
+
+                            // 系统媒体音量轨
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                SfIcon(
+                                    systemName = "speaker.fill",
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = 0.56f),
+                                    size = 15.dp,
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                SystemVolumeSlider(modifier = Modifier.weight(1f))
+                                Spacer(Modifier.width(12.dp))
+                                SfIcon(
+                                    systemName = "speaker.wave.3.fill",
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = 0.56f),
+                                    size = 17.dp,
+                                )
+                            }
+
+                            Spacer(Modifier.height(18.dp))
+
+                            PlayerBottomToolbar(
+                                showLyrics = showLyrics,
+                                onToggleLyrics = { showLyrics = !showLyrics },
+                                onShowQueue = onShowQueue,
+                                onCommentsClick = onCommentsClick,
+                                onSleepTimerClick = onSleepTimerClick,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+            }
+            }
+        }
+        }
+    }
+
+    val activeViewerUrl = viewerCoverUrl
+    if (!activeViewerUrl.isNullOrBlank()) {
+        FullscreenMediaViewerDialog(
+            imageUrl = activeViewerUrl,
+            title = uiState.currentTitle,
+            onDismiss = { viewerCoverUrl = null },
+        )
+    }
+}
+
+/**
+ * 平板 / 折叠屏 / 紧凑横屏全屏播放双栏布局（仿 MeiloX `AppleMusicTabletLayout`）：
+ * - 左侧固定黄金比例播控面板（封面支持 Shared Hero 直飞 + 长按高清查看 + 播放状态呼吸微缩；横屏超矮高度自动隐去音量条）；
+ * - 右侧支持「逐字歌词」与「待播清单」无缝切换；收起右侧面板时左栏借助 `offset` 动画平滑移至屏幕正中。
+ */
+@Composable
+private fun TabletFullScreenPlayerContent(
+    viewModel: MusicPlayerViewModel,
+    uiState: PlaybackUiState,
+    isOpen: Boolean,
+    useCompactLandscape: Boolean,
+    rightPanel: PlayerTabletRightPanel,
+    onRightPanelChange: (PlayerTabletRightPanel) -> Unit,
+    onOptionsClick: () -> Unit,
+    onCommentsClick: () -> Unit,
+    onSleepTimerClick: () -> Unit,
+    onArtistClick: () -> Unit,
+    unifiedGestures: Modifier,
+    dragOffsetXProvider: () -> Float,
+    playerRootCoordsProvider: () -> LayoutCoordinates?,
+    onArtworkBoundsChanged: ((Rect) -> Unit)?,
+    artworkHiddenProvider: () -> Boolean,
+    onLongPressCover: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val coverHaptics = LocalHapticFeedback.current
+    val coverShape = remember { ContinuousRoundedRectangle(14.dp) }
+    val expandedHdCoverUrl = remember(uiState.currentAlbumUrl) {
+        if (uiState.currentAlbumUrl.isNotBlank()) {
+            QqCoverUrlUtils.upgradeCoverUrl(uiState.currentAlbumUrl, 800)
+        } else ""
+    }
+    val playPauseScaleState = animateFloatAsState(
+        targetValue = if (!uiState.isPlaying) 0.90f else 1f,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = 360f),
+        label = "TabletPlayPauseScale",
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.statusBars)
+            .windowInsetsPadding(WindowInsets.navigationBars),
+    ) {
+        // 顶部下拉关闭抓柄
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp, bottom = 4.dp)
+                .then(unifiedGestures),
+            contentAlignment = Alignment.Center,
+        ) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 16.dp, bottom = 16.dp)
-                    .then(unifiedGestures),
-                contentAlignment = Alignment.Center
+                    .width(38.dp)
+                    .height(5.dp)
+                    .clip(Capsule())
+                    .background(Color.White.copy(alpha = 0.42f)),
+            )
+        }
+
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = if (useCompactLandscape) 24.dp else 44.dp)
+                .padding(bottom = if (useCompactLandscape) 10.dp else 20.dp),
+        ) {
+            val availableWidth = maxWidth
+            val availableHeight = maxHeight
+            val paneGap = if (useCompactLandscape) 24.dp else 40.dp
+            val leftPaneWidth = if (useCompactLandscape) {
+                (availableWidth * 0.44f).coerceIn(220.dp, 360.dp)
+            } else {
+                (availableWidth * 0.43f).coerceIn(300.dp, 430.dp)
+            }
+            val rightPaneWidth = (availableWidth - leftPaneWidth - paneGap).coerceAtLeast(240.dp)
+            val panelOpen = rightPanel != PlayerTabletRightPanel.NONE
+            val splitStartOffset = ((availableWidth - leftPaneWidth - paneGap - rightPaneWidth) / 2f).coerceAtLeast(0.dp)
+            val centerOffset = ((availableWidth - leftPaneWidth) / 2f).coerceAtLeast(0.dp)
+            val leftOffsetXState = animateDpAsState(
+                targetValue = if (panelOpen) splitStartOffset else centerOffset,
+                animationSpec = SpringPresets.liquidSheet(),
+                label = "TabletPlayerLeftCenterOffset",
+            )
+
+            val showVolumeSlider = availableHeight >= 430.dp
+            val chromeEstimatedHeight = (if (showVolumeSlider) 292.dp else 232.dp) +
+                if (uiState.playbackError != null) 46.dp else 0.dp
+            val maxAlbumSize = minOf(leftPaneWidth, (availableHeight - chromeEstimatedHeight))
+                .coerceIn(if (useCompactLandscape) 110.dp else 170.dp, 390.dp)
+
+            val targetTabletVisualScale = if (!uiState.isPlaying) 0.90f else 1f
+            var tabletArtworkCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+            fun publishTabletArtworkBounds(coords: LayoutCoordinates?) {
+                val root = playerRootCoordsProvider() ?: return
+                if (coords == null || !coords.isAttached || !root.isAttached) return
+                val topLeft = root.localPositionOf(coords, Offset.Zero)
+                val rawW = coords.size.width.toFloat()
+                val rawH = coords.size.height.toFloat()
+                if (rawW <= 0.5f || rawH <= 0.5f) return
+                val scaledW = rawW * targetTabletVisualScale
+                val scaledH = rawH * targetTabletVisualScale
+                val insetX = (rawW - scaledW) / 2f
+                val insetY = (rawH - scaledH) / 2f
+                onArtworkBoundsChanged?.invoke(
+                    Rect(
+                        left = topLeft.x + insetX,
+                        top = topLeft.y + insetY,
+                        right = topLeft.x + insetX + scaledW,
+                        bottom = topLeft.y + insetY + scaledH,
+                    ),
+                )
+            }
+            SideEffect { publishTabletArtworkBounds(tabletArtworkCoords) }
+
+            // ── 左侧：唱片封面 + 播控 + 进度 + 音量 + 底部操作栏 ──
+            Column(
+                modifier = Modifier
+                    .offset { IntOffset(leftOffsetXState.value.roundToPx(), 0) }
+                    .width(leftPaneWidth)
+                    .fillMaxHeight(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
             ) {
                 Box(
                     modifier = Modifier
-                        .width(40.dp)
-                        .height(5.dp)
-                        .clip(RoundedCornerShape(2.5.dp))
-                        .background(Color.White.copy(alpha = 0.5f))
-                )
-            }
-
-            // Transitioning layout state variables
-            BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                // Total height needed for Title Row (~60dp) + gap (32dp) = 92dp
-                val titleBlockReservedHeight = 92.dp
-                val maxAlbumSize = maxHeight - titleBlockReservedHeight
-                val albumModeSize = minOf(maxWidth, maxAlbumSize).coerceAtLeast(100.dp)
-                val lyricsModeSize = 64.dp
-                
-                // Vertically center the entire (Album + Gap + Title) block in the available space
-                val albumModeY = ((maxHeight - (albumModeSize + titleBlockReservedHeight)) / 2f).coerceAtLeast(0.dp)
-                val albumModeX = 0.dp
-                
-                val lyricsModeX = 0.dp
-                val lyricsModeY = 0.dp
-                
-                val albumSizeState = animateDpAsState(if (showLyrics) lyricsModeSize else albumModeSize, spring(stiffness = Spring.StiffnessLow, dampingRatio = 0.8f), label = "size")
-                val albumXState = animateDpAsState(if (showLyrics) lyricsModeX else albumModeX, spring(stiffness = Spring.StiffnessLow, dampingRatio = 0.8f), label = "x")
-                val albumYState = animateDpAsState(if (showLyrics) lyricsModeY else albumModeY, spring(stiffness = Spring.StiffnessLow, dampingRatio = 0.8f), label = "y")
-                val cornerRadiusState = animateDpAsState(if (showLyrics) 8.dp else 16.dp, spring(stiffness = Spring.StiffnessLow, dampingRatio = 0.8f), label = "corner")
-
-                val titleAlbumX = 0.dp
-                val titleAlbumY = albumModeY + albumModeSize + 32.dp
-
-                val titleLyricsX = lyricsModeSize + 16.dp
-                val titleLyricsY = lyricsModeY + 12.dp 
-
-                val titleXState = animateDpAsState(if (showLyrics) titleLyricsX else titleAlbumX, spring(stiffness = Spring.StiffnessLow, dampingRatio = 0.8f), label = "titleX")
-                val titleYState = animateDpAsState(if (showLyrics) titleLyricsY else titleAlbumY, spring(stiffness = Spring.StiffnessLow, dampingRatio = 0.8f), label = "titleY")
-
-                val playPauseScaleState = animateFloatAsState(
-                    targetValue = if (!showLyrics && !uiState.isPlaying) 0.8f else 1f,
-                    animationSpec = spring(dampingRatio = 0.6f, stiffness = 400f),
-                    label = "playPauseScale"
-                )
-                
-                val shadowAlpha by animateFloatAsState(
-                    targetValue = if (uiState.isPlaying) 0.8f else 0.0f,
-                    animationSpec = tween(400),
-                    label = "shadowAlpha"
-                )
-
-                val lyricsAlphaState = animateFloatAsState(
-                    targetValue = if (showLyrics) 1f else 0f,
-                    animationSpec = tween(if (showLyrics) 400 else 200, delayMillis = if (showLyrics) 100 else 0),
-                    label = "lyricsAlpha"
-                )
-                val lyricsOffsetState = animateDpAsState(
-                    targetValue = if (showLyrics) 0.dp else 50.dp,
-                    animationSpec = tween(if (showLyrics) 400 else 200, delayMillis = if (showLyrics) 100 else 0),
-                    label = "lyricsOffset"
-                )
-
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height((maxHeight - lyricsModeSize - 24.dp).coerceAtLeast(0.dp))
-                        .graphicsLayer {
-                            alpha = lyricsAlphaState.value
-                            translationY = if (lyricsAlphaState.value == 0f) 10000f else lyricsOffsetState.value.toPx()
+                        .offset { IntOffset(dragOffsetXProvider().toInt(), 0) }
+                        .size(maxAlbumSize)
+                        .onGloballyPositioned { coords ->
+                            tabletArtworkCoords = coords
+                            publishTabletArtworkBounds(coords)
                         }
+                        .graphicsLayer {
+                            val s = playPauseScaleState.value
+                            scaleX = s
+                            scaleY = s
+                            alpha = if (artworkHiddenProvider()) 0f else 1f
+                        }
+                        .dropShadow(
+                            shape = coverShape,
+                            shadow = Shadow(
+                                radius = 28.dp,
+                                color = Color.Black.copy(alpha = if (uiState.isPlaying) 0.40f else 0.16f),
+                                offset = DpOffset(0.dp, 12.dp),
+                            ),
+                        )
+                        .clip(coverShape)
+                        .background(Color.White.copy(alpha = 0.08f))
+                        .border(0.5.dp, Color.White.copy(alpha = 0.16f), coverShape)
+                        .pointerInput(expandedHdCoverUrl) {
+                            detectTapGestures(
+                                onLongPress = {
+                                    if (expandedHdCoverUrl.isNotBlank()) {
+                                        coverHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onLongPressCover(expandedHdCoverUrl)
+                                    }
+                                },
+                            )
+                        }
+                        .then(unifiedGestures),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    val currentPositionMs by viewModel.currentPositionMs.collectAsStateWithLifecycle()
-                    var activePosition by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(0L) }
-                    androidx.compose.runtime.LaunchedEffect(showLyrics, currentPositionMs) {
-                        if (showLyrics) {
-                            activePosition = currentPositionMs
+                    AnimatedContent(
+                        targetState = expandedHdCoverUrl,
+                        transitionSpec = {
+                            (fadeIn(tween(260)) + scaleIn(SpringPresets.liquidSheet(), initialScale = 0.94f))
+                                .togetherWith(fadeOut(tween(180)) + scaleOut(tween(180), targetScale = 1.03f))
+                        },
+                        label = "TabletArtworkTrackCrossfade",
+                    ) { coverUrl ->
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            SfIcon(
+                                symbol = SfSymbol.MusicNote,
+                                contentDescription = null,
+                                tint = Color.White.copy(alpha = 0.35f),
+                                size = 44.dp,
+                            )
+                            if (coverUrl.isNotBlank()) {
+                                val hdRequest = remember(coverUrl, context) {
+                                    ImageRequest.Builder(context)
+                                        .data(coverUrl)
+                                        .size(800, 800)
+                                        .precision(Precision.INEXACT)
+                                        .memoryCacheKey("${coverUrl}_800")
+                                        .crossfade(false)
+                                        .build()
+                                }
+                                AsyncImage(
+                                    model = hdRequest,
+                                    contentDescription = null,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = ContentScale.Crop,
+                                )
+                            }
                         }
                     }
-                    val showTranslation by viewModel.showTranslationFlow.collectAsStateWithLifecycle(initialValue = true)
-                    JellyLyricsList(
-                        lyrics = uiState.lyrics,
-                        isLoading = uiState.lyricsLoading,
-                        currentPositionMs = activePosition,
-                        onSeekTo = { viewModel.seekTo(it) },
-                        showTranslation = showTranslation,
-                        bottomPadding = 40.dp,
-                        modifier = Modifier.fillMaxSize()
-                    )
                 }
 
+                Spacer(Modifier.height(if (useCompactLandscape) 12.dp else 18.dp))
 
-
-                // Album Art
-                AsyncImage(
-                    model = uiState.currentAlbumUrl,
-                    contentDescription = null,
-                    modifier = Modifier
-                        .offset { androidx.compose.ui.unit.IntOffset(dragOffsetX.value.toInt(), 0) }
-                        .offset { androidx.compose.ui.unit.IntOffset(albumXState.value.roundToPx(), albumYState.value.roundToPx()) }
-                        .layout { measurable, _ -> 
-                            val sizePx = albumSizeState.value.roundToPx()
-                            val placeable = measurable.measure(androidx.compose.ui.unit.Constraints.fixed(sizePx, sizePx))
-                            layout(sizePx, sizePx) {
-                                placeable.placeRelative(0, 0)
-                            }
-                        }
-                        .graphicsLayer {
-                            val scale = playPauseScaleState.value
-                            scaleX = scale
-                            scaleY = scale
-                            clip = true
-                            shape = RoundedCornerShape(cornerRadiusState.value)
-                        }
-                        .then(
-                            if (!showLyrics) unifiedGestures 
-                            else Modifier.clickable(
-                                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                                indication = null
-                            ) {
-                                showLyrics = false
-                                controlsVisible = true
-                            }
-                        ),
-                    contentScale = ContentScale.Crop
-                )
-
-                // Title, Artist, and Buttons Row
                 PlayerTitleRow(
                     currentTitle = uiState.currentTitle,
                     currentArtist = uiState.currentArtist,
                     isFavorite = uiState.isFavorite,
                     onToggleFavorite = { viewModel.toggleFavorite() },
                     onOptionsClick = onOptionsClick,
-                    modifier = Modifier
-                        .offset { androidx.compose.ui.unit.IntOffset(titleXState.value.roundToPx(), titleYState.value.roundToPx()) }
-                        .width(maxWidth - if (showLyrics) (lyricsModeSize + 16.dp) else 0.dp)
+                    onArtistClick = onArtistClick,
+                    modifier = Modifier.fillMaxWidth(),
                 )
-            }
 
-            // 播放错误提示
-            val playbackError = uiState.playbackError
-            if (playbackError != null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color.White.copy(alpha = 0.15f))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = playbackError,
-                        style = IanMusicTypography.Caption1,
-                        color = Color.White.copy(alpha = 0.8f),
-                        modifier = Modifier.weight(1f),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    LiquidButton(
-                        onClick = { viewModel.clearError() },
-                        backdrop = null
+                uiState.playbackError?.let { errorMsg ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp)
+                            .clip(ContinuousRoundedRectangle(12.dp))
+                            .background(Color.White.copy(alpha = 0.16f))
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = "关闭",
-                            color = Color.White.copy(alpha = 0.7f),
-                            style = IanMusicTypography.Caption1
+                            text = errorMsg,
+                            style = IosTypography.caption1,
+                            color = Color.White.copy(alpha = 0.88f),
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.player_close),
+                            style = IosTypography.caption1,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            modifier = Modifier
+                                .clip(Capsule())
+                                .background(Color.White.copy(alpha = 0.18f))
+                                .clickable(role = Role.Button, onClick = { viewModel.clearError() })
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
                         )
                     }
                 }
-            }
-        // Controls section
-        androidx.compose.animation.AnimatedVisibility(
-            visible = controlsVisible,
-            enter = fadeIn(tween(400)) + androidx.compose.animation.expandVertically(tween(400), expandFrom = Alignment.Top),
-            exit = fadeOut(tween(400)) + androidx.compose.animation.shrinkVertically(tween(400), shrinkTowards = Alignment.Top)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 32.dp)
-            ) {
-                Spacer(modifier = Modifier.height(16.dp))
-                val currentPositionMs by viewModel.currentPositionMs.collectAsStateWithLifecycle()
+
+                Spacer(Modifier.height(if (useCompactLandscape) 10.dp else 14.dp))
+
+                val progressPositionState = viewModel.currentPositionMs.collectAsStateWithLifecycle()
                 ProgressSection(
                     uiState = uiState,
-                    currentPositionMs = currentPositionMs,
-                    onSeek = { viewModel.seekTo(it) }
+                    positionState = progressPositionState,
+                    onSeek = { viewModel.seekTo(it) },
                 )
-                Spacer(modifier = Modifier.height(24.dp))
+
+                Spacer(Modifier.height(if (useCompactLandscape) 10.dp else 16.dp))
+
                 PlayerControls(
                     uiState = uiState,
                     onPlayPause = { viewModel.playOrPause() },
                     onSkipNext = { viewModel.skipToNext() },
                     onSkipPrevious = { viewModel.skipToPrevious() },
                     onToggleShuffle = { viewModel.toggleShuffleMode() },
-                    onToggleRepeat = { viewModel.toggleRepeatMode() }
+                    onToggleRepeat = { viewModel.toggleRepeatMode() },
                 )
 
-                Spacer(modifier = Modifier.height(32.dp))
-
-                // Volume Slider
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.VolumeMute, contentDescription = null, tint = Color.White.copy(alpha=0.6f), modifier = Modifier.size(20.dp))
-                    Spacer(modifier = Modifier.width(12.dp))
-                    SystemVolumeSlider(modifier = Modifier.weight(1f))
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = null, tint = Color.White.copy(alpha=0.6f), modifier = Modifier.size(20.dp))
+                if (showVolumeSlider) {
+                    Spacer(Modifier.height(16.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SfIcon(
+                            systemName = "speaker.fill",
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.56f),
+                            size = 15.dp,
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        SystemVolumeSlider(modifier = Modifier.weight(1f))
+                        Spacer(Modifier.width(12.dp))
+                        SfIcon(
+                            systemName = "speaker.wave.3.fill",
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.56f),
+                            size = 17.dp,
+                        )
+                    }
                 }
 
-                Spacer(modifier = Modifier.height(24.dp))
+                Spacer(Modifier.height(if (useCompactLandscape) 8.dp else 14.dp))
 
-                // Bottom Toolbar
-                PlayerBottomToolbar(
-                    showLyrics = showLyrics,
-                    onToggleLyrics = { showLyrics = !showLyrics },
-                    onShowQueue = onShowQueue,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val lyricsActive = rightPanel == PlayerTabletRightPanel.LYRICS
+                    val queueActive = rightPanel == PlayerTabletRightPanel.QUEUE
+                    PlayerFooterAction(
+                        systemName = if (lyricsActive) "quote.bubble.fill" else "quote.bubble",
+                        contentDescription = stringResource(R.string.player_lyrics),
+                        active = lyricsActive,
+                        onClick = {
+                            onRightPanelChange(
+                                if (lyricsActive) PlayerTabletRightPanel.NONE else PlayerTabletRightPanel.LYRICS,
+                            )
+                        },
+                    )
+                    PlayerFooterAction(
+                        systemName = "bubble.left",
+                        contentDescription = stringResource(R.string.comments_title),
+                        active = false,
+                        onClick = onCommentsClick,
+                    )
+                    PlayerFooterAction(
+                        systemName = "moon.zzz",
+                        contentDescription = stringResource(R.string.player_sleep_timer),
+                        active = false,
+                        onClick = onSleepTimerClick,
+                    )
+                    PlayerFooterAction(
+                        systemName = "list.bullet",
+                        contentDescription = stringResource(R.string.tablet_player_queue),
+                        active = queueActive,
+                        onClick = {
+                            onRightPanelChange(
+                                if (queueActive) PlayerTabletRightPanel.NONE else PlayerTabletRightPanel.QUEUE,
+                            )
+                        },
+                    )
+                }
             }
+
+            // ── 右侧：逐字歌词 / 实时待播清单 ──
+            androidx.compose.animation.AnimatedVisibility(
+                visible = panelOpen,
+                enter = fadeIn(tween(240)) + slideInHorizontally(SpringPresets.liquidSheet()) { it / 6 },
+                exit = fadeOut(tween(180)) + slideOutHorizontally(SpringPresets.liquidSheet()) { it / 6 },
+                modifier = Modifier
+                    .offset { IntOffset((splitStartOffset + leftPaneWidth + paneGap).roundToPx(), 0) }
+                    .width(rightPaneWidth)
+                    .fillMaxHeight(),
+            ) {
+                AnimatedContent(
+                    targetState = rightPanel,
+                    transitionSpec = {
+                        fadeIn(tween(200)).togetherWith(fadeOut(tween(150)))
+                    },
+                    label = "TabletRightPanelSwitch",
+                ) { panel ->
+                    when (panel) {
+                        PlayerTabletRightPanel.LYRICS -> {
+                            val positionState = viewModel.currentPositionMs.collectAsStateWithLifecycle()
+                            val lyricSettings by viewModel.lyricSettingsFlow.collectAsStateWithLifecycle(
+                                initialValue = LyricSettings(),
+                            )
+                            LyricsSurface(
+                                lyrics = uiState.lyrics,
+                                isLoading = uiState.lyricsLoading,
+                                positionState = positionState,
+                                settings = lyricSettings,
+                                onSeekTo = { viewModel.seekTo(it) },
+                                isPlaying = uiState.isPlaying,
+                                isVisible = isOpen && rightPanel == PlayerTabletRightPanel.LYRICS,
+                                bottomPadding = 32.dp,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+
+                        PlayerTabletRightPanel.QUEUE -> {
+                            TabletPlayerQueuePanel(
+                                queue = uiState.playlist,
+                                currentIndex = uiState.currentIndex,
+                                onPlayIndex = { index -> viewModel.playFromPlaylist(index) },
+                                onRemoveIndex = { index -> viewModel.removeFromPlaylist(index) },
+                                onClosePanel = { onRightPanelChange(PlayerTabletRightPanel.NONE) },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+
+                        PlayerTabletRightPanel.NONE -> Unit
+                    }
+                }
             }
         }
-        } // CompositionLocalProvider
     }
 }
 
+@Composable
+private fun TabletPlayerQueuePanel(
+    queue: List<PlaylistItem>,
+    currentIndex: Int,
+    onPlayIndex: (Int) -> Unit,
+    onRemoveIndex: (Int) -> Unit,
+    onClosePanel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val listState = rememberLazyListState()
+    val itemShape = remember { ContinuousRoundedRectangle(12.dp) }
+    val coverShape = remember { ContinuousRoundedRectangle(8.dp) }
+
+    LaunchedEffect(currentIndex, queue.size) {
+        if (currentIndex in queue.indices) {
+            runCatching { listState.animateScrollToItem(currentIndex) }
+        }
+    }
+
+    Column(modifier = modifier.padding(vertical = 8.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.tablet_player_queue),
+                    style = IosTypography.title2,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                )
+                if (queue.isNotEmpty()) {
+                    Text(
+                        text = stringResource(R.string.lib_song_count, queue.size),
+                        style = IosTypography.caption1,
+                        color = Color.White.copy(alpha = 0.62f),
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.14f))
+                    .clickable(role = Role.Button, onClick = onClosePanel),
+                contentAlignment = Alignment.Center,
+            ) {
+                SfIcon(
+                    systemName = "xmark",
+                    contentDescription = stringResource(R.string.tablet_player_close_panel),
+                    tint = Color.White.copy(alpha = 0.88f),
+                    size = 13.dp,
+                )
+            }
+        }
+
+        if (queue.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    SfIcon(
+                        symbol = SfSymbol.MusicNoteList,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.45f),
+                        size = 38.dp,
+                    )
+                    Text(
+                        text = stringResource(R.string.tablet_player_not_playing),
+                        style = IosTypography.subheadline,
+                        color = Color.White.copy(alpha = 0.64f),
+                    )
+                }
+            }
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                itemsIndexed(
+                    items = queue,
+                    key = { index, item -> "${item.songmid}_${index}" },
+                ) { index, item ->
+                    val isCurrent = index == currentIndex
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(itemShape)
+                            .background(if (isCurrent) Color.White.copy(alpha = 0.16f) else Color.Transparent)
+                            .clickable(role = Role.Button, onClick = { onPlayIndex(index) })
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(coverShape)
+                                .background(Color.White.copy(alpha = 0.10f))
+                                .border(0.5.dp, Color.White.copy(alpha = 0.14f), coverShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            SfIcon(
+                                symbol = SfSymbol.MusicNote,
+                                contentDescription = null,
+                                tint = Color.White.copy(alpha = 0.40f),
+                                size = 18.dp,
+                            )
+                            if (item.albumUrl.isNotBlank()) {
+                                AsyncImage(
+                                    model = item.albumUrl,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.title,
+                                style = IosTypography.body,
+                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = item.artist,
+                                style = IosTypography.caption1,
+                                color = Color.White.copy(alpha = 0.66f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .clickable(role = Role.Button, onClick = { onRemoveIndex(index) }),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            SfIcon(
+                                systemName = "minus.circle",
+                                contentDescription = stringResource(R.string.player_queue_remove),
+                                tint = Color.White.copy(alpha = 0.56f),
+                                size = 16.dp,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

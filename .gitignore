@@ -1,68 +1,108 @@
-*.iml
-.gradle
-/local.properties
-/.idea/caches
-/.idea/libraries
-/.idea/modules.xml
-/.idea/workspace.xml
-/.idea/navEditor.xml
-/.idea/assetWizardSettings.xml
-.DS_Store
-/build
-/captures
-.externalNativeBuild
-.cxx
-local.properties
+# ========================================================
+# IanMusica .gitignore
+# 原则：只跟踪源码 + 构建必需资源；产物、备份、日志、截图、密钥一律不进库
+# ========================================================
 
-# Temporary debug and AI generated files
+# ---------- 构建产物 / 缓存 ----------
+/build/
+/app/build/
+/.gradle/
+/.kotlin/
+/captures/
+/.cxx/
+.externalNativeBuild/
+*.iml
 *.hprof
+local.properties
+# APK / AAB / mapping
+*.apk
+*.aab
+*.ap_
+dist/
+temp_apk/
+temp_apk2/
+# 单个 jar 产物（gradle-wrapper.jar 已跟踪，用否定规则保护）
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+!gradle/**/*.jar
+
+# ---------- 签名与密钥（绝不入库）----------
+*.jks
+*.keystore
+*.p12
+*.pfx
+# 环境/账号配置
+.env
+.env.*
+secrets.properties
+
+# ---------- 备份 / 临时 / 补丁残留 ----------
+_backup_*/
+_backup*/
+*.bak
+*.orig
+*.rej
+*.patch.tmp
+orig_*
+original_*
+temp.*
+temp_*
+MainScreen_*.kt
+/MainScreen.kt
+# AI 生成的一键修复脚本
 *.py
 *.ps1
-extracted_*
-old_*.kt
-MainScreen_haze.kt
-CODE_REVIEW.md
-IANMUSIC_FIX_INSTRUCTIONS.md
-BUGFIX_REPORT.md
+!app/**/*.py
 
-# Build logs
+# ---------- 日志 / 调试输出 ----------
 *.log
 build_*.txt
-build_check.log
-build_full.txt
-build_output.log
-build_ksp*.txt
-build_agp*.txt
-build_kotlin_upgrade.txt
-crash_log.txt
-qqlogin_debug.log
+build_*.log
 out.txt
 deps.txt
 indents*.txt
-
-# Temp source files
-temp_*.kt
-temp_*.kts
-temp_apk/
-temp_apk2/
-original_*.kt
-
-# Screenshots / dump
-*.png
+crash_log.txt
+qqlogin_debug.log
 ui*.xml
 u*.xml
-test_*.js
-test-*.js
-test_*.png
-test-*.png
+ui_dump*.xml
+
+# ---------- 截图 / 素材残留 ----------
+/*.png
+/*.jpg
+/_shots/
+/_shots*/**
+
+# ---------- 个人笔记 / 设计文档：只留本地，不进库 ----------
+/docs/
+*.md
+# 仓库根说明文件保留
+!/README.md
+!/README.*.md
+
+# ---------- 一次性验证脚本 ----------
 test_*.kts
 test-*.kts
+test_*.js
+test-*.js
+test_*.py
 
-# AI / tool dirs
+# ---------- AI / 工具目录 ----------
 .agents/
-.kotlin/
 .trae/
+.idea/
+/.uploads/
+.claude/
+.codex/
+__pycache__/
+node_modules/
 
-# Misc
+# ---------- 参考库 / 第三方草稿 ----------
 backdrop-sources.zip
 meting-server/
+
+# ========================================================
+# 例外：res 资源是构建必需的，任何规则都不许挡
+# ========================================================
+!app/src/main/res/**
+!app/src/main/assets/**

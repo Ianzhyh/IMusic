@@ -1,24 +1,10 @@
-package com.ianmusica.android.ui.library
+﻿package com.ianmusica.android.ui.library
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -27,139 +13,56 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.ianmusica.android.R
-import com.ianmusica.android.theme.IanMusicTheme
-import com.ianmusica.android.theme.IanMusicTypography
-import com.ianmusica.android.ui.components.LiquidButton
-import com.ianmusica.android.ui.components.LocalGlassBackdrop
-import com.kyant.backdrop.drawBackdrop
-import com.kyant.backdrop.effects.blur
-import com.kyant.backdrop.effects.colorControls
-import com.kyant.backdrop.effects.lens
-import com.kyant.backdrop.highlight.Highlight
+import com.ianmusica.android.theme.MelodixColors
+import com.ianmusica.android.ui.components.IanProgressIndicator
+import io.github.neoruaa.glasmio.core.IosTypography
+import io.github.neoruaa.glasmio.core.LocalGlassColors
+import io.github.neoruaa.glasmio.icons.SfIcon
+import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonRole
+import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonSpec
+import io.github.neoruaa.glasmio.ui.GlasmioAlertDialog
+import io.github.neoruaa.glasmio.ui.GlasmioAlertFieldGroup
+import io.github.neoruaa.glasmio.ui.GlasmioAlertTextField
 
 @Composable
 internal fun CreatePlaylistDialog(
     onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit
+    onConfirm: (String) -> Unit,
 ) {
-    var newPlaylistName by remember { mutableStateOf("") }
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
-    ) {
-        val backdrop = LocalGlassBackdrop.current
-        val isLightTheme = !isSystemInDarkTheme()
-        val containerColor =
-            if (isLightTheme) Color(0xFFFAFAFA).copy(0.6f)
-            else Color(0xFF121212).copy(0.4f)
-        val textColor = IanMusicTheme.extendedColors.textPrimary
+    var playlistName by remember { mutableStateOf(TextFieldValue("")) }
+    val trimmed = playlistName.text.trim()
 
-        androidx.compose.foundation.layout.Box(
-            modifier = Modifier
-                .widthIn(max = 400.dp)
-                .padding(horizontal = 24.dp)
-                .then(
-                    if (backdrop != null) {
-                        Modifier.drawBackdrop(
-                            backdrop = backdrop,
-                            shape = { RoundedCornerShape(24.dp) },
-                            effects = {
-                                colorControls(
-                                    brightness = if (isLightTheme) 0.2f else 0f,
-                                    saturation = 1.5f
-                                )
-                                blur(if (isLightTheme) 16f.dp.toPx() else 8f.dp.toPx())
-                                lens(24f.dp.toPx(), 48f.dp.toPx(), depthEffect = true)
-                            },
-                            highlight = { Highlight.Plain },
-                            onDrawSurface = { drawRect(containerColor) }
-                        )
-                    } else {
-                        Modifier.background(IanMusicTheme.extendedColors.surfaceSecondary, RoundedCornerShape(24.dp))
-                    }
-                )
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(24.dp)
-            ) {
-                Text(
-                    text = stringResource(R.string.lib_new_playlist),
-                    style = IanMusicTypography.Title2.copy(fontWeight = FontWeight.Bold),
-                    color = textColor,
-                    modifier = Modifier.padding(bottom = 16.dp)
-                )
-                androidx.compose.foundation.layout.Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(textColor.copy(alpha = 0.1f))
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
-                ) {
-                    BasicTextField(
-                        value = newPlaylistName,
-                        onValueChange = { newPlaylistName = it },
-                        singleLine = true,
-                        textStyle = IanMusicTypography.Body.copy(color = textColor),
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                        decorationBox = { innerTextField ->
-                            if (newPlaylistName.isEmpty()) {
-                                Text(
-                                    text = stringResource(R.string.lib_enter_playlist_name),
-                                    style = IanMusicTypography.Body,
-                                    color = textColor.copy(alpha = 0.6f)
-                                )
-                            }
-                            innerTextField()
-                        }
-                    )
-                }
-                Spacer(modifier = Modifier.height(24.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 12.dp),
-                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(16.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    LiquidButton(
-                        onClick = onDismiss,
-                        backdrop = backdrop,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(
-                            stringResource(R.string.action_cancel),
-                            style = IanMusicTypography.Body.copy(fontWeight = FontWeight.Medium),
-                            color = textColor
-                        )
-                    }
-                    LiquidButton(
-                        onClick = {
-                            if (newPlaylistName.isNotBlank()) {
-                                onConfirm(newPlaylistName)
-                            }
-                        },
-                        backdrop = backdrop,
-                        tint = IanMusicTheme.extendedColors.accent,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(
-                            stringResource(R.string.action_confirm),
-                            style = IanMusicTypography.Body.copy(fontWeight = FontWeight.Medium),
-                            color = Color.White
-                        )
-                    }
-                }
-            }
+    GlasmioAlertDialog(
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.lib_new_playlist),
+        visible = true,
+        buttons = listOf(
+            GlasmioAlertButtonSpec(
+                label = stringResource(R.string.action_cancel),
+                onClick = onDismiss,
+                role = GlasmioAlertButtonRole.Cancel,
+            ),
+            GlasmioAlertButtonSpec(
+                label = stringResource(R.string.action_confirm),
+                enabled = trimmed.isNotEmpty(),
+                onClick = {
+                    if (trimmed.isNotEmpty()) onConfirm(trimmed)
+                },
+            ),
+        ),
+    ) {
+        GlasmioAlertFieldGroup {
+            GlasmioAlertTextField(
+                value = playlistName,
+                onValueChange = { next ->
+                    if (next.text.length <= 40) playlistName = next
+                },
+                placeholder = stringResource(R.string.lib_enter_playlist_name),
+            )
         }
     }
 }
@@ -169,160 +72,80 @@ internal fun ImportPlaylistDialog(
     isImporting: Boolean,
     importStatus: String,
     onDismiss: () -> Unit,
-    onImport: (String) -> Unit
+    onImport: (String) -> Unit,
 ) {
-    var importUrl by remember { mutableStateOf("") }
-    Dialog(
-        onDismissRequest = { if (!isImporting) onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
-    ) {
-        val backdrop = LocalGlassBackdrop.current
-        val isLightTheme = !isSystemInDarkTheme()
-        val containerColor =
-            if (isLightTheme) Color(0xFFFAFAFA).copy(0.6f)
-            else Color(0xFF121212).copy(0.4f)
-        val textColor = IanMusicTheme.extendedColors.textPrimary
+    val colors = LocalGlassColors.current
+    var importUrl by remember { mutableStateOf(TextFieldValue("")) }
+    val importQqPlaylistText = stringResource(R.string.lib_import_qq_playlist)
+    val importQqHint = stringResource(R.string.lib_import_qq_hint)
+    val importQqPlaceholder = stringResource(R.string.lib_import_qq_placeholder)
+    val closeText = stringResource(R.string.action_close)
+    val importActionText = stringResource(R.string.lib_import_action)
 
-        androidx.compose.foundation.layout.Box(
-            modifier = Modifier
-                .widthIn(max = 400.dp)
-                .padding(horizontal = 24.dp)
-                .then(
-                    if (backdrop != null) {
-                        Modifier.drawBackdrop(
-                            backdrop = backdrop,
-                            shape = { RoundedCornerShape(24.dp) },
-                            effects = {
-                                colorControls(
-                                    brightness = if (isLightTheme) 0.2f else 0f,
-                                    saturation = 1.5f
-                                )
-                                blur(if (isLightTheme) 16f.dp.toPx() else 8f.dp.toPx())
-                                lens(24f.dp.toPx(), 48f.dp.toPx(), depthEffect = true)
-                            },
-                            highlight = { Highlight.Plain },
-                            onDrawSurface = { drawRect(containerColor) }
-                        )
-                    } else {
-                        Modifier.background(IanMusicTheme.extendedColors.surfaceSecondary, RoundedCornerShape(24.dp))
-                    }
-                )
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(24.dp)
+    GlasmioAlertDialog(
+        onDismissRequest = { if (!isImporting) onDismiss() },
+        title = importQqPlaylistText,
+        message = importQqHint,
+        visible = true,
+        buttons = listOf(
+            GlasmioAlertButtonSpec(
+                label = closeText,
+                enabled = !isImporting,
+                onClick = { if (!isImporting) onDismiss() },
+                role = GlasmioAlertButtonRole.Cancel,
+            ),
+            GlasmioAlertButtonSpec(
+                label = importActionText,
+                enabled = !isImporting && importUrl.text.isNotBlank(),
+                onClick = { onImport(importUrl.text) },
+            ),
+        ),
+    ) {
+        GlasmioAlertFieldGroup {
+            GlasmioAlertTextField(
+                value = importUrl,
+                onValueChange = { importUrl = it },
+                placeholder = importQqPlaceholder,
+                singleLine = false,
+                maxLines = 3,
+            )
+        }
+
+        if (isImporting) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
+                IanProgressIndicator(size = 18.dp, color = colors.accent)
+                Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "导入 QQ 音乐歌单",
-                    style = IanMusicTypography.Title2.copy(fontWeight = FontWeight.Bold),
-                    color = textColor,
-                    modifier = Modifier.padding(bottom = 8.dp)
+                    text = importStatus.ifBlank { importActionText },
+                    style = IosTypography.footnote,
+                    color = colors.secondaryContent,
                 )
-                Text(
-                    text = "粘贴 QQ 音乐歌单分享链接或歌单 ID",
-                    style = IanMusicTypography.Footnote,
-                    color = textColor.copy(alpha = 0.6f),
-                    modifier = Modifier.padding(bottom = 16.dp)
-                )
-                androidx.compose.foundation.layout.Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(textColor.copy(alpha = 0.1f))
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
-                ) {
-                    BasicTextField(
-                        value = importUrl,
-                        onValueChange = { importUrl = it },
-                        singleLine = false,
-                        maxLines = 3,
-                        textStyle = IanMusicTypography.Body.copy(color = textColor),
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                        decorationBox = { innerTextField ->
-                            if (importUrl.isEmpty()) {
-                                Text(
-                                    text = "https://i.y.qq.com/... 或歌单 ID",
-                                    style = IanMusicTypography.Body,
-                                    color = textColor.copy(alpha = 0.6f)
-                                )
-                            }
-                            innerTextField()
-                        }
-                    )
-                }
-                if (importStatus.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        val isSuccess = importStatus.startsWith("导入成功")
-                        Icon(
-                            imageVector = if (isSuccess) Icons.Rounded.Check else Icons.Rounded.Close,
-                            contentDescription = null,
-                            tint = if (isSuccess) IanMusicTheme.extendedColors.accent else MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = importStatus,
-                            style = IanMusicTypography.Footnote,
-                            color = if (isSuccess) IanMusicTheme.extendedColors.accent else MaterialTheme.colorScheme.error
-                        )
-                    }
-                }
-                if (isImporting) {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(4.dp)),
-                        color = IanMusicTheme.extendedColors.accent,
-                        trackColor = textColor.copy(alpha = 0.1f)
-                    )
-                }
-                Spacer(modifier = Modifier.height(24.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 12.dp),
-                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(16.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    LiquidButton(
-                        onClick = {
-                            if (!isImporting) {
-                                onDismiss()
-                            }
-                        },
-                        backdrop = backdrop,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(
-                            "关闭",
-                            style = IanMusicTypography.Body.copy(fontWeight = FontWeight.Medium),
-                            color = textColor
-                        )
-                    }
-                    LiquidButton(
-                        onClick = {
-                            if (!isImporting && importUrl.isNotBlank()) {
-                                onImport(importUrl)
-                            }
-                        },
-                        backdrop = backdrop,
-                        tint = IanMusicTheme.extendedColors.accent,
-                        isInteractive = !isImporting && importUrl.isNotBlank(),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(
-                            "导入",
-                            style = IanMusicTypography.Body.copy(fontWeight = FontWeight.Medium),
-                            color = Color.White
-                        )
-                    }
-                }
             }
+            Spacer(Modifier.height(12.dp))
+        } else if (importStatus.isNotEmpty()) {
+            val isSuccess = importStatus.startsWith("导入成功")
+            val statusColor = if (isSuccess) MelodixColors.Success else colors.destructive
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SfIcon(
+                    systemName = if (isSuccess) "checkmark.circle.fill" else "xmark.circle.fill",
+                    contentDescription = null,
+                    tint = statusColor,
+                    size = 16.dp,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = importStatus,
+                    style = IosTypography.footnote,
+                    color = statusColor,
+                )
+            }
+            Spacer(Modifier.height(12.dp))
         }
     }
 }

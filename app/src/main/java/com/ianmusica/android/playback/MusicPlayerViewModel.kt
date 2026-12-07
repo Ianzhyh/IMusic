@@ -12,6 +12,7 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import com.ianmusica.android.data.repository.LyricsCacheRepository
 import com.ianmusica.android.data.repository.MusicRepository
+import com.ianmusica.android.data.repository.QQAccountRepository
 import com.ianmusica.android.data.repository.StreamUrlCacheRepository
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -23,11 +24,15 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.asStateFlow
+import com.ianmusica.android.domain.AudioQuality
 import com.ianmusica.android.domain.PlaylistItem
 import com.ianmusica.android.domain.Song
+import com.ianmusica.android.domain.withLocalFileIfDownloaded
 import com.ianmusica.android.domain.toPlaylistItem
 import com.ianmusica.android.playback.PlaybackConstants
+import com.ianmusica.android.theme.ThemeColorController
 import com.ianmusica.android.ui.components.AppToastManager
+import kotlinx.coroutines.CancellationException
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 
@@ -47,7 +52,13 @@ class MusicPlayerViewModel @Inject constructor(
     private val lyricsLoader: LyricsLoader,
     private val lyricsCacheRepository: LyricsCacheRepository,
     private val streamUrlCacheRepository: StreamUrlCacheRepository,
-    private val albumPaletteExtractor: AlbumPaletteExtractor
+    private val albumPaletteExtractor: AlbumPaletteExtractor,
+    private val themeColorController: ThemeColorController,
+    private val albumArtistRepository: com.ianmusica.android.domain.AlbumArtistRepository,
+    private val searchRepository: com.ianmusica.android.domain.SearchRepository,
+    private val songDownloadManager: SongDownloadManager,
+    private val qqAccountRepository: QQAccountRepository,
+    private val playlistRepository: com.ianmusica.android.domain.PlaylistRepository,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(PlaybackUiState())
@@ -62,6 +73,27 @@ class MusicPlayerViewModel @Inject constructor(
     val showTranslationFlow = appPreferences.showTranslationFlow
     val audioQualityFlow = appPreferences.audioQualityFlow
 
+    /** 睡眠定时「播完整首歌再停止播放」的武装状态，供 UI 回显。 */
+    val playUntilEndFlow: StateFlow<Boolean> = sleepTimerManager.playUntilEndFlow
+
+    // ---- 相似歌曲电台（对齐桌面端 radioMode）----
+
+    /** 电台模式开关（持久化）。 */
+    val radioModeFlow: StateFlow<Boolean> = appPreferences.radioModeStateFlow
+
+    /** 电台最近选过的歌，避免连续重复（对齐桌面端 RADIO_RECENT_MAX = 10）。 */
+    private val recentRadioPicks = ArrayDeque<String>()
+    @Volatile
+    private var radioContinueInFlight = false
+
+    private fun rememberRadioPick(songmid: String) {
+        recentRadioPicks.remove(songmid)
+        recentRadioPicks.addLast(songmid)
+        while (recentRadioPicks.size > RADIO_RECENT_MAX) {
+            recentRadioPicks.removeFirst()
+        }
+    }
+
     // Expose visualizer spectrum for audio-reactive background
     val audioSpectrumFlow = visualizerProcessor.audioSpectrum
     val rhythmEnergyFlow = visualizerProcessor.rhythmEnergy
@@ -73,6 +105,12 @@ class MusicPlayerViewModel @Inject constructor(
     // 封面调色板：用于播放器背景渐变（Apple Music 风格）
     private val _albumPalette = MutableStateFlow<AlbumPalette?>(null)
     val albumPaletteFlow: StateFlow<AlbumPalette?> = _albumPalette.asStateFlow()
+
+    /** 歌词外观（渲染参数 + 样式选择），设置页会实时写回。 */
+    val lyricSettingsFlow = appPreferences.lyricSettingsFlow
+
+    /** 播放器背景样式（经典封面渐变 / 网格漂移）。 */
+    val playerBackgroundStyleFlow = appPreferences.playerBackgroundStyleFlow
 
     private var paletteJob: Job? = null
 
@@ -94,8 +132,10 @@ class MusicPlayerViewModel @Inject constructor(
         }
 
         viewModelScope.launch {
-            streamUrlCacheRepository.currentActualQuality.collect { quality ->
-                _uiState.update { it.copy(audioQualityLabel = quality.label) }
+            streamUrlCacheRepository.qualityUpdates.collect { (songmid, quality) ->
+                if (songmid.isNotEmpty() && songmid == _uiState.value.currentSongmid) {
+                    _uiState.update { it.copy(audioQualityLabel = quality.label) }
+                }
             }
         }
 
@@ -109,6 +149,37 @@ class MusicPlayerViewModel @Inject constructor(
                 }
         }
 
+        // 连接 MediaSession 会触发 IanMusicService.onCreate → ExoPlayer.Builder().build()
+        // （audio sink / renderer / audio session 全建一遍），历史实现是在 init 里同步发起，
+        // 于是这一坨工作全压在首帧前的主线程上，直接表现为「冷启动卡一下」。
+        //
+        // 现在改成两段：
+        //   a) 首帧渲染完 → 500ms 后自动连（用户什么都没点也能恢复上次播放）；
+        //   b) 用户在这之前就点了播放 → `pendingConnectAction` 先排队，连上后立刻执行。
+        // 这样既不占首帧预算，也不会出现「点了播放没反应」。
+        // 不用 Choreographer：它在纯 JVM 单测里 getInstance() 返回 null，
+        // 而且这里要的只是「别在构造期同步建播放器」，延迟本身就够了。
+        viewModelScope.launch {
+            delay(CONNECT_DELAY_AFTER_FIRST_FRAME_MS)
+            ensureConnected()
+        }
+    }
+
+    private var connectRequested = false
+    private var pendingConnectAction: (() -> Unit)? = null
+
+    /**
+     * 幂等连接。首次调用才真正建 MediaController；后续调用只在已连上时直接执行 [pendingConnectAction]。
+     */
+    private fun ensureConnected() {
+        if (mediaController != null) {
+            pendingConnectAction?.invoke()
+            pendingConnectAction = null
+            return
+        }
+        if (connectRequested) return
+        connectRequested = true
+
         sessionConnector.connect(
             onConnected = { controller ->
                 mediaController = controller
@@ -116,6 +187,9 @@ class MusicPlayerViewModel @Inject constructor(
                 if (controller.isPlaying) {
                     positionTracker.start(controller)
                 }
+                // 排队中的播放请求在连上之后立刻执行
+                pendingConnectAction?.invoke()
+                pendingConnectAction = null
             },
             onPlaylistRestored = { queueManager.setPlaylist(it) },
             onPositionRestored = { positionTracker.setPosition(it) },
@@ -133,6 +207,21 @@ class MusicPlayerViewModel @Inject constructor(
         )
     }
 
+    /**
+     * 需要控制器但还没连上时调用：先排队，再触发连接。
+     * 返回 false 表示「这次请求不会立刻执行」，调用方不必再处理。
+     */
+    private fun withController(action: (MediaController) -> Unit): Boolean {
+        val controller = mediaController
+        if (controller != null) {
+            action(controller)
+            return true
+        }
+        pendingConnectAction = { mediaController?.let(action) }
+        ensureConnected()
+        return false
+    }
+
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _uiState.update { it.copy(isPlaying = isPlaying) }
@@ -145,6 +234,28 @@ class MusicPlayerViewModel @Inject constructor(
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            // 「播完整首歌再停止播放」：曲目自然结束（AUTO / 单曲循环 REPEAT）时接管，
+            // 暂停并回到刚播完的那首歌结尾，不继续下一首。
+            val autoAdvanced = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
+            if (autoAdvanced && sleepTimerManager.consumePlayUntilEnd()) {
+                val controller = mediaController
+                if (controller != null) {
+                    val currentIndex = controller.currentMediaItemIndex
+                    val endedIndex =
+                        if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) currentIndex
+                        else currentIndex - 1
+                    val endedDuration = _uiState.value.durationMs
+                    controller.pause()
+                    if (endedIndex >= 0) {
+                        controller.seekTo(endedIndex, endedDuration.coerceAtLeast(0L))
+                    }
+                    _uiState.update { it.copy(lyrics = emptyList(), lyricsLoading = false) }
+                    updateState()
+                    AppToastManager.show("本曲已播完，睡眠定时结束")
+                    return
+                }
+            }
             _uiState.update { it.copy(lyrics = emptyList(), lyricsLoading = true) }
             positionTracker.setPosition(0L)
             val currentIndex = mediaController?.currentMediaItemIndex ?: 0
@@ -152,6 +263,8 @@ class MusicPlayerViewModel @Inject constructor(
             if (currentItem != null) {
                 viewModelScope.launch {
                     musicRepository.addRecentSong(currentItem)
+                    musicRepository.incrementPlayCount(currentItem.songmid)
+                    qqAccountRepository.reportRecentPlay(currentItem.songmid)
                 }
                 viewModelScope.launch {
                     val lyrics = lyricsLoader.loadFor(currentItem.songmid)
@@ -167,6 +280,16 @@ class MusicPlayerViewModel @Inject constructor(
             _uiState.update { it.copy(isBuffering = playbackState == Player.STATE_BUFFERING) }
             if (playbackState == Player.STATE_READY) {
                 updateState()
+            }
+            if (playbackState == Player.STATE_ENDED) {
+                // 队列自然播完。优先处理睡眠定时的「播完整首歌」——
+                // 当停的是最后一首时 onMediaItemTransition 不会触发，只能在这里兜住。
+                if (sleepTimerManager.consumePlayUntilEnd()) {
+                    mediaController?.pause()
+                    AppToastManager.show("本曲已播完，睡眠定时结束")
+                    return
+                }
+                maybeRadioContinue(silent = true)
             }
         }
 
@@ -191,6 +314,11 @@ class MusicPlayerViewModel @Inject constructor(
                         mediaController?.seekToNextMediaItem()
                     }
                 }
+                is PlaybackErrorHandler.Action.Stop -> {
+                    _uiState.update { it.copy(playbackError = action.message) }
+                    mediaController?.stop()
+                    errorHandler.resetSkipCounter()
+                }
             }
         }
     }
@@ -203,13 +331,28 @@ class MusicPlayerViewModel @Inject constructor(
         val songmid = currentItem?.songmid ?: ""
         val title = currentItem?.title ?: ""
         val artist = currentItem?.artist ?: ""
+        val artistId = currentItem?.artistId ?: ""
+        val albumName = currentItem?.albumName ?: ""
         val albumUrl = currentItem?.albumUrl ?: ""
+        val resolvedQualityLabel = when {
+            songmid.isEmpty() -> ""
+            MediaUriResolver.isLocalUri(currentItem?.streamUrl.orEmpty()) ->
+                AudioQuality.fromStreamUrl(currentItem?.streamUrl)?.label.orEmpty()
+            else -> streamUrlCacheRepository.getActualQuality(songmid)?.label
+        }
         _uiState.update { state ->
+            val nextQualityLabel = resolvedQualityLabel ?: if (songmid == state.currentSongmid) {
+                state.audioQualityLabel
+            } else {
+                ""
+            }
             state.copy(
                 isPlaying = player.isPlaying,
                 durationMs = player.duration.coerceAtLeast(0),
                 currentTitle = title,
                 currentArtist = artist,
+                currentArtistId = artistId,
+                currentAlbumName = albumName,
                 currentAlbumUrl = albumUrl,
                 currentSongmid = songmid,
                 currentIndex = index,
@@ -220,7 +363,8 @@ class MusicPlayerViewModel @Inject constructor(
                     else -> RepeatMode.OFF
                 },
                 shuffleMode = player.shuffleModeEnabled,
-                playbackError = null
+                playbackError = null,
+                audioQualityLabel = nextQualityLabel,
             )
         }
         coverPrefetcher.prefetch(_uiState.value.playlist, _uiState.value.currentIndex)
@@ -228,12 +372,16 @@ class MusicPlayerViewModel @Inject constructor(
 
     /**
      * 提取封面调色板。新请求会取消旧请求，避免快速切歌时旧提取覆盖新结果。
+     *
+     * 同时把封面主色推给 [ThemeColorController]，驱动全应用的动态主色
+     * （对齐桌面端 `applyThemeColor()` 覆盖 `--color-primary` 的行为）。
      */
     private fun updatePalette(url: String) {
         paletteJob?.cancel()
         paletteJob = viewModelScope.launch {
             val palette = albumPaletteExtractor.extract(url) ?: return@launch
             _albumPalette.value = palette
+            themeColorController.set(palette.themeColor)
         }
     }
 
@@ -258,6 +406,10 @@ class MusicPlayerViewModel @Inject constructor(
     }
 
     fun playOrPause() {
+        if (mediaController == null) {
+            withController { playOrPause() }
+            return
+        }
         val player = mediaController ?: return
         if (player.isPlaying) {
             player.pause()
@@ -267,6 +419,10 @@ class MusicPlayerViewModel @Inject constructor(
     }
 
     fun seekTo(positionMs: Long) {
+        if (mediaController == null) {
+            withController { seekTo(positionMs) }
+            return
+        }
         val player = mediaController ?: return
         player.seekTo(positionMs)
         positionTracker.setPosition(positionMs)
@@ -289,14 +445,78 @@ class MusicPlayerViewModel @Inject constructor(
         }
     }
 
-    fun playSong(title: String, artist: String, albumUrl: String, songmid: String = "", mediaMid: String? = null) {
-        val player = mediaController ?: return
+    /**
+     * 防连点：同一首歌曲 / 同一份播放列表在 [PLAY_REQUEST_DEBOUNCE_MS] 内重复请求时忽略后一次。
+     *
+     * 背景：卡片用的是 `combinedClickable` 且没有 `onDoubleClick`，连点两下就是两次 onClick。
+     * 旧行为下两次都会完整跑一遍「解析地址 → setMediaItem → prepare → 记最近播放 → 播放次数 +1」，
+     * 于是播放量被记两次、地址解析两遍、听感上还会重头播一次。
+     *
+     * 用「每个请求各自计时」而不是单个 lastRequest 字段：播放已下载的曲目时
+     * `playSong` 内部会再调一次 `playPlaylist`，如果共用一个字段，第二次点同一首歌的
+     * 判定就会被内部调用覆盖掉。
+     */
+    private val recentPlayRequests = mutableMapOf<String, Long>()
+
+    private fun isDuplicatePlayRequest(key: String): Boolean {
+        val now = System.nanoTime() / 1_000_000
+        val last = recentPlayRequests[key]
+        recentPlayRequests[key] = now
+        // 表很小：清掉过期项，避免长时间使用后无界增长
+        if (recentPlayRequests.size > 8) {
+            recentPlayRequests.entries.removeAll { now - it.value > PLAY_REQUEST_DEBOUNCE_MS }
+        }
+        return last != null && now - last < PLAY_REQUEST_DEBOUNCE_MS
+    }
+
+    fun playSong(
+        title: String,
+        artist: String,
+        albumUrl: String,
+        songmid: String = "",
+        mediaMid: String? = null,
+        artistId: String = "",
+        albumName: String = "",
+    ) {
+        if (isDuplicatePlayRequest("song:$songmid")) return
+        val player = mediaController
+        if (player == null) {
+            // 首帧后 500ms 内点播放：控制器还没连上，先把这次请求排队
+            withController { playSong(title, artist, albumUrl, songmid, mediaMid, artistId, albumName) }
+            return
+        }
+
+        // 已下载的曲目直接放本地文件：不必解析在线地址，也不受签名过期影响
+        val downloadedPath = songDownloadManager.downloadedPaths.value[songmid]
+        if (!downloadedPath.isNullOrBlank()) {
+            val localItem = PlaylistItem(
+                songmid = songmid,
+                title = title,
+                artist = artist,
+                albumUrl = albumUrl,
+                mediaMid = mediaMid,
+                artistId = artistId,
+                albumName = albumName,
+            ).withLocalFileIfDownloaded(downloadedPath)
+            playPlaylist(listOf(localItem), 0)
+            return
+        }
+
         viewModelScope.launch {
             val url = streamUrlCacheRepository.getStreamUrl(songmid, mediaMid) ?: run {
                 playWithError(title, artist, albumUrl, "无法获取播放链接，请检查Cookie是否正确设置")
                 return@launch
             }
-            val playlistItem = PlaylistItem(songmid = songmid, title = title, artist = artist, albumUrl = albumUrl, streamUrl = url, mediaMid = mediaMid)
+            val playlistItem = PlaylistItem(
+                songmid = songmid,
+                title = title,
+                artist = artist,
+                albumUrl = albumUrl,
+                streamUrl = url,
+                mediaMid = mediaMid,
+                artistId = artistId,
+                albumName = albumName,
+            )
             queueManager.setPlaylist(listOf(playlistItem))
             val metadata = androidx.media3.common.MediaMetadata.Builder()
                 .setTitle(title)
@@ -305,7 +525,9 @@ class MusicPlayerViewModel @Inject constructor(
                 .build()
             val mediaItem = MediaItem.Builder()
                 .setMediaId(songmid)
-                .setUri(url)
+                // 预取的 url 已写入 TTL 缓存（上面的 getStreamUrl），这里仍用占位 URI，
+                // 让 ResolvingDataSource 在读取时命中同一份缓存，保证队列内地址始终新鲜。
+                .setUri(MediaUriResolver.playbackUriFor(playlistItem))
                 .setMediaMetadata(metadata)
                 .build()
             player.setMediaItem(mediaItem)
@@ -316,6 +538,8 @@ class MusicPlayerViewModel @Inject constructor(
             positionTracker.setPosition(0L)
             updateState()
             musicRepository.addRecentSong(playlistItem)
+            musicRepository.incrementPlayCount(playlistItem.songmid)
+            qqAccountRepository.reportRecentPlay(playlistItem.songmid)
         }
     }
 
@@ -338,9 +562,24 @@ class MusicPlayerViewModel @Inject constructor(
     }
 
     fun playPlaylist(items: List<PlaylistItem>, startIndex: Int = 0) {
-        val player = mediaController ?: return
+        // 防连点：首页横幅 / 「播放全部」连点两下会整份重建队列并重头播放
+        val requestKey = "playlist:${items.size}:$startIndex:${items.getOrNull(startIndex)?.songmid.orEmpty()}"
+        if (isDuplicatePlayRequest(requestKey)) return
+        val player = mediaController
+        if (player == null) {
+            withController { playPlaylist(items, startIndex) }
+            return
+        }
 
-        queueManager.setPlaylist(items)
+        // 已下载的曲目指向本地文件：完全绕开网络与流媒体缓存（未下载的原样不变）
+        val downloaded = songDownloadManager.downloadedPaths.value
+        val playableItems = if (downloaded.isEmpty()) {
+            items
+        } else {
+            items.map { it.withLocalFileIfDownloaded(downloaded[it.songmid]) }
+        }
+
+        queueManager.setPlaylist(playableItems)
         _uiState.update {
             it.copy(
                 isBuffering = true,
@@ -359,7 +598,9 @@ class MusicPlayerViewModel @Inject constructor(
                     .build()
                 MediaItem.Builder()
                     .setMediaId(item.songmid)
-                    .setUri(if (item.streamUrl.isNotEmpty()) item.streamUrl else PlaybackConstants.buildPlaceholderUri(item.songmid))
+                    // 统一用占位 URI：真正的播放地址由 ResolvingDataSource 在读取时解析，
+                    // 从而始终走 StreamUrlCacheRepository 的 15 分钟 TTL，避免签名过期导致的播放失败。
+                    .setUri(MediaUriResolver.playbackUriFor(item))
                     .setMediaMetadata(metadata)
                     .build()
             }
@@ -373,6 +614,8 @@ class MusicPlayerViewModel @Inject constructor(
             val currentItem = items.getOrNull(startIndex)
             if (currentItem != null) {
                 musicRepository.addRecentSong(currentItem)
+                musicRepository.incrementPlayCount(currentItem.songmid)
+                qqAccountRepository.reportRecentPlay(currentItem.songmid)
             }
         }
     }
@@ -391,7 +634,24 @@ class MusicPlayerViewModel @Inject constructor(
                 } else null
             }
             if (songToToggle != null) {
-                musicRepository.toggleFavoriteSong(songToToggle)
+                val nowLiked = musicRepository.toggleFavoriteSong(songToToggle)
+                if (!songToToggle.songmid.startsWith("local_")) {
+                    // 无论是否登录都会推：未登录/失败时自动落盘到待同步队列，登录后补推
+                    qqAccountRepository.pushLikeChangeToCloud(songToToggle.songmid, nowLiked) { ok ->
+                        if (ok) {
+                            AppToastManager.show(
+                                if (nowLiked) "已同步添加到 QQ 音乐「我喜欢」" else "已从 QQ 音乐「我喜欢」移除",
+                            )
+                        } else if (qqAccountRepository.isLoggedIn) {
+                            AppToastManager.show("已更新本地收藏，云端稍后自动重试同步")
+                        } else {
+                            AppToastManager.show(
+                                if (nowLiked) "已收藏，登录 QQ 音乐后自动同步到云端"
+                                else "已取消收藏，登录后自动同步",
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -401,6 +661,8 @@ class MusicPlayerViewModel @Inject constructor(
         if (player.hasNextMediaItem()) {
             player.seekToNextMediaItem()
             player.play()
+        } else if (radioModeFlow.value) {
+            maybeRadioContinue(silent = true)
         }
     }
 
@@ -464,6 +726,74 @@ class MusicPlayerViewModel @Inject constructor(
         updateState()
     }
 
+    /** 将歌曲插到当前播放曲目之后（下一首播放）。队列为空时直接播放。 */
+    fun playNext(item: PlaylistItem) {
+        val player = mediaController
+        val currentQueue = queueManager.playlist.value
+        if (player == null || currentQueue.isEmpty()) {
+            playPlaylist(listOf(item), 0)
+            return
+        }
+        val insertIndex = (player.currentMediaItemIndex + 1).coerceIn(0, currentQueue.size)
+        queueManager.addToPlaylist(player, listOf(item), insertIndex)
+        updateState()
+        AppToastManager.show("已添加到下一首播放")
+    }
+
+    /** 将歌曲追加到待播队列末尾。队列为空时直接播放。 */
+    fun addToQueue(item: PlaylistItem) {
+        val player = mediaController
+        val currentQueue = queueManager.playlist.value
+        if (player == null || currentQueue.isEmpty()) {
+            playPlaylist(listOf(item), 0)
+            return
+        }
+        queueManager.addToPlaylist(player, listOf(item), currentQueue.size)
+        updateState()
+        AppToastManager.show("已添加到播放队列")
+    }
+
+    /** 下载指定歌曲到本地离线曲库。 */
+    fun downloadSong(song: com.ianmusica.android.domain.Song) {
+        if (song.id.isBlank()) return
+        if (songDownloadManager.isDownloading(song.id)) {
+            AppToastManager.show("该歌曲正在下载中")
+            return
+        }
+        songDownloadManager.download(song)
+    }
+
+    /**
+     * 清空播放队列（对齐桌面端 QueuePanel 的「清空」按钮）。
+     * 清空后停止播放并复位当前曲目信息。
+     */
+    fun clearQueue() {
+        val player = mediaController ?: return
+        player.stop()
+        player.clearMediaItems()
+        queueManager.setPlaylist(emptyList())
+        positionTracker.setPosition(0L)
+        _uiState.update {
+            it.copy(
+                isPlaying = false,
+                isBuffering = false,
+                currentTitle = "",
+                currentArtist = "",
+                currentArtistId = "",
+                currentAlbumName = "",
+                currentAlbumUrl = "",
+                currentSongmid = "",
+                durationMs = 0L,
+                currentIndex = 0,
+                playlist = emptyList(),
+                lyrics = emptyList(),
+                playbackError = null,
+                audioQualityLabel = ""
+            )
+        }
+        AppToastManager.show("已清空播放列表")
+    }
+
     fun setSleepTimer(minutes: Int) {
         if (minutes <= 0) {
             sleepTimerManager.cancel()
@@ -477,10 +807,195 @@ class MusicPlayerViewModel @Inject constructor(
         AppToastManager.show("将在 ${minutes} 分钟后暂停播放")
     }
 
+    /**
+     * 睡眠定时：「播完整首歌再停止播放」，对齐桌面端睡眠定时的 `播完当前歌曲`。
+     * 与分钟定时互斥。
+     */
+    fun setPlayUntilEnd(enabled: Boolean) {
+        if (enabled) {
+            sleepTimerManager.setPlayUntilEnd()
+            AppToastManager.show("将在本曲播放结束后停止")
+        } else {
+            sleepTimerManager.cancelPlayUntilEnd()
+            AppToastManager.show("已取消睡眠定时")
+        }
+    }
+
+    // ---- 相似歌曲电台 ----
+
+    fun setRadioMode(enabled: Boolean) {
+        viewModelScope.launch {
+            appPreferences.saveRadioMode(enabled)
+        }
+    }
+
+    /** 解析歌手 ID（优先使用已有 ID，缺失时通过歌手搜索兜底匹配）。 */
+    suspend fun resolveArtistForNavigation(artistId: String, artistName: String): Pair<String, String> {
+        val primaryName = artistName.substringBefore(" / ").substringBefore("、").trim()
+        if (artistId.isNotBlank()) return artistId to primaryName.ifEmpty { artistName }
+        if (primaryName.isBlank()) return "" to ""
+        val candidates = try {
+            searchRepository.searchArtists(primaryName)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val exact = candidates.firstOrNull { it.name.equals(primaryName, ignoreCase = true) }
+            ?: candidates.firstOrNull()
+        return (exact?.id.orEmpty()) to (exact?.name?.ifBlank { primaryName } ?: primaryName)
+    }
+
+    fun toggleRadioMode() = setRadioMode(!radioModeFlow.value)
+    // ---- 离线下载 ----
+
+    /** 下载当前播放曲目。 */
+    fun downloadCurrentTrack() {
+        val current = _uiState.value
+        if (current.currentSongmid.isEmpty()) return
+        if (songDownloadManager.isDownloading(current.currentSongmid)) {
+            AppToastManager.show("该歌曲正在下载中")
+            return
+        }
+        songDownloadManager.download(
+            com.ianmusica.android.domain.Song(
+                id = current.currentSongmid,
+                title = current.currentTitle,
+                artist = current.currentArtist,
+                albumUrl = current.currentAlbumUrl,
+                mediaMid = ""
+            )
+        )
+    }
+
+    /** 当前曲目是否已下载。 */
+    fun isCurrentTrackDownloaded(): Boolean =
+        songDownloadManager.downloadedPaths.value.containsKey(_uiState.value.currentSongmid)
+
+    /**
+     * 以指定歌曲为种子启动「相似歌曲电台」：
+     * 优先请求 QQ 音乐 `GetSimilarSongs`，若空则降级至 `MbTrackRadioSvr` 猜你喜欢或同歌手曲库。
+     */
+    fun playSimilarRadio(seed: Song) {
+        if (seed.id.isBlank()) return
+        viewModelScope.launch {
+            AppToastManager.show("正在生成「${seed.title}」相似电台…")
+            val similar = try {
+                val direct = playlistRepository.getSimilarSongs(seed.id)
+                if (direct.isNotEmpty()) direct
+                else {
+                    val radio = playlistRepository.getGuessYouLikeSongs()
+                    if (radio.isNotEmpty()) radio
+                    else radioPoolFor(seed.artistId, seed.artist.substringBefore(" / ").trim())
+                }
+            } catch (e: Exception) {
+                Log.w("MusicPlayerViewModel", "相似歌曲电台获取失败", e)
+                radioPoolFor(seed.artistId, seed.artist.substringBefore(" / ").trim())
+            }
+            val queue = buildList {
+                add(seed.toPlaylistItem())
+                similar.filter { it.id != seed.id }.distinctBy { it.id }.take(25).forEach {
+                    add(it.toPlaylistItem())
+                }
+            }
+            if (queue.size <= 1) {
+                AppToastManager.show("暂未找到更多相似歌曲")
+                playSongs(listOf(seed), 0)
+            } else {
+                appPreferences.saveRadioMode(true)
+                playPlaylist(queue, 0)
+                AppToastManager.show("已开启相似电台（${queue.size} 首）")
+            }
+        }
+    }
+
+    /**
+     * 队列播完或开启电台模式后手动切到下一首无曲目时，
+     * 按真实 QQ 音乐「相似歌曲 -> 猜你喜欢 FM -> 同歌手热门」瀑布流续播一首并直接播放。
+     * 排除当前曲与最近 [RADIO_RECENT_MAX] 首；[silent] 为 true 时静默续播不弹窗提示。
+     */
+    internal fun maybeRadioContinue(silent: Boolean = true) {
+        if (!radioModeFlow.value || radioContinueInFlight) return
+        val controller = mediaController ?: return
+        val playlist = queueManager.playlist.value
+        val current = playlist.getOrNull(controller.currentMediaItemIndex) ?: return
+        val primaryArtist = current.artist.substringBefore(" / ").trim()
+        radioContinueInFlight = true
+
+        viewModelScope.launch {
+            try {
+                val pool = buildList {
+                    if (current.songmid.isNotBlank() && !current.songmid.startsWith("local_")) {
+                        runCatching { playlistRepository.getSimilarSongs(current.songmid) }
+                            .getOrNull()?.let { addAll(it) }
+                        if (isEmpty()) {
+                            runCatching { playlistRepository.getGuessYouLikeSongs() }
+                                .getOrNull()?.let { addAll(it) }
+                        }
+                    }
+                    if (isEmpty() && primaryArtist.isNotEmpty()) {
+                        addAll(radioPoolFor(current.artistId, primaryArtist))
+                    }
+                }
+                val pick = RadioPicker.pick(
+                    pool = pool,
+                    currentSongmid = current.songmid,
+                    recent = recentRadioPicks
+                )
+                if (pick == null) {
+                    if (!silent) AppToastManager.show("没有找到可续播的相似歌曲")
+                    return@launch
+                }
+                rememberRadioPick(pick.id)
+                val item = pick.toPlaylistItem()
+                queueManager.addToPlaylist(controller, listOf(item), controller.mediaItemCount)
+                controller.prepare()
+                controller.seekToDefaultPosition(controller.mediaItemCount - 1)
+                controller.playWhenReady = true
+                updateState()
+                if (!silent) {
+                    AppToastManager.show("电台续播：${pick.title}")
+                }
+            } finally {
+                radioContinueInFlight = false
+            }
+        }
+    }
+
+    private suspend fun radioPoolFor(
+        artistId: String,
+        artistName: String
+    ): List<com.ianmusica.android.domain.Song> {
+        if (artistId.isNotEmpty()) {
+            try {
+                val songs = albumArtistRepository.getArtistSongs(artistId, artistName, page = 1, limit = 100)
+                if (songs.isNotEmpty()) return songs
+            } catch (e: Exception) {
+                Log.w("MusicPlayerViewModel", "电台取歌手曲库失败，回退搜索", e)
+            }
+        }
+        return try {
+            searchRepository.search(artistName).filter { it.artist.contains(artistName) }
+        } catch (e: Exception) {
+            Log.w("MusicPlayerViewModel", "电台搜索兜底失败", e)
+            emptyList()
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
         positionTracker.stop()
         sessionConnector.release(playerListener)
         mediaController = null
+    }
+
+    companion object {
+        /** 首帧渲染完成后，等这么久再建立 MediaController（这段时间留给首屏布局与图片解码）。 */
+        private const val CONNECT_DELAY_AFTER_FIRST_FRAME_MS = 500L
+        /** 电台「最近播放」窗口，避免连续重复（对齐桌面端 RADIO_RECENT_MAX）。 */
+        private const val RADIO_RECENT_MAX = 10
+
+        /** 同一播放请求在此窗口内的重复到达视为「连点」，忽略后一次（毫秒）。 */
+        private const val PLAY_REQUEST_DEBOUNCE_MS = 400L
     }
 }

@@ -43,21 +43,35 @@ private const val THREE_GB_BYTES = 3221225472L
  * 4. isLowRamDevice == false 且 2GB ≤ availMem < 3GB → Medium
  * 5. isLowRamDevice == false 且 availMem ≥ 3GB → Full
  */
+/**
+ * 纯函数分级逻辑（可单测）：低端设备强制 Fallback，否则按 SDK_INT 分级。
+ *
+ * 落实 REFERENCE.md 章节 6.1 硬约束——低端设备（isLowRamDevice=true）不分配
+ * 离屏缓冲，直接降级 Fallback，避免 OOM/卡死。
+ *
+ * 注意：availMem 内存阈值（章节 6.1 的 2GB/3GB 划分）暂未启用，当前仅
+ * 落实 isLowRamDevice 硬约束；后续如需启用，在此扩展入参与分支。
+ */
+internal fun resolveGlassQualityTier(
+    sdkInt: Int,
+    isLowRamDevice: Boolean
+): GlassQualityTier {
+    if (isLowRamDevice) {
+        return GlassQualityTier.Fallback
+    }
+    return when {
+        sdkInt >= Build.VERSION_CODES.TIRAMISU -> GlassQualityTier.Full
+        sdkInt >= Build.VERSION_CODES.S -> GlassQualityTier.Medium
+        else -> GlassQualityTier.Fallback
+    }
+}
+
 @Composable
 fun rememberGlassQualityTier(): GlassQualityTier {
     val context = LocalContext.current
     return remember {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        val info = ActivityManager.MemoryInfo()
-        am.getMemoryInfo(info)
-        val availMem = info.availMem
-        val isLowRamDevice = am.isLowRamDevice
-
-        when {
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> GlassQualityTier.Full
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> GlassQualityTier.Medium
-            else -> GlassQualityTier.Fallback
-        }
+        resolveGlassQualityTier(Build.VERSION.SDK_INT, am.isLowRamDevice)
     }
 }
 
@@ -165,7 +179,9 @@ data class GlassRenderConfig(
 fun rememberGlassRenderConfig(): GlassRenderConfig {
     val tier = rememberGlassQualityTier()
     val accessibility = rememberAccessibilityOverrides()
-    val isDarkTheme = androidx.compose.foundation.isSystemInDarkTheme()
+    // 同 isLightThemeNow 的理由：要按 App **实际生效**的主题取玻璃参数，
+    // 不能用系统深色开关（App 内有独立的主题三态设置）。
+    val isDarkTheme = !com.ianmusica.android.theme.isLightThemeNow()
     return GlassRenderConfig(
         tier = tier,
         reduceTransparency = accessibility.reduceTransparency,

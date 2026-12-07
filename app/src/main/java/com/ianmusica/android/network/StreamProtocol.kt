@@ -17,8 +17,9 @@ data class StreamResult(
 )
 
 /**
- * 流媒体 URL 协议：构造多音质 filename 并调用 vkey.GetVkeyServer 取播放地址。
- * songmid→songId 缓存写入 [QQMusicJsonParser]，供 LyricsProtocol 复用。
+ * 流媒体 URL 协议：构造多音质 filename（支持从 臻品母带 AI00 / 臻品全景声 Q001 / Hi-Res RS01 /
+ * 无损 F000 / 极高 M800 / 较高 M500 / 标准 C400 自动降级瀑布流）并调用 vkey 接口取播放地址。
+ * songmid→songId 缓存写入 [QQMusicJsonParser]，供歌词和云端收藏复用。
  */
 @Singleton
 class StreamProtocol @Inject constructor(
@@ -33,11 +34,7 @@ class StreamProtocol @Inject constructor(
             val guid = (System.currentTimeMillis() % 10000000000).toString()
 
             val targetQualityStr = appPreferences.audioQualityStateFlow.value
-            val targetQuality = when (targetQualityStr) {
-                "lossless" -> AudioQuality.LOSSLESS
-                "high" -> AudioQuality.HIGH
-                else -> AudioQuality.STANDARD
-            }
+            val targetQuality = AudioQuality.fromPrefKey(targetQualityStr)
 
             val detailResponse = transport.apiService.getPlaySingleSong(songmid)
             val songData = detailResponse.data?.firstOrNull() ?: return@withContext StreamResult(null, targetQuality)
@@ -57,50 +54,96 @@ class StreamProtocol @Inject constructor(
                 songtypeArr.put(songType)
             }
 
-            val data = JSONObject().apply {
-                put("req_0", JSONObject().apply {
-                    put("module", "vkey.GetVkeyServer")
-                    put("method", "CgiGetVkey")
-                    put("param", JSONObject().apply {
-                        put("guid", guid)
-                        put("songmid", songmidArr)
-                        put("filename", filenameArr)
-                        put("songtype", songtypeArr)
-                        put("uin", uin)
-                        put("loginflag", 1)
-                        put("platform", "20")
-                    })
-                })
-                put("comm", JSONObject().apply {
-                    put("uin", uin)
-                    put("format", "json")
-                    put("ct", 24)
-                    put("cv", 0)
-                    if (authst.isNotEmpty()) {
-                        put("authst", authst)
-                        put("tmeLoginType", 2)
-                    }
-                })
-            }
-            val response = transport.apiService.getVKey(
-                "https://u.y.qq.com/cgi-bin/musicu.fcg",
-                data.toString()
-            )
-            val vkeyData = response.req0?.data
-            val sip = vkeyData?.sip?.firstOrNull() ?: return@withContext StreamResult(null, targetQuality)
-            val midurlinfoList = vkeyData.midurlinfo ?: return@withContext StreamResult(null, targetQuality)
+            // 优先使用高阶音质兼容的 music.vkey.GetVkey.UrlGetVkey（需要登录态），无登录或失败回落 vkey.GetVkeyServer
+            val useHighTierModule = targetQuality.level > AudioQuality.LOSSLESS.level && authst.isNotEmpty()
+            val moduleName = if (useHighTierModule) "music.vkey.GetVkey" else "vkey.GetVkeyServer"
+            val methodName = if (useHighTierModule) "UrlGetVkey" else "CgiGetVkey"
 
-            for (info in midurlinfoList) {
-                val purl = info.purl
-                if (!purl.isNullOrEmpty()) {
-                    val resolvedQuality = allQualities.find { purl.startsWith(it.prefix) } ?: AudioQuality.STANDARD
-                    return@withContext StreamResult("$sip$purl", resolvedQuality)
-                }
-            }
-            StreamResult(null, targetQuality)
+            val result = requestVkey(
+                moduleName = moduleName,
+                methodName = methodName,
+                guid = guid,
+                uin = uin,
+                authst = authst,
+                songmidArr = songmidArr,
+                filenameArr = filenameArr,
+                songtypeArr = songtypeArr,
+                allQualities = allQualities,
+                targetQuality = targetQuality,
+            )
+            if (result.url != null || !useHighTierModule) return@withContext result
+
+            // 高阶模块未返回可用地址时自动回落经典 vkey.GetVkeyServer 通道，确保永不播不出
+            requestVkey(
+                moduleName = "vkey.GetVkeyServer",
+                methodName = "CgiGetVkey",
+                guid = guid,
+                uin = uin,
+                authst = authst,
+                songmidArr = songmidArr,
+                filenameArr = filenameArr,
+                songtypeArr = songtypeArr,
+                allQualities = allQualities,
+                targetQuality = targetQuality,
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("StreamProtocol", "getStreamUrl error", e)
             StreamResult(null, AudioQuality.LOSSLESS)
         }
+    }
+
+    private suspend fun requestVkey(
+        moduleName: String,
+        methodName: String,
+        guid: String,
+        uin: String,
+        authst: String,
+        songmidArr: JSONArray,
+        filenameArr: JSONArray,
+        songtypeArr: JSONArray,
+        allQualities: List<AudioQuality>,
+        targetQuality: AudioQuality,
+    ): StreamResult {
+        val data = JSONObject().apply {
+            put("req_0", JSONObject().apply {
+                put("module", moduleName)
+                put("method", methodName)
+                put("param", JSONObject().apply {
+                    put("guid", guid)
+                    put("songmid", songmidArr)
+                    put("filename", filenameArr)
+                    put("songtype", songtypeArr)
+                    put("uin", uin)
+                    put("loginflag", 1)
+                    put("platform", "20")
+                })
+            })
+            put("comm", jsonParser.buildCommJson().apply {
+                if (authst.isNotEmpty() && !has("authst")) {
+                    put("authst", authst)
+                    put("tmeLoginType", jsonParser.extractLoginType())
+                }
+            })
+        }
+        val response = transport.apiService.getVKey(
+            "https://u.y.qq.com/cgi-bin/musicu.fcg",
+            data.toString()
+        )
+        val vkeyData = response.req0?.data
+        val sip = vkeyData?.sip?.firstOrNull() ?: return StreamResult(null, targetQuality)
+        val midurlinfoList = vkeyData.midurlinfo ?: return StreamResult(null, targetQuality)
+
+        for (info in midurlinfoList) {
+            val purl = info.purl
+            if (!purl.isNullOrEmpty()) {
+                val resolvedQuality = AudioQuality.fromStreamUrl(purl)
+                    ?: allQualities.find { purl.startsWith(it.prefix) }
+                    ?: AudioQuality.STANDARD
+                return StreamResult("$sip$purl", resolvedQuality)
+            }
+        }
+        return StreamResult(null, targetQuality)
     }
 }

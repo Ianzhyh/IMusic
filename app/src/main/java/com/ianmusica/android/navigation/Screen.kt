@@ -1,4 +1,4 @@
-package com.ianmusica.android.navigation
+﻿package com.ianmusica.android.navigation
 
 import android.os.Parcelable
 import kotlinx.parcelize.Parcelize
@@ -14,19 +14,40 @@ sealed class Screen : Parcelable {
     data object Library : Screen()
     @Parcelize
     data object Settings : Screen()
+
+    /** 离线下载管理页。 */
+    @Parcelize
+    data object Downloads : Screen()
+
+    /** QQ 音乐账号资料与云端同步中心。 */
+    @Parcelize
+    data object Account : Screen()
     
     @Parcelize
     data class PlaylistDetail(val playlistId: Long, val playlistName: String) : Screen()
     @Parcelize
-    data class OnlinePlaylist(val dissId: String, val playlistName: String) : Screen()
+    data class OnlinePlaylist(val dissId: String, val playlistName: String, val coverUrl: String = "") : Screen()
     @Parcelize
     data class ToplistDetail(val topId: Int, val playlistName: String, val cover: String) : Screen()
 
+    /** 专辑详情页。albummid 为 QQ 音乐专辑 mid。 */
+    @Parcelize
+    data class AlbumDetail(val albummid: String, val albumName: String, val cover: String = "") : Screen()
+
+    /** 歌手详情页。singermid 为 QQ 音乐歌手 mid。 */
+    @Parcelize
+    data class ArtistDetail(
+        val singermid: String,
+        val artistName: String,
+        val cover: String = ""
+    ) : Screen()
+
     /** 是否为底部导航栏的主 tab。二级页面（Settings、详情页、Search）返回 false。 */
     val showsBottomNav: Boolean
-        get() = this is Listen || this is Browse || this is Library
+        // 设置页现在也是底栏一级 tab（对齐 MeiloX：首页/发现/媒体库/设置 + 搜索按钮）
+        get() = this is Listen || this is Browse || this is Library || this is Settings
 
-    /** 是否显示 MiniPlayer。主 tab + Search + 歌单详情页,不包括 Settings。 */
+    /** 是否显示 MiniPlayer。主 tab、搜索页（位于悬浮搜索栏正上方）与详情页均显示，不包括下载页。 */
     val showsMiniPlayer: Boolean
-        get() = this !is Settings
+        get() = this !is Downloads
 }

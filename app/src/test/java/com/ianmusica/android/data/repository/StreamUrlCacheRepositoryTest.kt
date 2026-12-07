@@ -285,4 +285,31 @@ class StreamUrlCacheRepositoryTest {
         advanceUntilIdle()
         coVerify(exactly = 1) { dao.clearExpiredStreamUrls(any()) }
     }
+
+    @Test
+    fun `getStreamUrl - 缓存命中时从真实流地址前缀还原高阶音质而非误降级为标准`() = runTest {
+        val dao = mockk<MusicDao>(relaxed = true)
+        val streamProtocol = mockk<StreamProtocol>(relaxed = true)
+        val prefs = mockk<AppPreferences>(relaxed = true)
+        every { prefs.audioQualityStateFlow } returns MutableStateFlow("master")
+        val repo = StreamUrlCacheRepository(dao, streamProtocol, prefs, this)
+
+        val cachedAt = System.currentTimeMillis() - 60_000L
+        coEvery {
+            dao.getStreamUrlCache("song_master", "mid_master", "master")
+        } returns StreamUrlCache(
+            songmid = "song_master",
+            mediaMid = "mid_master",
+            url = "https://ws.stream.qqmusic.qq.com/AI00001abc.flac?vkey=123",
+            quality = "master",
+            fetchedAt = cachedAt,
+        )
+
+        val url = repo.getStreamUrl("song_master", "mid_master")
+
+        assertEquals("https://ws.stream.qqmusic.qq.com/AI00001abc.flac?vkey=123", url)
+        assertEquals(AudioQuality.MASTER, repo.currentActualQuality.value)
+        assertEquals(AudioQuality.MASTER, repo.getActualQuality("song_master"))
+        advanceUntilIdle()
+    }
 }

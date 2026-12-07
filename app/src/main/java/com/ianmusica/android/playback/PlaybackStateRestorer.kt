@@ -23,6 +23,10 @@ class PlaybackStateRestorer @Inject constructor(
     /**
      * 把 [state] 应用到 [player]。
      *
+     * 注意：这里**刻意**使用占位 URI 而不是持久化的 [PlaylistItem.streamUrl]。
+     * 腾讯 vkey 有有效期，上次退出时存下的地址在重启后通常已失效；
+     * 占位 URI 会让 `ResolvingDataSource` 在真正读取时重新解析出可用地址。
+     *
      * @return true 表示成功恢复并应用了状态；false 表示状态为空，无需进一步处理。
      */
     fun applyTo(
@@ -46,7 +50,7 @@ class PlaybackStateRestorer @Inject constructor(
 
     private fun PlaylistItem.toMediaItem(): MediaItem = MediaItem.Builder()
         .setMediaId(songmid)
-        .setUri(streamUrl)
+        .setUri(restoreUriFor(this))
         .setMediaMetadata(
             androidx.media3.common.MediaMetadata.Builder()
                 .setTitle(title)
@@ -55,4 +59,13 @@ class PlaybackStateRestorer @Inject constructor(
                 .build()
         )
         .build()
+
+    /**
+     * 恢复态下该条目应当使用的 URI。
+     *
+     * 单独抽出来是为了可测：`android.net.Uri.parse` 在 JVM 单测里是 stub（返回 null），
+     * 因此无法从构造出的 [MediaItem] 上反查 URI，只能对这里的字符串决策做断言。
+     */
+    internal fun restoreUriFor(item: PlaylistItem): String =
+        MediaUriResolver.playbackUriFor(item)
 }

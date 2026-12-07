@@ -14,6 +14,7 @@ import com.google.android.gms.common.GoogleApiAvailability
 import com.ianmusica.android.di.ApplicationScope
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -39,6 +40,7 @@ class CastPlayerManager @Inject constructor(
     private var castPlayer: CastPlayer? = null
     private var mediaSession: MediaSession? = null
     private var forwardingPlayer: ForwardingPlayer? = null
+    private var castJob: Job? = null
 
     /**
      * 在 GMS 可用前提下创建 CastPlayer 并注册会话监听。
@@ -90,7 +92,7 @@ class CastPlayerManager @Inject constructor(
         val playWhenReady = currentPlayer.playWhenReady
 
         if (item != null) {
-            scope.launch {
+            castJob = scope.launch {
                 val uriStr = item.localConfiguration?.uri?.toString() ?: ""
                 val finalItem = if (streamResolver.isPlaceholderUri(uriStr)) {
                     val songmid = streamResolver.extractSongmid(uriStr)
@@ -129,6 +131,16 @@ class CastPlayerManager @Inject constructor(
     }
 
     fun release() {
+        // 取消正在进行的 Cast 会话切换协程，防止 use-after-release
+        castJob?.cancel()
+        castJob = null
+        // 若 Cast 会话活跃，将 session.player 切回 forwardingPlayer，避免指向已释放的 CastPlayer
+        val session = mediaSession
+        val cast = castPlayer
+        val forwarding = forwardingPlayer
+        if (session != null && cast != null && forwarding != null && session.player == cast) {
+            session.player = forwarding
+        }
         castPlayer?.release()
         castPlayer = null
         mediaSession = null

@@ -1,33 +1,30 @@
 package com.ianmusica.android.ui.browse
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.snapping.SnapPosition
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Headphones
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Menu
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.Icon
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,460 +35,721 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.ianmusica.android.domain.*
-import com.ianmusica.android.ui.listen.CategorySearchState
-
-
-import com.ianmusica.android.theme.IanMusicTheme
-import com.ianmusica.android.theme.IanMusicTypography
-import com.ianmusica.android.ui.components.LiquidButton
-import com.ianmusica.android.ui.components.LiquidIconButton
-import com.ianmusica.android.ui.components.LocalGlassBackdrop
-import androidx.compose.runtime.CompositionLocalProvider
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.ianmusica.android.R
+import com.ianmusica.android.domain.DiscoverCategory
+import com.ianmusica.android.domain.PlaylistPreview
+import com.ianmusica.android.domain.Song
+import com.ianmusica.android.domain.ToplistPreview
+import com.ianmusica.android.network.QqCoverUrlUtils
+import com.ianmusica.android.ui.components.IanHomeCardSpacing
+import com.ianmusica.android.ui.components.IanHomeRowHorizontalPadding
+import com.ianmusica.android.ui.components.IanPinnedListPage
+import com.ianmusica.android.ui.components.IanProgressIndicator
+import com.ianmusica.android.ui.components.LiquidDropletTopBarCluster
 import com.ianmusica.android.ui.components.SongListItem
+import com.ianmusica.android.ui.components.SpringPresets
 import com.ianmusica.android.ui.components.ToplistCard
-import com.ianmusica.android.ui.components.bounceClick
-import com.ianmusica.android.utils.TimeUtils.formatInterval
+import com.ianmusica.android.ui.components.TopBarPillMoreMenuSlot
+import com.ianmusica.android.ui.components.adaptiveGridColumns
+import com.ianmusica.android.ui.components.adaptiveHorizontalPaddingDp
+import com.ianmusica.android.ui.components.homeArtworkBorder
+import com.ianmusica.android.ui.components.rememberTopBarActionsCollapsed
+import com.ianmusica.android.ui.components.rememberWindowWidthSizeClass
+import com.ianmusica.android.ui.components.shouldUseTabletLayout
+import com.ianmusica.android.ui.listen.CategorySearchState
+import com.kyant.capsule.ContinuousRoundedRectangle
+import com.kyant.shapes.Capsule
+import io.github.neoruaa.glasmio.core.IosTypography
+import io.github.neoruaa.glasmio.core.LocalGlassColors
+import io.github.neoruaa.glasmio.core.segmentedControlBackground
+import io.github.neoruaa.glasmio.core.swipeBackExcluded
+import io.github.neoruaa.glasmio.glass.GlassEmphasis
+import io.github.neoruaa.glasmio.icons.SfIcon
+import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalContentPadding
+import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalEdgeToEdge
+import io.github.neoruaa.glasmio.ui.GlasmioButton
+import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
+import java.util.Locale
+
+private val BrowseCategories = listOf(
+    DiscoverCategory(165, "华语"),
+    DiscoverCategory(167, "欧美"),
+    DiscoverCategory(169, "日语"),
+    DiscoverCategory(168, "韩语"),
+    DiscoverCategory(166, "粤语"),
+    DiscoverCategory(6, "流行"),
+    DiscoverCategory(11, "摇滚"),
+    DiscoverCategory(28, "民谣"),
+    DiscoverCategory(24, "电子"),
+    DiscoverCategory(18, "说唱"),
+    DiscoverCategory(8, "R&B"),
+    DiscoverCategory(27, "古典"),
+    DiscoverCategory(13, "爵士"),
+    DiscoverCategory(15, "轻音乐"),
+    DiscoverCategory(145, "古风"),
+    DiscoverCategory(70, "夜晚"),
+    DiscoverCategory(101, "学习"),
+    DiscoverCategory(99, "运动"),
+    DiscoverCategory(116, "治愈"),
+    DiscoverCategory(122, "放松"),
+    DiscoverCategory(123, "浪漫"),
+    DiscoverCategory(85, "驾车"),
+)
 
 /**
- * 浏览分类页面
- *
- * 包含：搜索入口、分类标签导航、排行榜、精选歌单
- * 点击分类标签会在页面内展示该分类的歌曲搜索结果
+ * 发现页（对照 MeiloX `SourceFeedScreen(FeedKind.DISCOVER)` + 真实 QQ 音乐分类歌单广场）：
+ * - 纯白 / OLED 深黑画布；
+ * - 顶部单行可横向滚动的分类胶囊条（直连 `PlayListPlazaServer.get_playlist_by_category`）；
+ * - 「全部」态首屏呈现大画幅编辑精选主视觉卡 + 排行榜横向画廊 + 双列歌单网格；
+ * - 选中分类后展示真实分类歌单双列网格 + 对应热门单曲列表。
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BrowsePage(
-    onSearchClick: () -> Unit,
-    onPlaylistClick: (String, String) -> Unit,
+    @Suppress("UNUSED_PARAMETER") onSearchClick: () -> Unit,
+    onPlaylistClick: (String, String, String) -> Unit,
     onToplistClick: (Int, String, String) -> Unit,
     onSongClick: (Song) -> Unit,
     onPlayAll: (List<Song>, Int) -> Unit,
     playlists: List<PlaylistPreview>,
     toplists: List<ToplistPreview>,
-    onCategorySearch: (String) -> Unit,
+    onCategorySearch: (String, Int?) -> Unit,
     onClearCategorySearch: () -> Unit,
     categorySearchState: CategorySearchState,
-    onOpenDrawer: () -> Unit = {},
-    bottomPadding: androidx.compose.ui.unit.Dp = 0.dp,
-    modifier: Modifier = Modifier
+    userAvatarUrl: String? = null,
+    onNavigateToAccount: () -> Unit = {},
+    onNavigateToSettings: () -> Unit = {},
+    onNavigateToDownloads: () -> Unit = {},
+    onSleepTimerClick: () -> Unit = {},
+    onClearCache: () -> Unit = {},
+    bottomPadding: Dp = 0.dp,
+    modifier: Modifier = Modifier,
 ) {
-    var selectedCategory by remember { mutableStateOf<String?>(null) }
+    val widthSizeClass = rememberWindowWidthSizeClass()
+    val useTabletLayout = shouldUseTabletLayout(widthSizeClass)
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val gridColumns = if (screenWidthDp >= 1080) 5 else adaptiveGridColumns(widthSizeClass)
+    val horizontalPadding = maxOf(IanHomeRowHorizontalPadding, adaptiveHorizontalPaddingDp(widthSizeClass).dp)
+    var selectedCategory by remember { mutableStateOf<DiscoverCategory?>(null) }
+    val browseListState = rememberLazyListState()
+    val collapseTopActions = rememberTopBarActionsCollapsed(browseListState)
+
+    val browseTitle = stringResource(R.string.nav_browse)
+    val allCategoriesLabel = stringResource(R.string.browse_all_categories)
+    val playAllText = stringResource(R.string.browse_play_all)
+    val toplistsTitle = stringResource(R.string.browse_toplists_title)
+    val curatedPlaylistsTitle = stringResource(R.string.browse_curated_playlists)
+    val featuredLabel = stringResource(R.string.browse_featured_label)
+    val colors = LocalGlassColors.current
 
     val categorySongs = when (categorySearchState) {
         is CategorySearchState.Success -> categorySearchState.songs
         else -> emptyList()
     }
+    val categoryPlaylists = when (categorySearchState) {
+        is CategorySearchState.Success -> categorySearchState.playlists
+        else -> emptyList()
+    }
 
-    val backdrop = rememberLayerBackdrop()
-    Box(modifier = modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).layerBackdrop(backdrop))
-        CompositionLocalProvider(LocalGlassBackdrop provides backdrop) {
-    Column(
-        modifier = Modifier.fillMaxSize()
+    fun selectCategory(cat: DiscoverCategory?) {
+        if (cat == null || selectedCategory?.id == cat.id) {
+            selectedCategory = null
+            onClearCategorySearch()
+        } else {
+            selectedCategory = cat
+            onCategorySearch(cat.name, cat.id)
+        }
+    }
+
+    IanPinnedListPage(
+        title = browseTitle,
+        listState = browseListState,
+        bottomPadding = bottomPadding,
+        horizontalContentPadding = 0.dp,
+        largeTitleHorizontalPadding = horizontalPadding,
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+        backgroundColor = if (colors.isDark) colors.groupedBackground else Color.White,
+        modifier = modifier,
+        actions = {
+            LiquidDropletTopBarCluster(
+                collapsed = collapseTopActions,
+                avatarUrl = userAvatarUrl,
+                onAvatarClick = onNavigateToAccount,
+                secondarySlotCount = 1,
+            ) {
+                TopBarPillMoreMenuSlot(
+                    onNavigateToAccount = onNavigateToAccount,
+                    onNavigateToSettings = onNavigateToSettings,
+                    onNavigateToDownloads = onNavigateToDownloads,
+                    onSleepTimerClick = onSleepTimerClick,
+                    onClearCache = onClearCache,
+                )
+            }
+        },
     ) {
-        // 标题 + 搜索入口（固定在顶部，不随滚动消失）
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.background)
-                .padding(horizontal = 20.dp, vertical = 8.dp)
-                .statusBarsPadding(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            LiquidIconButton(
-                onClick = onOpenDrawer,
-                backdrop = LocalGlassBackdrop.current,
-                size = 40.dp
+        // ── MeiloX 单行横向分类胶囊栏 ──
+        item(key = "browse-category-bar", contentType = "category_bar") {
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .glasmioHorizontalEdgeToEdge()
+                    .swipeBackExcluded(),
+                contentPadding = glasmioHorizontalContentPadding(PaddingValues(horizontal = horizontalPadding)),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Menu,
-                    contentDescription = "Menu",
-                    tint = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-
-            Text(
-                text = "浏览",
-                style = IanMusicTypography.Headline.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onBackground
-            )
-            LiquidIconButton(
-                onClick = onSearchClick,
-                backdrop = LocalGlassBackdrop.current,
-                size = 40.dp
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Search,
-                    contentDescription = "Search",
-                    tint = IanMusicTheme.extendedColors.textSecondary,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = bottomPadding)
-        ) {
-        // 分类标签 - 语种
-                item(contentType = "category") {
-            CategorySection(
-                title = "语种",
-                tags = listOf("华语", "欧美", "日语", "韩语", "粤语"),
-                selectedTag = selectedCategory,
-                onTagClick = { tag ->
-                    if (selectedCategory == tag) {
-                        selectedCategory = null
-                        onClearCategorySearch()
-                    } else {
-                        selectedCategory = tag
-                        onCategorySearch(tag)
-                    }
-                }
-            )
-        }
-
-        // 分类标签 - 风格
-                item(contentType = "category") {
-            CategorySection(
-                title = "风格",
-                tags = listOf("流行", "摇滚", "民谣", "电子", "说唱", "R&B", "古典", "爵士", "轻音乐", "古风"),
-                selectedTag = selectedCategory,
-                onTagClick = { tag ->
-                    if (selectedCategory == tag) {
-                        selectedCategory = null
-                        onClearCategorySearch()
-                    } else {
-                        selectedCategory = tag
-                        onCategorySearch(tag)
-                    }
-                }
-            )
-        }
-
-        // 分类标签 - 场景
-                item(contentType = "category") {
-            CategorySection(
-                title = "场景",
-                tags = listOf("清晨", "夜晚", "学习", "工作", "驾车", "运动", "旅行", "下午茶"),
-                selectedTag = selectedCategory,
-                onTagClick = { tag ->
-                    if (selectedCategory == tag) {
-                        selectedCategory = null
-                        onClearCategorySearch()
-                    } else {
-                        selectedCategory = tag
-                        onCategorySearch(tag)
-                    }
-                }
-            )
-        }
-
-        // 分类标签 - 心情
-                item(contentType = "category") {
-            CategorySection(
-                title = "心情",
-                tags = listOf("开心", "伤感", "治愈", "放松", "浪漫", "思念", "孤独", "励志"),
-                selectedTag = selectedCategory,
-                onTagClick = { tag ->
-                    if (selectedCategory == tag) {
-                        selectedCategory = null
-                        onClearCategorySearch()
-                    } else {
-                        selectedCategory = tag
-                        onCategorySearch(tag)
-                    }
-                }
-            )
-        }
-
-        // 分类搜索结果
-                if (selectedCategory != null) {
-            item(contentType = "section_header") {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "\"$selectedCategory\" 相关歌曲",
-                        style = IanMusicTypography.Title3,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        fontWeight = FontWeight.Bold
+                item(key = "cat_all") {
+                    CategoryPill(
+                        text = allCategoriesLabel,
+                        selected = selectedCategory == null,
+                        onClick = { selectCategory(null) },
                     )
-                    if (categorySongs.isNotEmpty()) {
-                        Text(
-                            text = "播放全部",
-                            style = IanMusicTypography.Caption1,
-                            color = IanMusicTheme.extendedColors.accent,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.bounceClick { onPlayAll(categorySongs, 0) }.padding(4.dp)
-                        )
-                    }
+                }
+                items(items = BrowseCategories, key = { "cat_${it.id}" }) { cat ->
+                    CategoryPill(
+                        text = cat.name,
+                        selected = selectedCategory?.id == cat.id,
+                        onClick = { selectCategory(cat) },
+                    )
                 }
             }
-            if (categorySearchState is CategorySearchState.Loading) {
-                item(contentType = "loading") {
-                    Box(modifier = Modifier.fillMaxWidth().height(100.dp), contentAlignment = Alignment.Center) {
-                        Text("加载中...", style = IanMusicTypography.Subheadline, color = IanMusicTheme.extendedColors.textSecondary)
+        }
+
+        val activeCategory = selectedCategory
+        if (activeCategory != null) {
+            when {
+                categorySearchState is CategorySearchState.Loading -> {
+                    item(key = "cat_loading", contentType = "loading") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(160.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            IanProgressIndicator(color = colors.accent)
+                        }
                     }
                 }
-            } else if (categorySearchState is CategorySearchState.Error) {
-                item(contentType = "error") {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            categorySearchState.message,
-                            style = IanMusicTypography.Subheadline,
-                            color = IanMusicTheme.extendedColors.textTertiary
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        LiquidButton(
-                            onClick = { selectedCategory?.let { onCategorySearch(it) } },
-                            backdrop = LocalGlassBackdrop.current,
-                            tint = IanMusicTheme.extendedColors.accent,
-                            shape = RoundedCornerShape(16.dp)
+
+                categorySearchState is CategorySearchState.Error -> {
+                    item(key = "cat_error", contentType = "error") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = horizontalPadding, vertical = 24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                "重试",
-                                style = IanMusicTypography.Caption1.copy(fontWeight = FontWeight.Medium),
-                                color = Color.White,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                                text = categorySearchState.message,
+                                style = IosTypography.subheadline,
+                                color = colors.secondaryContent,
+                            )
+                            GlasmioButton(
+                                onClick = { onCategorySearch(activeCategory.name, activeCategory.id) },
+                                size = GlasmioButtonSize.Medium,
+                                emphasis = GlassEmphasis.Prominent,
+                            ) {
+                                Text(stringResource(R.string.action_retry))
+                            }
+                        }
+                    }
+                }
+
+                categoryPlaylists.isEmpty() && categorySongs.isEmpty() -> {
+                    item(key = "cat_empty", contentType = "empty") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(120.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.browse_no_results),
+                                style = IosTypography.subheadline,
+                                color = colors.tertiaryContent,
                             )
                         }
                     }
                 }
-            } else if (categorySongs.isEmpty()) {
-                item(contentType = "empty") {
-                    Box(modifier = Modifier.fillMaxWidth().height(80.dp), contentAlignment = Alignment.Center) {
-                        Text("暂无结果", style = IanMusicTypography.Subheadline, color = IanMusicTheme.extendedColors.textTertiary)
+
+                else -> {
+                    if (categoryPlaylists.isNotEmpty()) {
+                        val catHeroCount = if (useTabletLayout && categoryPlaylists.size >= 2) 2 else 1
+                        val catHeroes = categoryPlaylists.take(catHeroCount)
+                        val featuredEyebrow = "${activeCategory.name} · $featuredLabel"
+                        item(key = "cat_featured_hero_${activeCategory.id}", contentType = "featured_hero") {
+                            DiscoverHeroSection(
+                                heroPlaylists = catHeroes,
+                                eyebrowLabel = featuredEyebrow,
+                                useTabletLayout = useTabletLayout,
+                                horizontalPadding = horizontalPadding,
+                                onPlaylistClick = onPlaylistClick,
+                            )
+                        }
+
+                        val remainingPlaylists = categoryPlaylists.drop(catHeroCount)
+                        if (remainingPlaylists.isNotEmpty()) {
+                            item(key = "cat_playlists_header", contentType = "section_header") {
+                                Text(
+                                    text = stringResource(R.string.browse_category_playlists, activeCategory.name),
+                                    style = IosTypography.title2,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.content,
+                                    modifier = Modifier.padding(horizontal = horizontalPadding),
+                                )
+                            }
+                            val chunkedPlaylists = remainingPlaylists.take(12).chunked(gridColumns)
+                            itemsIndexed(
+                                items = chunkedPlaylists,
+                                key = { idx, row -> "cat_pl_row_${row.first().id}_$idx" },
+                                contentType = { _, _ -> "playlist_row" },
+                            ) { _, row ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = horizontalPadding),
+                                    horizontalArrangement = Arrangement.spacedBy(IanHomeCardSpacing),
+                                ) {
+                                    row.forEach { playlist ->
+                                        DiscoverGridCard(
+                                            playlist = playlist,
+                                            onClick = { onPlaylistClick(playlist.id, playlist.title, playlist.coverUrl) },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                    if (row.size < gridColumns) {
+                                        repeat(gridColumns - row.size) {
+                                            Spacer(modifier = Modifier.weight(1f))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (categorySongs.isNotEmpty()) {
+                        item(key = "cat_results_header", contentType = "section_header") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = horizontalPadding),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.browse_related_songs, activeCategory.name),
+                                    style = IosTypography.title2,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.content,
+                                )
+                                GlasmioButton(
+                                    onClick = { onPlayAll(categorySongs, 0) },
+                                    size = GlasmioButtonSize.Small,
+                                    emphasis = GlassEmphasis.Prominent,
+                                ) {
+                                    SfIcon("play.fill", null, size = 12.dp)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(playAllText)
+                                }
+                            }
+                        }
+                        val displayed = categorySongs.take(20)
+                        itemsIndexed(
+                            items = displayed,
+                            key = { idx, song -> "cat_${song.id.ifEmpty { song.mediaMid }}_$idx" },
+                            contentType = { _, _ -> "song" },
+                        ) { index, song ->
+                            SongListItem(
+                                song = song,
+                                index = index,
+                                showDivider = index < displayed.lastIndex,
+                                onClick = { onPlayAll(displayed, index) },
+                            )
+                        }
                     }
                 }
-            } else {
+            }
+        } else {
+            // ── MeiloX 发现首屏：编辑精选大画幅主视觉卡（平板并排双卡铺满宽屏）──
+            val mainHeroCount = if (useTabletLayout && playlists.size >= 2) 2 else if (playlists.isNotEmpty()) 1 else 0
+            if (mainHeroCount > 0) {
+                val mainHeroes = playlists.take(mainHeroCount)
+                item(key = "discover_featured_hero", contentType = "featured_hero") {
+                    DiscoverHeroSection(
+                        heroPlaylists = mainHeroes,
+                        eyebrowLabel = featuredLabel,
+                        useTabletLayout = useTabletLayout,
+                        horizontalPadding = horizontalPadding,
+                        onPlaylistClick = onPlaylistClick,
+                    )
+                }
+            }
+
+            // ── 排行榜横向画廊 ──
+            if (toplists.isNotEmpty()) {
+                item(key = "toplists_header", contentType = "section_header") {
+                    Text(
+                        text = toplistsTitle,
+                        style = IosTypography.title2,
+                        color = colors.content,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = horizontalPadding),
+                    )
+                }
+                item(key = "toplists_row", contentType = "toplist_row") {
+                    val rowState = rememberLazyListState()
+                    LazyRow(
+                        state = rowState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .glasmioHorizontalEdgeToEdge()
+                            .swipeBackExcluded(),
+                        flingBehavior = rememberSnapFlingBehavior(
+                            lazyListState = rowState,
+                            snapPosition = SnapPosition.Start,
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(IanHomeCardSpacing),
+                        contentPadding = glasmioHorizontalContentPadding(PaddingValues(horizontal = horizontalPadding)),
+                    ) {
+                        itemsIndexed(
+                            items = toplists.take(if (useTabletLayout) 12 else 8),
+                            key = { idx, tl -> "btl_${tl.id}_$idx" },
+                        ) { idx, toplist ->
+                            ToplistCard(
+                                toplist = toplist,
+                                staggerIndex = idx,
+                                size = if (useTabletLayout) 186.dp else 164.dp,
+                                onClick = { onToplistClick(toplist.id, toplist.title, toplist.coverUrl) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            // ── 精选歌单编辑网格（跳过已做主视觉卡的歌单）──
+            val gridPlaylists = if (mainHeroCount > 0) playlists.drop(mainHeroCount) else playlists
+            if (gridPlaylists.isNotEmpty()) {
+                item(key = "playlists_header", contentType = "section_header") {
+                    Text(
+                        text = curatedPlaylistsTitle,
+                        style = IosTypography.title2,
+                        color = colors.content,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = horizontalPadding),
+                    )
+                }
+                val chunked = gridPlaylists.chunked(gridColumns)
                 itemsIndexed(
-                    items = categorySongs.take(20),
-                    key = { _, song -> song.id.ifEmpty { song.mediaMid } },
-                    contentType = { _, _ -> "song" }
-                ) { index, song ->
-                    SongListItem(
-                        song = song,
-                        index = index,
-                        staggerIndex = index,
-                        onClick = { onSongClick(song) }
+                    items = chunked,
+                    key = { idx, row -> "playlist_row_${row.first().id}_$idx" },
+                    contentType = { _, _ -> "playlist_row" },
+                ) { _, row ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = horizontalPadding),
+                        horizontalArrangement = Arrangement.spacedBy(IanHomeCardSpacing),
+                    ) {
+                        row.forEach { playlist ->
+                            DiscoverGridCard(
+                                playlist = playlist,
+                                onClick = { onPlaylistClick(playlist.id, playlist.title, playlist.coverUrl) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (row.size < gridColumns) {
+                            repeat(gridColumns - row.size) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CategoryPill(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = LocalGlassColors.current
+    Text(
+        text = text,
+        color = if (selected) Color.White else colors.content,
+        style = IosTypography.subheadline,
+        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+        modifier = Modifier
+            .clip(Capsule())
+            .background(if (selected) colors.accent else colors.segmentedControlBackground)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 15.dp, vertical = 7.dp),
+    )
+}
+
+/** 发现页编辑精选主视觉区块：手机端展示单张大卡，平板端并排双卡铺满视口避免过肥。 */
+@Composable
+private fun DiscoverHeroSection(
+    heroPlaylists: List<PlaylistPreview>,
+    eyebrowLabel: String,
+    useTabletLayout: Boolean,
+    horizontalPadding: Dp,
+    onPlaylistClick: (String, String, String) -> Unit,
+) {
+    if (useTabletLayout && heroPlaylists.size >= 2) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = horizontalPadding),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            heroPlaylists.take(2).forEach { playlist ->
+                FeaturedDiscoverCard(
+                    playlist = playlist,
+                    eyebrowLabel = eyebrowLabel,
+                    aspectRatio = 1.65f,
+                    onClick = { onPlaylistClick(playlist.id, playlist.title, playlist.coverUrl) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(max = 260.dp),
+                )
+            }
+        }
+    } else if (heroPlaylists.isNotEmpty()) {
+        val playlist = heroPlaylists.first()
+        FeaturedDiscoverCard(
+            playlist = playlist,
+            eyebrowLabel = eyebrowLabel,
+            aspectRatio = if (useTabletLayout) 1.85f else 1.12f,
+            onClick = { onPlaylistClick(playlist.id, playlist.title, playlist.coverUrl) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (useTabletLayout) Modifier.heightIn(max = 280.dp) else Modifier)
+                .padding(horizontal = horizontalPadding),
+        )
+    }
+}
+
+/** MeiloX `SourceDiscoverCard(featured = true)` 同款大画幅主视觉卡。 */
+@Composable
+private fun FeaturedDiscoverCard(
+    playlist: PlaylistPreview,
+    onClick: () -> Unit,
+    eyebrowLabel: String = stringResource(R.string.browse_featured_label),
+    aspectRatio: Float = 1.12f,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalGlassColors.current
+    val shape = remember { ContinuousRoundedRectangle(22.dp) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressScaleState = animateFloatAsState(
+        targetValue = if (pressed) 0.968f else 1f,
+        animationSpec = SpringPresets.liquidDroplet(),
+        label = "FeaturedDiscoverPress",
+    )
+
+    Box(
+        modifier = modifier
+            .aspectRatio(aspectRatio)
+            .graphicsLayer {
+                val s = pressScaleState.value
+                scaleX = s
+                scaleY = s
+            }
+            .dropShadow(
+                shape = shape,
+                shadow = Shadow(
+                    radius = 18.dp,
+                    color = Color.Black.copy(alpha = if (colors.isDark) 0.36f else 0.14f),
+                    offset = DpOffset(0.dp, 6.dp),
+                ),
+            )
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .clip(shape)
+            .background(colors.secondaryContent.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
+            .homeArtworkBorder(shape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+    ) {
+        val hdCover = remember(playlist.coverUrl) {
+            QqCoverUrlUtils.upgradeCoverUrl(playlist.coverUrl, 600)
+        }
+        AsyncImage(
+            model = hdCover,
+            contentDescription = null,
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop,
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0.0f to Color.Black.copy(alpha = 0.08f),
+                        0.42f to Color.Transparent,
+                        0.72f to Color.Black.copy(alpha = 0.45f),
+                        1.0f to Color.Black.copy(alpha = 0.78f),
+                    ),
+                ),
+        )
+        SfIcon(
+            systemName = "music.note",
+            contentDescription = null,
+            tint = Color.White,
+            size = 34.dp,
+            weight = FontWeight.Bold,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(18.dp),
+        )
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(18.dp),
+        ) {
+            Text(
+                text = eyebrowLabel,
+                style = IosTypography.caption,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White.copy(alpha = 0.84f),
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = playlist.title,
+                style = IosTypography.title2,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (playlist.playCount > 0) {
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    SfIcon("play.fill", null, tint = Color.White.copy(alpha = 0.85f), size = 11.dp)
+                    Text(
+                        text = formatBrowsePlayCount(playlist.playCount),
+                        style = IosTypography.subheadline,
+                        color = Color.White.copy(alpha = 0.85f),
                     )
                 }
             }
         }
-
-        // 排行榜
-                if (toplists.isNotEmpty()) {
-            item(contentType = "section_header") {
-                Text(
-                    text = "排行榜",
-                    style = IanMusicTypography.Title2,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
-                )
-            }
-            item(contentType = "toplist_row") {
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(20.dp),
-                    contentPadding = PaddingValues(horizontal = 20.dp)
-                ) {
-                    itemsIndexed(
-                        items = toplists.take(8),
-                        key = { idx, tl -> "btl_${tl.id}_$idx" }
-                    ) { idx, toplist ->
-                        ToplistCard(
-                            toplist = toplist,
-                            staggerIndex = idx,
-                            onClick = { onToplistClick(toplist.id, toplist.title, toplist.coverUrl) }
-                        )
-                    }
-                }
-            }
-        }
-
-        // 精选歌单
-                if (playlists.isNotEmpty()) {
-            item(contentType = "section_header") {
-                Text(
-                    text = "精选歌单",
-                    style = IanMusicTypography.Title2,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
-                )
-            }
-            // 两列网格展示歌单
-                val chunked = playlists.chunked(2)
-            itemsIndexed(
-                chunked,
-                key = { idx, _ -> "playlist_row_$idx" },
-                contentType = { _, _ -> "playlist_row" }
-            ) { _, row ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    row.forEach { playlist ->
-                        PlaylistGridCard(
-                            playlist = playlist,
-                            onClick = { onPlaylistClick(playlist.id, playlist.title) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    if (row.size == 1) {
-                        Spacer(modifier = Modifier.weight(1f))
-                    }
-                }
-            }
-        }
-    }
-    } // Column
-        } // CompositionLocalProvider
-    } // Box
-}
-
-// ========== 分类标签区 ==========
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun CategorySection(
-    title: String,
-    tags: List<String>,
-    selectedTag: String?,
-    onTagClick: (String) -> Unit
-) {
-    Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
-        Text(
-            text = title,
-            style = IanMusicTypography.Title3,
-            color = MaterialTheme.colorScheme.onBackground,
-            fontWeight = FontWeight.SemiBold
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            tags.forEach { tag ->
-                CategoryChip(
-                    text = tag,
-                    isSelected = selectedTag == tag,
-                    onClick = { onTagClick(tag) }
-                )
-            }
-        }
-        Spacer(modifier = Modifier.height(12.dp))
     }
 }
 
+/** MeiloX `SourceDiscoverCard(featured = false)` 同款 16dp 连续圆角歌单网格卡。 */
 @Composable
-private fun CategoryChip(
-    text: String,
-    isSelected: Boolean,
-    onClick: () -> Unit
-) {
-    val accent = IanMusicTheme.extendedColors.accent
-    LiquidButton(
-        onClick = onClick,
-        backdrop = LocalGlassBackdrop.current,
-        tint = if (isSelected) accent else Color.Unspecified,
-        shape = RoundedCornerShape(20.dp)
-    ) {
-        Text(
-            text = text,
-            color = if (isSelected) Color.White else accent,
-            style = IanMusicTypography.Caption1
-        )
-    }
-}
-
-// ========== 分类歌曲列表页 ==========
-
-
-
-// ========== 歌单网格卡片 ==========
-
-@Composable
-private fun PlaylistGridCard(
+private fun DiscoverGridCard(
     playlist: PlaylistPreview,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
 ) {
+    val shape = remember { ContinuousRoundedRectangle(16.dp) }
+    val colors = LocalGlassColors.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressScaleState = animateFloatAsState(
+        targetValue = if (pressed) 0.962f else 1f,
+        animationSpec = SpringPresets.liquidDroplet(),
+        label = "DiscoverGridPress",
+    )
     Column(
-        modifier = modifier.bounceClick { onClick() }
+        modifier = modifier
+            .graphicsLayer {
+                val s = pressScaleState.value
+                scaleX = s
+                scaleY = s
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
-                .clip(RoundedCornerShape(12.dp))
-                .border(0.5.dp, IanMusicTheme.extendedColors.borderImage, RoundedCornerShape(12.dp))
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .clip(shape)
+                .background(colors.secondaryContent.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
+                .homeArtworkBorder(shape),
         ) {
             AsyncImage(
                 model = playlist.coverUrl,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop
+                contentScale = ContentScale.Crop,
             )
             if (playlist.playCount > 0) {
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(6.dp)
-                        .background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(4.dp))
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(7.dp)
+                        .clip(Capsule())
+                        .background(Color.Black.copy(alpha = 0.44f))
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    Icon(
-                        Icons.Rounded.Headphones,
+                    SfIcon(
+                        systemName = "play.fill",
                         contentDescription = null,
-                        modifier = Modifier.size(10.dp),
-                        tint = Color.White
+                        tint = Color.White,
+                        size = 10.dp,
                     )
-                    Spacer(modifier = Modifier.width(2.dp))
                     Text(
-                        text = (if(playlist.playCount >= 10000) "${String.format("%.1f", playlist.playCount / 10000.0f)}万" else playlist.playCount.toString()),
-                        style = IanMusicTypography.Caption2.copy(fontSize = 9.sp),
-                        color = Color.White
+                        text = formatBrowsePlayCount(playlist.playCount),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
                     )
                 }
             }
         }
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(Modifier.height(7.dp))
         Text(
             text = playlist.title,
-            style = IanMusicTypography.Caption1,
-            color = IanMusicTheme.extendedColors.textPrimary,
+            style = IosTypography.subheadline,
+            fontWeight = FontWeight.Medium,
+            color = colors.content,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            lineHeight = 16.sp
+            modifier = Modifier.heightIn(min = 38.dp),
         )
     }
 }
 
-// removed local formatInter
-
+private fun formatBrowsePlayCount(count: Long): String = when {
+    count >= 100_000_000L -> String.format(Locale.getDefault(), "%.1f亿", count / 100_000_000.0)
+    count >= 10_000L -> String.format(Locale.getDefault(), "%.1f万", count / 10_000.0)
+    else -> count.toString()
+}

@@ -15,20 +15,23 @@ import com.ianmusica.android.R
 /**
  * MediaSession 的连接与命令回调。
  *
- * - onConnect: 声明 session/player 命令集与自定义 like 按钮
- * - onCustomCommand: 接收 refresh/like 等自定义命令（当前仅返回成功）
+ * - onConnect: 声明 session/player 命令集与自定义 like 按钮（按当前歌曲收藏状态显示实心/空心红心）
+ * - onCustomCommand: 响应通知栏 / 车机 / 蓝牙设备的 like 收藏切换命令
  * - onAddMediaItems: 直接透传 mediaItems（URI 已由 StreamResolver 在数据源层解析）
  */
 @UnstableApi
-class MediaSessionCallback : MediaSession.Callback {
+class MediaSessionCallback(
+    private val isCurrentFavorite: () -> Boolean = { false },
+    private val onToggleLike: () -> Unit = {},
+) : MediaSession.Callback {
 
     override fun onConnect(
         session: MediaSession,
         controller: MediaSession.ControllerInfo
     ): MediaSession.ConnectionResult {
         val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
-            .add(SessionCommand("refresh", Bundle.EMPTY))
-            .add(SessionCommand("like", Bundle.EMPTY))
+            .add(SessionCommand(COMMAND_REFRESH, Bundle.EMPTY))
+            .add(SessionCommand(COMMAND_LIKE, Bundle.EMPTY))
             .build()
         val playerCommands = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
             .add(Player.COMMAND_SEEK_TO_NEXT)
@@ -37,14 +40,7 @@ class MediaSessionCallback : MediaSession.Callback {
             .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
             .build()
 
-        @Suppress("DEPRECATION")
-        val likeButton = CommandButton.Builder()
-            .setDisplayName("Like")
-            .setIconResId(R.drawable.ic_favorite_border)
-            .setSessionCommand(SessionCommand("like", Bundle.EMPTY))
-            .build()
-
-        session.setCustomLayout(controller, ImmutableList.of(likeButton))
+        session.setCustomLayout(controller, ImmutableList.of(buildLikeButton(isCurrentFavorite())))
 
         return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
             .setAvailableSessionCommands(sessionCommands)
@@ -58,6 +54,9 @@ class MediaSessionCallback : MediaSession.Callback {
         customCommand: SessionCommand,
         args: Bundle
     ): ListenableFuture<SessionResult> {
+        if (customCommand.customAction == COMMAND_LIKE) {
+            onToggleLike()
+        }
         return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
     }
 
@@ -68,5 +67,18 @@ class MediaSessionCallback : MediaSession.Callback {
     ): ListenableFuture<MutableList<androidx.media3.common.MediaItem>> {
         // 直接透传，URI 已由 ResolvingDataSource 在数据源层解析
         return Futures.immediateFuture(mediaItems)
+    }
+
+    companion object {
+        const val COMMAND_REFRESH = "refresh"
+        const val COMMAND_LIKE = "like"
+
+        @Suppress("DEPRECATION")
+        fun buildLikeButton(isFavorite: Boolean): CommandButton =
+            CommandButton.Builder()
+                .setDisplayName(if (isFavorite) "取消喜欢" else "喜欢")
+                .setIconResId(if (isFavorite) R.drawable.ic_favorite else R.drawable.ic_favorite_border)
+                .setSessionCommand(SessionCommand(COMMAND_LIKE, Bundle.EMPTY))
+                .build()
     }
 }

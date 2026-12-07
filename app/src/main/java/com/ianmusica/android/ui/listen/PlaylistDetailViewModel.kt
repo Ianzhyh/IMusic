@@ -15,7 +15,7 @@ import kotlinx.coroutines.launch
 
 sealed interface PlaylistDetailUiState {
     object Loading : PlaylistDetailUiState
-    data class Success(val songs: List<Song>) : PlaylistDetailUiState
+    data class Success(val songs: List<Song>, val coverUrl: String = "") : PlaylistDetailUiState
     data class Error(val message: String) : PlaylistDetailUiState
 }
 
@@ -33,12 +33,13 @@ class PlaylistDetailViewModel @Inject constructor(
         _uiState.update { PlaylistDetailUiState.Loading }
         viewModelScope.launch {
             try {
-                val songs = if (url != null) {
-                    playlistProtocol.getPlaylistSongs(url)?.second ?: emptyList()
+                if (url != null) {
+                    val songs = playlistProtocol.getPlaylistSongs(url)?.second ?: emptyList()
+                    _uiState.update { PlaylistDetailUiState.Success(songs) }
                 } else {
-                    playlistProtocol.getPlaylistDetail(dissId)
+                    val info = playlistProtocol.getPlaylistDetailInfo(dissId)
+                    _uiState.update { PlaylistDetailUiState.Success(songs = info.songs, coverUrl = info.coverUrl) }
                 }
-                _uiState.update { PlaylistDetailUiState.Success(songs) }
             } catch (e: Exception) {
                 _uiState.update { PlaylistDetailUiState.Error(e.message ?: "加载失败") }
             }

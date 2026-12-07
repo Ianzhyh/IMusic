@@ -9,10 +9,12 @@ import javax.inject.Singleton
 class LyricParser @Inject constructor() {
     companion object {
         private const val TRANSLATION_TOLERANCE_MS = 2000L
+        private const val MAX_HEADER_OFFSET_MS = 300_000L
         private val TIME_TAG_REGEX = Regex("""^\[\d+,\d+\].*""")
         private val META_CHECK_REGEX = Regex("""^\[\w+:.+\]$""")
+        private val OFFSET_TAG_REGEX = Regex("""^\s*\[\s*offset\s*:\s*([+-]?\d+)\s*]\s*$""", RegexOption.IGNORE_CASE)
         private val LRC_TIME_REGEX = Regex("""\[(\d{2,}):(\d{2})(?:\.(\d{1,3}))?]""")
-        private val QRC_TAG_REGEX = Regex("""\(\d+,\d+\)""")
+        private val QRC_TAG_REGEX = Regex("""\((\d+),(\d+)\)""")
     }
 
     /**
@@ -91,13 +93,22 @@ class LyricParser @Inject constructor() {
             .replace("&amp;", "&")   // Must be decoded last to avoid double decoding
     }
 
-    /**
-     * Parse QRC format lyrics (with per-character timing)
-     * Format example:
-     *   [offset:0]
-     *   [12345,678]text1(100,50)text2(200,60)
-     * Where [lineStartMs,lineDurationMs] is followed by text and per-character timing
-     */
+    private fun extractHeaderOffsetMs(raw: String): Long {
+        for (line in raw.lineSequence()) {
+            val match = OFFSET_TAG_REGEX.matchEntire(line) ?: continue
+            val parsed = match.groupValues[1].toLongOrNull() ?: continue
+            if (parsed in -MAX_HEADER_OFFSET_MS..MAX_HEADER_OFFSET_MS) {
+                return parsed
+            }
+        }
+        return 0L
+    }
+
+    private fun shiftByHeaderOffset(timeMs: Long, headerOffsetMs: Long): Long {
+        if (headerOffsetMs == 0L) return timeMs.coerceAtLeast(0L)
+        return (timeMs - headerOffsetMs).coerceAtLeast(0L)
+    }
+
     private fun splitIntoTokens(text: String): List<String> {
         val tokens = mutableListOf<String>()
         val currentWord = StringBuilder()
@@ -118,86 +129,175 @@ class LyricParser @Inject constructor() {
         return tokens
     }
 
+    private fun isDuetToggleMarker(lineText: String): Boolean {
+        val trimmed = lineText.trim()
+        if (trimmed.isEmpty()) return false
+        val colonIdx = trimmed.indexOfFirst { it == '：' || it == ':' }
+        if (colonIdx <= 0 || colonIdx > 6) return false
+        val prefix = trimmed.substring(0, colonIdx).trim().lowercase()
+        return prefix in setOf("男", "女", "m", "f", "male", "female", "boy", "girl", "合唱", "合")
+    }
+
+    private fun isDuetResetMarker(lineText: String): Boolean {
+        val trimmed = lineText.trim()
+        val colonIdx = trimmed.indexOfFirst { it == '：' || it == ':' }
+        if (colonIdx <= 0 || colonIdx > 6) return false
+        val prefix = trimmed.substring(0, colonIdx).trim().lowercase()
+        return prefix in setOf("合", "合唱", "all", "duet")
+    }
+
     private fun parseQrcLyrics(qrcText: String, transText: String?): List<LyricLine> {
         val transMap = parseTranslations(transText)
+        val headerOffsetMs = extractHeaderOffsetMs(qrcText)
         val result = mutableListOf<LyricLine>()
-        // Match [lineStartMs,lineDurationMs] followed by content
         val lineRegex = Regex("""^\[(\d+),(\d+)\](.*)$""")
-        // Match per-character timing text(startMs,durationMs)
-        val charRegex = Regex("""([^(]+?)\((\d+),(\d+)\)""")
+
+        var currentRightAligned = false
+        var lastLineStartMs = -1L
+
+        data class RawQrcToken(val text: String, val startMs: Long, val durationMs: Long)
 
         for (line in qrcText.lines()) {
             val trimmed = line.trim()
             if (trimmed.isEmpty()) continue
 
-            // Skip metadata lines like [offset:0]
+            // Skip metadata lines like [offset:0], [ti:...], [ar:...]
             if (trimmed.startsWith("[") && !trimmed.matches(TIME_TAG_REGEX)) {
                 if (META_CHECK_REGEX.matches(trimmed)) continue
             }
 
             val match = lineRegex.find(trimmed) ?: continue
-            val lineStartMs = match.groupValues[1].toLong()
+            var rawLineStartMs = match.groupValues[1].toLong()
             val lineDurationMs = match.groupValues[2].toLong()
             val content = match.groupValues[3]
 
-            // Parse per-character timing
+            // 防止时间戳回退（对齐 MeiloX QRCParser）
+            if (lastLineStartMs != -1L && rawLineStartMs < lastLineStartMs) {
+                rawLineStartMs = lastLineStartMs + 3L
+            }
+            lastLineStartMs = rawLineStartMs
+
+            // 全局扫描 (start,duration) 标签，直接切取标签之间的原文片段，
+            // 无论歌词中是否自带 "(" / ")"（如 ((2960,370)Gary Cao)），都绝不会泄漏数字标！
+            val tagMatches = QRC_TAG_REGEX.findAll(content).toList()
             val chars = mutableListOf<LyricChar>()
             val textBuilder = StringBuilder()
-            var pos = 0
-            while (pos < content.length) {
-                val remaining = content.substring(pos)
-                val charMatch = charRegex.find(remaining)
-                
-                if (charMatch != null) {
-                    if (charMatch.range.first > 0) {
-                        // Plain text before the tag
-                        val plainText = remaining.substring(0, charMatch.range.first)
-                        textBuilder.append(plainText)
-                        val lastTime = chars.lastOrNull()?.let { it.startMs + it.durationMs } ?: lineStartMs
-                        chars.add(LyricChar(text = plainText, startMs = lastTime, durationMs = 0))
-                        pos += charMatch.range.first
+
+            if (tagMatches.isEmpty()) {
+                val plain = content.replace(QRC_TAG_REGEX, "").trim()
+                if (plain.isEmpty()) continue
+                textBuilder.append(plain)
+            } else {
+                val rawTokens = mutableListOf<RawQrcToken>()
+                var cursor = 0
+                for (tagMatch in tagMatches) {
+                    val segText = content.substring(cursor, tagMatch.range.first)
+                    val tagStart = tagMatch.groupValues[1].toLongOrNull() ?: rawLineStartMs
+                    val tagDur = tagMatch.groupValues[2].toLongOrNull() ?: 0L
+                    cursor = tagMatch.range.last + 1
+                    if (segText.isNotEmpty()) {
+                        rawTokens.add(RawQrcToken(segText, tagStart, tagDur))
+                    }
+                }
+                // 处理最后一个时间标签之后的尾部纯文本（如未带时间戳的闭合括号 ")" 等）
+                if (cursor < content.length) {
+                    val trailing = content.substring(cursor)
+                    if (trailing.isNotEmpty()) {
+                        val lastToken = rawTokens.lastOrNull()
+                        val trailingStart = lastToken?.let { it.startMs + it.durationMs } ?: rawLineStartMs
+                        rawTokens.add(RawQrcToken(trailing, trailingStart, 0L))
+                    }
+                }
+
+                if (rawTokens.isEmpty()) continue
+
+                // 兼容绝对时间戳与相对行首偏移时间戳（对齐 MeiloX QRCParser）
+                val useAbsoluteTime = rawLineStartMs == 0L ||
+                    rawTokens.first().startMs >= rawLineStartMs ||
+                    (rawTokens.last().startMs >= rawLineStartMs && rawTokens.first().startMs > rawLineStartMs / 2L)
+
+                // 合并独立冒号到前一音节，并按 CJK/Latin 拆分为细腻音节
+                var i = 0
+                while (i < rawTokens.size) {
+                    val cur = rawTokens[i]
+                    val next = rawTokens.getOrNull(i + 1)
+                    val curStartAbs = if (useAbsoluteTime) cur.startMs else rawLineStartMs + cur.startMs
+                    val combinedText: String
+                    val combinedStart: Long
+                    val combinedDur: Long
+
+                    if (next != null && (next.text == "：" || next.text == ":")) {
+                        val nextStartAbs = if (useAbsoluteTime) next.startMs else rawLineStartMs + next.startMs
+                        val mergedStart = minOf(curStartAbs, nextStartAbs)
+                        val mergedEnd = maxOf(curStartAbs + cur.durationMs, nextStartAbs + next.durationMs)
+                        combinedText = cur.text + next.text
+                        combinedStart = mergedStart
+                        combinedDur = (mergedEnd - mergedStart).coerceAtLeast(0L)
+                        i += 2
                     } else {
-                        val charText = charMatch.groupValues[1]
-                        val charStartMs = charMatch.groupValues[2].toLong()
-                        val charDurationMs = charMatch.groupValues[3].toLong()
-                        textBuilder.append(charText)
-                        
-                        val tokens = splitIntoTokens(charText)
-                        if (tokens.size <= 1) {
-                            chars.add(LyricChar(text = charText, startMs = charStartMs, durationMs = charDurationMs))
-                        } else {
-                            val totalLen = charText.length
-                            var currentStartMs = charStartMs
-                            for (token in tokens) {
-                                val ratio = token.length.toFloat() / totalLen
-                                val tokenDur = (charDurationMs * ratio).toLong()
-                                chars.add(LyricChar(text = token, startMs = currentStartMs, durationMs = tokenDur))
-                                currentStartMs += tokenDur
-                            }
+                        combinedText = cur.text
+                        combinedStart = curStartAbs
+                        combinedDur = cur.durationMs.coerceAtLeast(0L)
+                        i++
+                    }
+
+                    textBuilder.append(combinedText)
+                    val shiftedStart = shiftByHeaderOffset(combinedStart, headerOffsetMs)
+                    val tokens = splitIntoTokens(combinedText)
+                    if (tokens.size <= 1) {
+                        chars.add(LyricChar(text = combinedText, startMs = shiftedStart, durationMs = combinedDur))
+                    } else {
+                        val totalLen = combinedText.length
+                        var runningStart = shiftedStart
+                        for (token in tokens) {
+                            val ratio = token.length.toFloat() / totalLen
+                            val tokenDur = (combinedDur * ratio).toLong().coerceAtLeast(0L)
+                            chars.add(LyricChar(text = token, startMs = runningStart, durationMs = tokenDur))
+                            runningStart += tokenDur
                         }
-                        pos += charMatch.range.last + 1
                     }
-                } else {
-                    // Trailing plain text
-                    val plainText = remaining
-                    textBuilder.append(plainText)
-                    if (plainText.isNotEmpty()) {
-                        val lastTime = chars.lastOrNull()?.let { it.startMs + it.durationMs } ?: lineStartMs
-                        chars.add(LyricChar(text = plainText, startMs = lastTime, durationMs = 0))
-                    }
-                    pos += plainText.length
                 }
             }
 
             val text = textBuilder.toString().trim()
             if (text.isEmpty()) continue
 
-            result.add(LyricLine(
-                timeMs = lineStartMs,
-                text = text,
-                chars = chars.ifEmpty { null },
-                trans = getNearestTrans(lineStartMs, transMap)
-            ))
+            if (isDuetResetMarker(text)) {
+                currentRightAligned = false
+            } else if (isDuetToggleMarker(text)) {
+                currentRightAligned = !currentRightAligned
+            }
+
+            val shiftedLineStart = shiftByHeaderOffset(rawLineStartMs, headerOffsetMs)
+            val syllableStart = chars.minOfOrNull { it.startMs }
+            val syllableEnd = chars.maxOfOrNull { it.startMs + it.durationMs }
+            val headerEnd = if (lineDurationMs > 0L) {
+                shiftByHeaderOffset(rawLineStartMs + lineDurationMs, headerOffsetMs)
+            } else {
+                0L
+            }
+            val effectiveStart = if (syllableStart != null && syllableStart < shiftedLineStart) {
+                syllableStart
+            } else {
+                shiftedLineStart
+            }
+            // 优先使用真实音节结束时间（准确反映歌手停唱时刻，不把间奏吞掉）
+            val effectiveEnd = when {
+                syllableEnd != null && syllableEnd > effectiveStart -> syllableEnd
+                headerEnd > effectiveStart -> headerEnd
+                else -> effectiveStart + 1L
+            }
+
+            result.add(
+                LyricLine(
+                    timeMs = effectiveStart,
+                    text = text,
+                    chars = chars.ifEmpty { null },
+                    trans = getNearestTrans(effectiveStart, transMap),
+                    endTimeMs = effectiveEnd,
+                    isRightAligned = currentRightAligned,
+                )
+            )
         }
         return result
     }
@@ -218,20 +318,19 @@ class LyricParser @Inject constructor() {
 
     private fun parseLrcLyrics(lyricText: String, transText: String?): List<LyricLine> {
         val transMap = parseTranslations(transText)
-        val result = mutableListOf<LyricLine>()
+        val headerOffsetMs = extractHeaderOffsetMs(lyricText)
+        data class LrcEvent(val timeMs: Long, val text: String)
+        val events = mutableListOf<LrcEvent>()
 
         for (line in lyricText.lines()) {
             val trimmed = line.trim()
             if (trimmed.isEmpty()) continue
 
-            // Match [mm:ss.xx] or [mm:ss] format timestamps
             val matches = LRC_TIME_REGEX.findAll(trimmed).toList()
             if (matches.isEmpty()) continue
 
-            // Extract plain text part (remove all matched timestamps and possible QRC per-character tags)
             var text = trimmed.replace(LRC_TIME_REGEX, "").trim()
             text = text.replace(QRC_TAG_REGEX, "").trim()
-            if (text.isEmpty()) continue
 
             for (match in matches) {
                 val min = match.groupValues[1].toLong()
@@ -240,13 +339,33 @@ class LyricParser @Inject constructor() {
                 val ms = if (msStr.isNotEmpty()) {
                     msStr.padEnd(3, '0').substring(0, 3).toLong()
                 } else 0L
-                val timeMs = min * 60000 + sec * 1000 + ms
-
-                result.add(LyricLine(timeMs = timeMs, text = text, trans = getNearestTrans(timeMs, transMap)))
+                val timeMs = shiftByHeaderOffset(min * 60000 + sec * 1000 + ms, headerOffsetMs)
+                events.add(LrcEvent(timeMs = timeMs, text = text))
             }
         }
-        // There may be disordered timestamps like [00:22][00:11], or multiple timestamps per line, so re-sort by time
-        result.sortBy { it.timeMs }
+        events.sortBy { it.timeMs }
+
+        // 保留空白时间戳行作为上一句的显式结束标记，使纯 LRC 间奏也能触发三点呼吸等待球
+        val result = mutableListOf<LyricLine>()
+        for (idx in events.indices) {
+            val ev = events[idx]
+            if (ev.text.isEmpty()) {
+                if (result.isNotEmpty()) {
+                    val prev = result.last()
+                    if (prev.endTimeMs <= prev.timeMs && ev.timeMs > prev.timeMs) {
+                        result[result.lastIndex] = prev.copy(endTimeMs = ev.timeMs)
+                    }
+                }
+                continue
+            }
+            result.add(
+                LyricLine(
+                    timeMs = ev.timeMs,
+                    text = ev.text,
+                    trans = getNearestTrans(ev.timeMs, transMap),
+                )
+            )
+        }
         return result
     }
 

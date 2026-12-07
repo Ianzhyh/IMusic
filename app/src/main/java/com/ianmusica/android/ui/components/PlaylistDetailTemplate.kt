@@ -1,278 +1,1090 @@
 package com.ianmusica.android.ui.components
 
-
-import com.kyant.backdrop.Backdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.drawBackdrop
-import androidx.compose.ui.zIndex
-import androidx.compose.ui.graphics.luminance
-import com.ianmusica.android.theme.IanMusicTheme
-
+import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material3.*
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.shadow.Shadow
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.ianmusica.android.R
 import com.ianmusica.android.domain.Song
-import com.ianmusica.android.theme.IanMusicTypography
+import com.ianmusica.android.theme.color.ColorExtractionUtils
+import com.ianmusica.android.theme.glasmioGlassColors
+import com.kyant.capsule.ContinuousRoundedRectangle
+import io.github.neoruaa.glasmio.core.IosTypography
+import io.github.neoruaa.glasmio.core.LocalGlassColors
+import io.github.neoruaa.glasmio.glass.GlassEmphasis
+import io.github.neoruaa.glasmio.glass.GlassSurfaceStyle
+import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
+import io.github.neoruaa.glasmio.glass.LocalGlassBackdrop as GlasmioLocalGlassBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
+import io.github.neoruaa.glasmio.icons.SfIcon
+import io.github.neoruaa.glasmio.icons.SfSymbol
+import io.github.neoruaa.glasmio.scaffold.GlasmioPinnedPage
+import io.github.neoruaa.glasmio.scaffold.rememberGlasmioHeaderScrollEdgeState
+import io.github.neoruaa.glasmio.ui.GlasmioButton
+import io.github.neoruaa.glasmio.ui.GlasmioIconButton
+import io.github.neoruaa.glasmio.ui.GlasmioMenu
+import io.github.neoruaa.glasmio.ui.GlasmioMenuItem
+import io.github.neoruaa.glasmio.ui.GlasmioSearchToolbar
 
-import com.kyant.backdrop.effects.blur
-import com.kyant.backdrop.effects.vibrancy
-
+/**
+ * 统一歌单 / 榜单 / 专辑 / 自建歌单详情页模板（对照 MeiloX `CommonSongListScreen` + `PlaylistHeader`）：
+ * - 自建歌单与在线歌单/榜单/专辑共用完全一致的封面取色背景、方形连续圆角英雄封面与操作行；
+ * - 顶栏右侧集成「歌单内搜索」按钮（点击变形为浮层 [GlasmioSearchToolbar]）与 `...` [GlasmioMenu]；
+ * - 每首曲目右侧采用 MeiloX 同款 `...` [SongMoreMenuButton] 原地展开液态玻璃菜单；
+ * - 支持可选的多选批量管理（自建歌单批量移除）。
+ */
 @Composable
 fun PlaylistDetailTemplate(
     title: String,
-    subtitle: String,
+    subtitle: String?,
     coverUrl: String?,
     songs: List<Song>,
     isLoading: Boolean,
     onBack: () -> Unit,
     onPlayAll: () -> Unit,
     onShuffleAll: () -> Unit,
-    onAddAllToPlaylist: () -> Unit,
+    onAddAllToPlaylist: (() -> Unit)? = null,
+    isSaved: Boolean = false,
+    onToggleSavePlaylist: (() -> Unit)? = null,
+    onRefresh: (() -> Unit)? = null,
     onSongClick: (Song) -> Unit,
-    onAddToPlaylist: (Song) -> Unit,
+    onAddToPlaylist: ((Song) -> Unit)? = null,
+    /** 提供时歌曲行内的歌手名可点击（跳转歌手页）。 */
+    onArtistClick: ((Song) -> Unit)? = null,
+    /** 提供时支持多选批量管理（移除 / 加入歌单 / 下载 / 下一首播放）。 */
+    enableSelectionMode: Boolean = false,
+    onRemoveSelected: ((List<String>) -> Unit)? = null,
+    onBatchAddToPlaylist: ((List<Song>) -> Unit)? = null,
+    onBatchDownload: ((List<Song>) -> Unit)? = null,
+    onBatchPlayNext: ((List<Song>) -> Unit)? = null,
+    /** 提供时单曲 `...` 菜单增加红色的「移除」项。 */
+    onRemoveSong: ((Song) -> Unit)? = null,
+    showTrackIndex: Boolean = true,
+    emptyMessage: String? = null,
     errorMessage: String? = null,
     onRetry: (() -> Unit)? = null,
-    contentPadding: PaddingValues = PaddingValues(bottom = 120.dp),
-    modifier: Modifier = Modifier
+    contentPadding: PaddingValues = PaddingValues(bottom = 0.dp),
+    modifier: Modifier = Modifier,
 ) {
-    val firstAlbumUrl = coverUrl ?: songs.firstOrNull()?.albumUrl
-    val backdrop = rememberLayerBackdrop()
-    val glassConfig = rememberGlassRenderConfig()
-    val isThemeDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val textColor = MaterialTheme.colorScheme.onBackground
-    val density = LocalDensity.current
+    val firstAlbumUrl = coverUrl?.takeIf { it.isNotBlank() } ?: songs.firstOrNull()?.albumUrl
+    val coverBg = rememberCoverBackground(coverUrl = firstAlbumUrl, ownerKey = title)
+    val parentColors = LocalGlassColors.current
+    val playlistAccent = remember(coverBg.seedColor, coverBg.color, coverBg.endColor, parentColors.accent) {
+        coverBg.seedColor?.let {
+            ColorExtractionUtils.detailAccentColor(it, coverBg.color, coverBg.endColor)
+        } ?: parentColors.accent
+    }
+    val detailColors = remember(parentColors.isDark, playlistAccent) {
+        glasmioGlassColors(dark = parentColors.isDark, accent = playlistAccent)
+    }
+    val colors = detailColors
+    val configuration = LocalConfiguration.current
+    val useDualPane = shouldUseDualPaneDetail(configuration.screenWidthDp)
+    val bottomPadding = contentPadding.calculateBottomPadding()
+    val detailButtonBackdrop = rememberCanvasBackdrop { drawRect(coverBg.color) }
+    val blurBackdrop = LocalBlurBackdrop.current
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-    ) {
-        // Background layer - RECORD cover image to backdrop
-        Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
-            if (firstAlbumUrl != null) {
-                AsyncImage(
-                    model = firstAlbumUrl,
-                    contentDescription = null,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .blur(radius = 24.dp, edgeTreatment = androidx.compose.ui.draw.BlurredEdgeTreatment.Unbounded),
-                    contentScale = ContentScale.Crop
-                )
-                // Overlay for Contrast based on Theme
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(if (isThemeDark) Color.Black.copy(alpha = 0.75f) else Color.White.copy(alpha = 0.85f))
-                )
+    var searchActive by remember(title) { mutableStateOf(false) }
+    var searchQuery by remember(title) { mutableStateOf(TextFieldValue()) }
+    val searchAnchor = rememberExpandableSearchAnchor()
+    val searchShowing = searchActive || searchAnchor.isMorphingOrActive
+    var detailMenuExpanded by remember(title) { mutableStateOf(false) }
+    var viewerCoverUrl by remember(title) { mutableStateOf<String?>(null) }
+    val selection = rememberSelectionState()
+    val context = LocalContext.current
+    val canSelect = enableSelectionMode && (
+        onRemoveSelected != null ||
+            onBatchAddToPlaylist != null ||
+            onBatchDownload != null ||
+            onBatchPlayNext != null
+        )
+
+    val filteredSongs = remember(songs, searchQuery.text) {
+        val q = searchQuery.text.trim().lowercase()
+        if (q.isEmpty()) songs else {
+            songs.filter {
+                it.title.lowercase().contains(q) || it.artist.lowercase().contains(q)
+            }
+        }
+    }
+    val selectableIds = remember(filteredSongs) { filteredSongs.map { it.id } }
+
+    val detailStateKey = when {
+        isLoading -> 0
+        errorMessage != null -> 1
+        songs.isEmpty() -> 2
+        else -> 3
+    }
+
+    val listState = rememberLazyListState()
+    val titlePosition = remember(title) { IanDetailTitlePosition() }
+    val titleProgress = rememberIanDetailTitleProgress(
+        position = titlePosition,
+        titleItemPassed = { detailStateKey == 3 && listState.firstVisibleItemIndex > 0 },
+    )
+    val scrollEdge = rememberGlasmioHeaderScrollEdgeState(listState)
+    val collapseProvider = remember(detailStateKey, titleProgress, searchShowing, useDualPane) {
+        {
+            when {
+                searchShowing -> 0f
+                detailStateKey == 3 && !useDualPane -> titleProgress.value
+                else -> 1f
+            }
+        }
+    }
+    val edgeProvider = remember(detailStateKey, scrollEdge, searchShowing) {
+        {
+            if (detailStateKey == 3) {
+                if (searchShowing) maxOf(scrollEdge.value, 0.85f) else scrollEdge.value
+            } else 0f
+        }
+    }
+
+    BackHandler(enabled = !searchShowing && selection.active) {
+        selection.exit()
+    }
+
+    val searchPlaceholder = stringResource(R.string.playlist_search_placeholder)
+    val cancelLabel = stringResource(R.string.action_cancel)
+    val noMatchingSongsText = stringResource(R.string.lib_no_matching_songs)
+    val manageBatchText = stringResource(R.string.playlist_manage_batch)
+    val saveToLibraryText = stringResource(R.string.playlist_save_to_library)
+    val collectPlaylistText = stringResource(R.string.playlist_collect)
+    val uncollectPlaylistText = stringResource(R.string.playlist_uncollect)
+    val saveCoverText = stringResource(R.string.playlist_save_cover)
+    val refreshText = stringResource(R.string.action_refresh)
+    val systemShareText = stringResource(R.string.playlist_share_system)
+    val shuffleText = stringResource(R.string.action_shuffle)
+    val doneText = stringResource(R.string.home_done)
+    val moreDesc = stringResource(R.string.track_more_actions)
+    val searchDesc = stringResource(R.string.nav_search)
+
+    CompositionLocalProvider(LocalGlassColors provides detailColors) {
+        Box(modifier = modifier.fillMaxSize()) {
+        GlasmioPinnedPage(
+            title = if (searchShowing) "" else title,
+            scrollBarState = if (detailStateKey == 3) listState else null,
+            bottomPadding = bottomPadding,
+            modifier = Modifier
+                .fillMaxSize()
+                .then(titlePosition.pageModifier),
+            onNavigateBack = if (searchShowing) null else {
+                if (selection.active) ({ selection.exit() }) else onBack
+            },
+            navigateBackContentDescription = stringResource(R.string.action_back),
+            collapseProgressProvider = collapseProvider,
+            topBarBlurProgressProvider = edgeProvider,
+            backgroundColor = coverBg.color,
+            backgroundBrush = coverBg.brush,
+            actions = {
+                if (!searchShowing && detailStateKey == 3) {
+                    AnimatedContent(
+                        targetState = selection.active,
+                        transitionSpec = {
+                            (androidx.compose.animation.scaleIn(
+                                animationSpec = SpringPresets.liquidDroplet(),
+                                initialScale = 0.72f,
+                                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 0.5f),
+                            ) + fadeIn(tween(180))).togetherWith(
+                                androidx.compose.animation.scaleOut(
+                                    animationSpec = SpringPresets.liquidDroplet(),
+                                    targetScale = 0.72f,
+                                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 0.5f),
+                                ) + fadeOut(tween(130)),
+                            )
+                        },
+                        label = "DetailTopBarSelectionMorph",
+                    ) { isSelecting ->
+                        if (isSelecting) {
+                            GlasmioButton(
+                                onClick = { selection.exit() },
+                                style = GlassSurfaceStyle.Navigation,
+                            ) {
+                                Text(
+                                    text = doneText,
+                                    style = IosTypography.subheadline,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.accent,
+                                )
+                            }
+                        } else {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                GlasmioIconButton(
+                                    onClick = { searchActive = true },
+                                    nativeNavigationFlex = true,
+                                    modifier = Modifier.expandableSearchSource(searchAnchor),
+                                ) {
+                                    SfIcon(
+                                        symbol = SfSymbol.Search,
+                                        contentDescription = searchDesc,
+                                    )
+                                }
+                                val hasMenuItems = canSelect ||
+                                    onToggleSavePlaylist != null ||
+                                    onAddAllToPlaylist != null ||
+                                    onRefresh != null ||
+                                    !firstAlbumUrl.isNullOrBlank() ||
+                                    songs.isNotEmpty()
+                                if (hasMenuItems) {
+                                    val menuCount = 1 + // share
+                                        (if (songs.isNotEmpty()) 1 else 0) +
+                                        (if (canSelect) 1 else 0) +
+                                        (if (onToggleSavePlaylist != null || onAddAllToPlaylist != null) 1 else 0) +
+                                        (if (onRefresh != null) 1 else 0) +
+                                        (if (!firstAlbumUrl.isNullOrBlank()) 1 else 0)
+                                    GlasmioMenu(
+                                        expanded = detailMenuExpanded,
+                                        onExpandedChange = { detailMenuExpanded = it },
+                                        itemCount = menuCount,
+                                        backdrop = blurBackdrop,
+                                        anchor = { onOpen ->
+                                            GlasmioIconButton(
+                                                onClick = onOpen,
+                                                nativeNavigationFlex = true,
+                                            ) {
+                                                SfIcon(
+                                                    symbol = SfSymbol.Ellipsis,
+                                                    contentDescription = moreDesc,
+                                                )
+                                            }
+                                        },
+                                    ) { childBackdrop, close ->
+                                        if (canSelect) {
+                                            GlasmioMenuItem(
+                                                title = manageBatchText,
+                                                systemName = "checklist",
+                                                backdrop = childBackdrop,
+                                                onClick = {
+                                                    close()
+                                                    selection.enter()
+                                                },
+                                            )
+                                        }
+                                        if (onToggleSavePlaylist != null) {
+                                            GlasmioMenuItem(
+                                                title = if (isSaved) uncollectPlaylistText else collectPlaylistText,
+                                                systemName = if (isSaved) "checkmark" else "plus.rectangle.on.folder",
+                                                backdrop = childBackdrop,
+                                                onClick = {
+                                                    close()
+                                                    onToggleSavePlaylist()
+                                                },
+                                            )
+                                        } else if (onAddAllToPlaylist != null) {
+                                            GlasmioMenuItem(
+                                                title = saveToLibraryText,
+                                                systemName = "plus.rectangle.on.folder",
+                                                backdrop = childBackdrop,
+                                                onClick = {
+                                                    close()
+                                                    onAddAllToPlaylist()
+                                                },
+                                            )
+                                        }
+                                        if (onRefresh != null) {
+                                            GlasmioMenuItem(
+                                                title = refreshText,
+                                                systemName = "arrow.clockwise",
+                                                backdrop = childBackdrop,
+                                                onClick = {
+                                                    close()
+                                                    onRefresh()
+                                                },
+                                            )
+                                        }
+                                        if (!firstAlbumUrl.isNullOrBlank()) {
+                                            GlasmioMenuItem(
+                                                title = saveCoverText,
+                                                systemName = "square.and.arrow.down",
+                                                backdrop = childBackdrop,
+                                                onClick = {
+                                                    close()
+                                                    viewerCoverUrl = firstAlbumUrl
+                                                },
+                                            )
+                                        }
+                                        if (songs.isNotEmpty()) {
+                                            GlasmioMenuItem(
+                                                title = shuffleText,
+                                                systemName = "shuffle",
+                                                backdrop = childBackdrop,
+                                                onClick = {
+                                                    close()
+                                                    onShuffleAll()
+                                                },
+                                            )
+                                        }
+                                        GlasmioMenuItem(
+                                            title = systemShareText,
+                                            systemName = "square.and.arrow.up",
+                                            backdrop = childBackdrop,
+                                            onClick = {
+                                                close()
+                                                val shareText = context.getString(
+                                                    R.string.playlist_share_text_template,
+                                                    title,
+                                                    songs.size,
+                                                )
+                                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                                    putExtra(Intent.EXTRA_TEXT, shareText)
+                                                    type = "text/plain"
+                                                }
+                                                context.startActivity(
+                                                    Intent.createChooser(intent, systemShareText),
+                                                )
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        ) { pageContentPadding ->
+            CompositionLocalProvider(
+                LocalGlassBackdrop provides detailButtonBackdrop,
+                GlasmioLocalGlassBackdrop provides detailButtonBackdrop,
+            ) {
+                AnimatedContent(
+                    targetState = detailStateKey,
+                    transitionSpec = {
+                        fadeIn(tween(220)).togetherWith(fadeOut(tween(160)))
+                    },
+                    label = "PlaylistDetailTransition",
+                    modifier = Modifier.fillMaxSize(),
+                ) { stateKey ->
+                    when (stateKey) {
+                        0 -> Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(
+                                    top = pageContentPadding.calculateTopPadding(),
+                                    bottom = pageContentPadding.calculateBottomPadding(),
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            IanProgressIndicator(color = colors.content)
+                        }
+
+                        1 -> Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(
+                                    top = pageContentPadding.calculateTopPadding(),
+                                    bottom = pageContentPadding.calculateBottomPadding(),
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(16.dp),
+                                modifier = Modifier.padding(horizontal = 32.dp),
+                            ) {
+                                Text(
+                                    text = errorMessage.orEmpty(),
+                                    style = IosTypography.subheadline,
+                                    color = colors.secondaryContent,
+                                    textAlign = TextAlign.Center,
+                                )
+                                if (onRetry != null) {
+                                    GlasmioButton(
+                                        onClick = onRetry,
+                                        emphasis = GlassEmphasis.Prominent,
+                                    ) {
+                                        Text(stringResource(R.string.action_retry))
+                                    }
+                                }
+                            }
+                        }
+
+                        2 -> Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(
+                                    top = pageContentPadding.calculateTopPadding(),
+                                    bottom = pageContentPadding.calculateBottomPadding(),
+                                    start = 32.dp,
+                                    end = 32.dp,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = emptyMessage ?: stringResource(R.string.playlist_no_songs),
+                                style = IosTypography.subheadline,
+                                color = colors.secondaryContent,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+
+                        else -> {
+                            val isSearchingWithQuery = searchActive && searchQuery.text.isNotBlank()
+
+                            if (!useDualPane) {
+                                LazyColumn(
+                                    state = listState,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(
+                                        top = pageContentPadding.calculateTopPadding(),
+                                        bottom = pageContentPadding.calculateBottomPadding(),
+                                    ),
+                                ) {
+                                    if (!isSearchingWithQuery) {
+                                        item(key = "detail-hero") {
+                                            DetailHeroSection(
+                                                title = title,
+                                                subtitle = subtitle,
+                                                songCount = songs.size,
+                                                coverUrl = firstAlbumUrl,
+                                                isSaved = isSaved,
+                                                onPlayAll = onPlayAll,
+                                                onShuffleAll = onShuffleAll,
+                                                onAddAllToPlaylist = onAddAllToPlaylist,
+                                                onToggleSavePlaylist = onToggleSavePlaylist,
+                                                onCoverLongClick = firstAlbumUrl?.let { url -> { viewerCoverUrl = url } },
+                                                titleModifier = titlePosition.titleModifier,
+                                            )
+                                        }
+                                    }
+                                    if (selection.active && canSelect) {
+                                        item(key = "detail-selection") {
+                                            SelectionBar(
+                                                count = selection.count,
+                                                total = filteredSongs.size,
+                                                allSelected = selectableIds.isNotEmpty() && selection.count == selectableIds.size,
+                                                onToggleSelectAll = {
+                                                    if (selection.count == selectableIds.size) selection.clearSelection()
+                                                    else selection.selectAll(selectableIds)
+                                                },
+                                                onExit = { selection.exit() },
+                                                modifier = Modifier.padding(
+                                                    horizontal = IanHomeRowHorizontalPadding,
+                                                    vertical = 6.dp,
+                                                ),
+                                            ) {
+                                                PlaylistBatchActionsRow(
+                                                    hasSelection = selection.count > 0,
+                                                    selectedSongsProvider = {
+                                                        filteredSongs.filter { selection.isSelected(it.id) }
+                                                    },
+                                                    selectedIdsProvider = { selection.selectedIds.toList() },
+                                                    onExitSelection = { selection.exit() },
+                                                    onBatchPlayNext = onBatchPlayNext,
+                                                    onBatchAddToPlaylist = onBatchAddToPlaylist,
+                                                    onBatchDownload = onBatchDownload,
+                                                    onRemoveSelected = onRemoveSelected,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (filteredSongs.isEmpty() && isSearchingWithQuery) {
+                                        item(key = "detail-no-match") {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 48.dp, horizontal = 32.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    text = noMatchingSongsText,
+                                                    style = IosTypography.subheadline,
+                                                    color = colors.secondaryContent,
+                                                    textAlign = TextAlign.Center,
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        itemsIndexed(
+                                            items = filteredSongs,
+                                            key = { idx, song -> "${song.id}_$idx" },
+                                        ) { index, song ->
+                                            if (selection.active) {
+                                                SelectableSongRow(
+                                                    song = song,
+                                                    selected = selection.isSelected(song.id),
+                                                    onToggle = { selection.toggle(song.id) },
+                                                    showDivider = index < filteredSongs.lastIndex,
+                                                    modifier = Modifier.animateItem(),
+                                                )
+                                            } else {
+                                                SongListItem(
+                                                    modifier = Modifier.animateItem(),
+                                                    song = song,
+                                                    index = if (showTrackIndex && !isSearchingWithQuery) index else null,
+                                                    onClick = { onSongClick(song) },
+                                                    onLongClick = if (canSelect) {
+                                                        {
+                                                            selection.enter()
+                                                            selection.toggle(song.id)
+                                                        }
+                                                    } else null,
+                                                    onAddToPlaylistClick = onAddToPlaylist?.let { cb -> { cb(song) } },
+                                                    onArtistClick = onArtistClick?.let { cb -> { cb(song) } },
+                                                    onRemoveClick = onRemoveSong?.let { cb -> { cb(song) } },
+                                                    titleColor = colors.content,
+                                                    subtitleColor = colors.secondaryContent,
+                                                    indexColor = colors.secondaryContent,
+                                                    trailingIconColor = colors.secondaryContent,
+                                                    showDivider = index < filteredSongs.lastIndex,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(top = pageContentPadding.calculateTopPadding()),
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(0.42f)
+                                            .fillMaxHeight()
+                                            .verticalScroll(rememberScrollState())
+                                            .padding(
+                                                start = 16.dp,
+                                                end = 12.dp,
+                                                bottom = pageContentPadding.calculateBottomPadding(),
+                                            ),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        DetailHeroSection(
+                                            title = title,
+                                            subtitle = subtitle,
+                                            songCount = songs.size,
+                                            coverUrl = firstAlbumUrl,
+                                            isSaved = isSaved,
+                                            onPlayAll = onPlayAll,
+                                            onShuffleAll = onShuffleAll,
+                                            onAddAllToPlaylist = onAddAllToPlaylist,
+                                            onToggleSavePlaylist = onToggleSavePlaylist,
+                                            onCoverLongClick = firstAlbumUrl?.let { url -> { viewerCoverUrl = url } },
+                                            maxCoverWidth = 260.dp,
+                                        )
+                                        if (selection.active && canSelect) {
+                                            SelectionBar(
+                                                count = selection.count,
+                                                total = filteredSongs.size,
+                                                allSelected = selectableIds.isNotEmpty() && selection.count == selectableIds.size,
+                                                onToggleSelectAll = {
+                                                    if (selection.count == selectableIds.size) selection.clearSelection()
+                                                    else selection.selectAll(selectableIds)
+                                                },
+                                                onExit = { selection.exit() },
+                                                modifier = Modifier.padding(horizontal = 8.dp),
+                                            ) {
+                                                PlaylistBatchActionsRow(
+                                                    hasSelection = selection.count > 0,
+                                                    selectedSongsProvider = {
+                                                        filteredSongs.filter { selection.isSelected(it.id) }
+                                                    },
+                                                    selectedIdsProvider = { selection.selectedIds.toList() },
+                                                    onExitSelection = { selection.exit() },
+                                                    onBatchPlayNext = onBatchPlayNext,
+                                                    onBatchAddToPlaylist = onBatchAddToPlaylist,
+                                                    onBatchDownload = onBatchDownload,
+                                                    onRemoveSelected = onRemoveSelected,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    LazyColumn(
+                                        state = listState,
+                                        modifier = Modifier
+                                            .weight(0.58f)
+                                            .fillMaxHeight(),
+                                        contentPadding = PaddingValues(
+                                            top = 4.dp,
+                                            end = 8.dp,
+                                            bottom = pageContentPadding.calculateBottomPadding(),
+                                        ),
+                                    ) {
+                                        if (filteredSongs.isEmpty() && isSearchingWithQuery) {
+                                            item(key = "detail-no-match-wide") {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(vertical = 48.dp, horizontal = 32.dp),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Text(
+                                                        text = noMatchingSongsText,
+                                                        style = IosTypography.subheadline,
+                                                        color = colors.secondaryContent,
+                                                        textAlign = TextAlign.Center,
+                                                    )
+                                                }
+                                            }
+                                        } else {
+                                            itemsIndexed(
+                                                items = filteredSongs,
+                                                key = { idx, song -> "${song.id}_wide_$idx" },
+                                            ) { index, song ->
+                                                if (selection.active) {
+                                                    SelectableSongRow(
+                                                        song = song,
+                                                        selected = selection.isSelected(song.id),
+                                                        onToggle = { selection.toggle(song.id) },
+                                                        showDivider = index < filteredSongs.lastIndex,
+                                                        modifier = Modifier.animateItem(),
+                                                    )
+                                                } else {
+                                                    SongListItem(
+                                                        modifier = Modifier.animateItem(),
+                                                        song = song,
+                                                        index = if (showTrackIndex && !isSearchingWithQuery) index else null,
+                                                        onClick = { onSongClick(song) },
+                                                        onLongClick = if (canSelect) {
+                                                            {
+                                                                selection.enter()
+                                                                selection.toggle(song.id)
+                                                            }
+                                                        } else null,
+                                                        onAddToPlaylistClick = onAddToPlaylist?.let { cb -> { cb(song) } },
+                                                        onArtistClick = onArtistClick?.let { cb -> { cb(song) } },
+                                                        onRemoveClick = onRemoveSong?.let { cb -> { cb(song) } },
+                                                        titleColor = colors.content,
+                                                        subtitleColor = colors.secondaryContent,
+                                                        indexColor = colors.secondaryContent,
+                                                        trailingIconColor = colors.secondaryContent,
+                                                        showDivider = index < filteredSongs.lastIndex,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
-        // Content - provide backdrop to children
-        CompositionLocalProvider(LocalGlassBackdrop provides backdrop) {
-        // Header Bar (LiquidIconButton samples backdrop via LocalGlassBackdrop)
+        // ── MeiloX 风格浮层歌单内搜索条（原位胶囊形变展开/缩回 + 安全非自采样 CanvasBackdrop）──
+        ExpandableTopSearchOverlay(
+            visible = searchActive,
+            query = searchQuery,
+            onQueryChange = { searchQuery = it },
+            onDismiss = {
+                searchActive = false
+                searchQuery = TextFieldValue()
+            },
+            placeholder = searchPlaceholder,
+            cancelLabel = cancelLabel,
+            safeBackdrop = detailButtonBackdrop,
+            anchor = searchAnchor,
+        )
+
+        viewerCoverUrl?.let { url ->
+            FullscreenMediaViewerDialog(
+                imageUrl = url,
+                title = title,
+                onDismiss = { viewerCoverUrl = null },
+            )
+        }
+        }
+    }
+}
+
+@Composable
+private fun PlaylistBatchActionsRow(
+    hasSelection: Boolean,
+    selectedSongsProvider: () -> List<Song>,
+    selectedIdsProvider: () -> List<String>,
+    onExitSelection: () -> Unit,
+    onBatchPlayNext: ((List<Song>) -> Unit)?,
+    onBatchAddToPlaylist: ((List<Song>) -> Unit)?,
+    onBatchDownload: ((List<Song>) -> Unit)?,
+    onRemoveSelected: ((List<String>) -> Unit)?,
+) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+    ) {
+        onBatchPlayNext?.let { playNext ->
+            SelectionBarButton(
+                text = stringResource(R.string.playlist_batch_play_next),
+                icon = null,
+                sfSymbol = "text.line.first.and.arrowtriangle.forward",
+                enabled = hasSelection,
+                onClick = {
+                    val picked = selectedSongsProvider()
+                    if (picked.isNotEmpty()) playNext(picked)
+                    onExitSelection()
+                },
+            )
+        }
+        onBatchAddToPlaylist?.let { batchAdd ->
+            SelectionBarButton(
+                text = stringResource(R.string.playlist_batch_add),
+                icon = null,
+                sfSymbol = "plus.circle",
+                enabled = hasSelection,
+                onClick = {
+                    val picked = selectedSongsProvider()
+                    if (picked.isNotEmpty()) batchAdd(picked)
+                    onExitSelection()
+                },
+            )
+        }
+        onBatchDownload?.let { batchDownload ->
+            SelectionBarButton(
+                text = stringResource(R.string.playlist_batch_download),
+                icon = null,
+                sfSymbol = "arrow.down.circle",
+                enabled = hasSelection,
+                onClick = {
+                    val picked = selectedSongsProvider()
+                    if (picked.isNotEmpty()) batchDownload(picked)
+                    onExitSelection()
+                },
+            )
+        }
+        onRemoveSelected?.let { removeSelected ->
+            SelectionBarButton(
+                text = stringResource(R.string.selection_remove),
+                icon = null,
+                sfSymbol = "trash",
+                danger = true,
+                enabled = hasSelection,
+                onClick = {
+                    removeSelected(selectedIdsProvider())
+                    onExitSelection()
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SelectableSongRow(
+    song: Song,
+    selected: Boolean,
+    onToggle: () -> Unit,
+    showDivider: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalGlassColors.current
+    val artworkShape = remember { ContinuousRoundedRectangle(6.dp) }
+    Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 8.dp, vertical = 8.dp)
-                .zIndex(1f),
-            verticalAlignment = Alignment.CenterVertically
+                .heightIn(min = 60.dp)
+                .clickable(onClick = onToggle)
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            LiquidIconButton(
-                onClick = onBack,
-                backdrop = LocalGlassBackdrop.current,
-                size = 40.dp
+            SfIcon(
+                systemName = if (selected) "checkmark.circle.fill" else "circle",
+                contentDescription = null,
+                tint = if (selected) colors.accent else colors.tertiaryContent,
+                size = 22.dp,
+            )
+            Spacer(Modifier.width(12.dp))
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(artworkShape)
+                    .background(colors.secondaryContent.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
+                    .homeArtworkBorder(artworkShape),
+                contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                    contentDescription = "Back",
-                    tint = textColor,
-                    modifier = Modifier.size(22.dp)
+                SfIcon(
+                    symbol = SfSymbol.MusicNote,
+                    contentDescription = null,
+                    tint = colors.secondaryContent.copy(alpha = 0.45f),
+                    size = 20.dp,
                 )
-            }
-        }
-
-        // Scrollable Content
-        Box(modifier = Modifier.fillMaxSize()) {
-            if (isLoading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.align(Alignment.Center),
-                    color = IanMusicTheme.extendedColors.accent
-                )
-            } else if (errorMessage != null) {
-                Column(
-                    modifier = Modifier.align(Alignment.Center),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Text(
-                        text = errorMessage,
-                        style = IanMusicTypography.Body,
-                        color = textColor.copy(alpha = 0.7f),
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(horizontal = 32.dp)
+                if (song.albumUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = song.albumUrl,
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
                     )
-                    if (onRetry != null) {
-                        Button(
-                            onClick = onRetry,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = IanMusicTheme.extendedColors.accent
-                            )
-                        ) {
-                            Text("重试")
-                        }
-                    }
                 }
-            } else if (songs.isEmpty()) {
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "暂无歌曲",
-                    style = IanMusicTypography.Body,
-                    color = textColor.copy(alpha = 0.5f),
-                    modifier = Modifier.align(Alignment.Center)
+                    text = song.title,
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                    color = colors.content,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-            } else {
-                LazyColumn(
+                Text(
+                    text = song.artist,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    color = colors.secondaryContent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 104.dp, end = 16.dp),
+                thickness = 0.5.dp,
+                color = songListDividerColor(),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun DetailHeroSection(
+    title: String,
+    subtitle: String?,
+    songCount: Int,
+    coverUrl: String?,
+    onPlayAll: () -> Unit,
+    onShuffleAll: () -> Unit,
+    onAddAllToPlaylist: (() -> Unit)? = null,
+    isSaved: Boolean = false,
+    onToggleSavePlaylist: (() -> Unit)? = null,
+    onCoverLongClick: (() -> Unit)? = null,
+    titleModifier: Modifier = Modifier,
+    maxCoverWidth: Dp = 296.dp,
+) {
+    val colors = LocalGlassColors.current
+    val haptics = LocalHapticFeedback.current
+    val coverShape = remember { ContinuousRoundedRectangle(16.dp) }
+    val playLabel = stringResource(R.string.player_play)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp, bottom = 22.dp, start = 20.dp, end = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(0.72f)
+                .widthIn(max = maxCoverWidth)
+                .aspectRatio(1f)
+                .dropShadow(
+                    shape = coverShape,
+                    shadow = Shadow(
+                        radius = 20.dp,
+                        color = Color.Black.copy(alpha = 0.22f),
+                        offset = DpOffset(0.dp, 6.dp),
+                    ),
+                )
+                .clip(coverShape)
+                .background(colors.secondaryContent.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
+                .homeArtworkBorder(coverShape)
+                .then(
+                    if (onCoverLongClick != null) {
+                        Modifier.combinedClickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
+                            onLongClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onCoverLongClick()
+                            },
+                        )
+                    } else {
+                        Modifier
+                    },
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            SfIcon(
+                symbol = SfSymbol.MusicNote,
+                contentDescription = null,
+                tint = colors.secondaryContent.copy(alpha = 0.45f),
+                size = 44.dp,
+            )
+            if (!coverUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = coverUrl,
+                    contentDescription = null,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = contentPadding,
-                    horizontalAlignment = Alignment.CenterHorizontally
+                    contentScale = ContentScale.Crop,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(20.dp))
+
+        Text(
+            text = title,
+            style = IosTypography.title2,
+            fontWeight = FontWeight.Bold,
+            color = colors.content,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .padding(horizontal = 12.dp)
+                .then(titleModifier),
+        )
+
+        if (!subtitle.isNullOrBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = subtitle,
+                style = IosTypography.subheadline,
+                color = colors.content.copy(alpha = 0.82f),
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 12.dp),
+            )
+        }
+
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = stringResource(R.string.playlist_song_count_short_format, songCount),
+            style = IosTypography.footnote,
+            fontWeight = FontWeight.Medium,
+            color = colors.secondaryContent,
+            textAlign = TextAlign.Center,
+        )
+
+        Spacer(Modifier.height(18.dp))
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            GlasmioIconButton(
+                onClick = onShuffleAll,
+                enabled = songCount > 0,
+                style = GlassSurfaceStyle.Navigation,
+                nativeNavigationFlex = true,
+            ) {
+                SfIcon(
+                    systemName = "shuffle",
+                    contentDescription = stringResource(R.string.action_shuffle),
+                    size = 20.dp,
+                    weight = FontWeight.SemiBold,
+                )
+            }
+
+            GlasmioButton(
+                onClick = onPlayAll,
+                enabled = songCount > 0,
+                style = GlassSurfaceStyle.Navigation,
+                emphasis = GlassEmphasis.Prominent,
+                modifier = Modifier.widthIn(min = 148.dp),
+            ) {
+                SfIcon(
+                    systemName = "play.fill",
+                    contentDescription = null,
+                    size = 16.dp,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = playLabel,
+                    style = IosTypography.headline,
+                )
+            }
+
+            val rightButtonClick = onToggleSavePlaylist ?: onAddAllToPlaylist
+            if (rightButtonClick != null) {
+                GlasmioIconButton(
+                    onClick = rightButtonClick,
+                    enabled = songCount > 0,
+                    style = GlassSurfaceStyle.Navigation,
+                    nativeNavigationFlex = true,
                 ) {
-                    item {
-                        // Top padding to account for the transparent top bar & status bar
-                        Spacer(modifier = Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
-                        Spacer(modifier = Modifier.height(64.dp))
-
-                        // Centered Square Cover
-                        AsyncImage(
-                            model = firstAlbumUrl,
-                            contentDescription = null,
-                            modifier = Modifier
-                                .size(240.dp)
-                                .shadow(32.dp, RoundedCornerShape(16.dp), spotColor = Color.Black.copy(alpha=0.4f))
-                                .clip(RoundedCornerShape(16.dp)),
-                            contentScale = ContentScale.Crop
-                        )
-                        Spacer(modifier = Modifier.height(24.dp))
-                        // Title & Subtitle
-                        Text(
-                            text = title,
-                            style = IanMusicTypography.Title1.copy(fontWeight = FontWeight.Bold, fontSize = 24.sp),
-                            color = textColor,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(horizontal = 32.dp)
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = subtitle,
-                            style = IanMusicTypography.Headline,
-                            color = textColor.copy(alpha = 0.8f),
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "共 ${songs.size} 首歌",
-                            style = IanMusicTypography.Caption1,
-                            color = textColor.copy(alpha = 0.6f),
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(24.dp))
-                        
-                        // Action Buttons Row
-                        Row(
-                            modifier = Modifier.padding(horizontal = 32.dp),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            // Shuffle
-                            LiquidIconButton(
-                                onClick = { onShuffleAll() },
-                                backdrop = LocalGlassBackdrop.current,
-                                surfaceColor = IanMusicTheme.extendedColors.surfaceSecondary.copy(alpha = 0.5f),
-                                size = 56.dp
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Shuffle,
-                                    null,
-                                    tint = MaterialTheme.colorScheme.onBackground,
-                                    modifier = Modifier.size(28.dp)
-                                )
-                            }
-
-                            // Play
-                            com.ianmusica.android.ui.components.LiquidButton(
-                                onClick = { onPlayAll() },
-                                backdrop = com.ianmusica.android.ui.components.LocalGlassBackdrop.current,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(56.dp),
-                                tint = IanMusicTheme.extendedColors.accent
-                            ) {
-                                Icon(Icons.Rounded.PlayArrow, null, tint = IanMusicTheme.extendedColors.textPrimary, modifier = Modifier.size(24.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Play", style = IanMusicTypography.Headline.copy(fontWeight = FontWeight.Bold), color = IanMusicTheme.extendedColors.textPrimary)
-                            }
-
-                            // Add
-                            LiquidIconButton(
-                                onClick = { onAddAllToPlaylist() },
-                                backdrop = LocalGlassBackdrop.current,
-                                surfaceColor = IanMusicTheme.extendedColors.surfaceSecondary.copy(alpha = 0.5f),
-                                size = 56.dp
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Add,
-                                    null,
-                                    tint = MaterialTheme.colorScheme.onBackground,
-                                    modifier = Modifier.size(28.dp)
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(32.dp))
-                    }
-
-                    // Song List
-                    itemsIndexed(
-                        songs,
-                        key = { _, song -> song.id }
-                    ) { index, song ->
-                        SongListItem(
-                            song = song,
-                            index = index,
-                            staggerIndex = index,
-                            onClick = { onSongClick(song) },
-                            onAddToPlaylistClick = { onAddToPlaylist(song) },
-                            titleColor = textColor,
-                            subtitleColor = textColor.copy(alpha = 0.6f),
-                            indexColor = textColor.copy(alpha = 0.4f),
-                            trailingIconColor = textColor.copy(alpha = 0.6f)
+                    AnimatedContent(
+                        targetState = isSaved,
+                        transitionSpec = {
+                            (scaleIn(SpringPresets.liquidPress(), initialScale = 0.55f) + fadeIn(tween(150)))
+                                .togetherWith(scaleOut(SpringPresets.liquidPress(), targetScale = 0.55f) + fadeOut(tween(120)))
+                        },
+                        label = "DetailHeroSavedIconMorph",
+                    ) { saved ->
+                        SfIcon(
+                            systemName = if (saved) "checkmark" else "plus",
+                            contentDescription = stringResource(
+                                if (saved) R.string.playlist_uncollect else R.string.player_add_to_playlist,
+                            ),
+                            tint = if (saved) colors.accent else colors.content,
+                            size = 20.dp,
+                            weight = FontWeight.SemiBold,
                         )
                     }
                 }
             }
         }
-        } // CompositionLocalProvider
     }
 }

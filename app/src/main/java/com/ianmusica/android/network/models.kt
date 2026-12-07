@@ -1,6 +1,8 @@
 package com.ianmusica.android.network
 
 import com.google.gson.annotations.SerializedName
+import com.ianmusica.android.domain.AlbumPreview
+import com.ianmusica.android.domain.ArtistPreview
 import com.ianmusica.android.domain.Song
 import com.ianmusica.android.domain.PlaylistPreview
 import com.ianmusica.android.domain.ToplistPreview
@@ -11,8 +13,57 @@ data class QQMusicSearchResponse(
 )
 
 data class SearchData(
-    val song: SongList?
+    val song: SongList? = null,
+    /** t=9 歌手搜索 */
+    val singer: SearchSingerList? = null,
+    /** t=8 专辑搜索 */
+    val album: SearchAlbumList? = null
 )
+
+data class SearchSingerList(
+    val list: List<QQSearchSinger>? = null
+)
+
+data class QQSearchSinger(
+    @SerializedName("singerMID") val singerMidUpper: String = "",
+    @SerializedName("singer_mid") val singerMidLower: String = "",
+    @SerializedName("singerName") val singerNameUpper: String = "",
+    @SerializedName("singer_name") val singerNameLower: String = "",
+    @SerializedName("singerPic") val singerPic: String = "",
+    @SerializedName("songNum") val songNumUpper: Int = 0,
+    @SerializedName("song_num") val songNumLower: Int = 0,
+    @SerializedName("albumNum") val albumNumUpper: Int = 0,
+    @SerializedName("album_num") val albumNumLower: Int = 0
+) {
+    val id: String get() = singerMidUpper.ifEmpty { singerMidLower }
+    val name: String get() = singerNameUpper.ifEmpty { singerNameLower }
+    val songCount: Int get() = if (songNumUpper != 0) songNumUpper else songNumLower
+    val albumCount: Int get() = if (albumNumUpper != 0) albumNumUpper else albumNumLower
+}
+
+data class SearchAlbumList(
+    val list: List<QQSearchAlbum>? = null
+)
+
+data class QQSearchAlbum(
+    @SerializedName("albumMID") val albumMidUpper: String = "",
+    @SerializedName("album_mid") val albumMidLower: String = "",
+    @SerializedName("albumName") val albumNameUpper: String = "",
+    @SerializedName("album_name") val albumNameLower: String = "",
+    @SerializedName("albumPic") val albumPic: String = "",
+    @SerializedName("singerName") val singerNameUpper: String = "",
+    @SerializedName("singer_name") val singerNameLower: String = "",
+    @SerializedName("singerMID") val singerMidUpper: String = "",
+    @SerializedName("singer_mid") val singerMidLower: String = "",
+    @SerializedName("publicTime") val publicTimeUpper: String = "",
+    @SerializedName("public_time") val publicTimeLower: String = ""
+) {
+    val id: String get() = albumMidUpper.ifEmpty { albumMidLower }
+    val name: String get() = albumNameUpper.ifEmpty { albumNameLower }
+    val artist: String get() = singerNameUpper.ifEmpty { singerNameLower }
+    val artistId: String get() = singerMidUpper.ifEmpty { singerMidLower }
+    val date: String get() = publicTimeUpper.ifEmpty { publicTimeLower }
+}
 
 data class SongList(
     val list: List<QQSong>?
@@ -138,6 +189,8 @@ data class NewSongTrack(
     val songMid: String = "",
     val songName: String = "",
     val albumMid: String = "",
+    /** 专辑名（接口里的 albumname）：首页「新碟上架」用它聚合出专辑卡片。 */
+    val albumName: String = "",
     val singerList: List<NewSongSinger>? = null
 ) {
     fun toQQSong() = QQSong(
@@ -149,7 +202,9 @@ data class NewSongTrack(
 }
 
 data class NewSongSinger(
-    val name: String = ""
+    val name: String = "",
+    /** 歌手 mid：用于跳转歌手页 / 同歌手电台，之前解析时被丢掉了。 */
+    val mid: String = ""
 )
 
 // ========== 歌单详情曲目 ==========
@@ -158,6 +213,8 @@ data class PlaylistTrack(
     val songMid: String = "",
     val songName: String = "",
     val albumMid: String = "",
+    /** 专辑名（歌单详情报文里的 album.name）。 */
+    val albumName: String = "",
     val singerList: List<NewSongSinger>? = null,
     val interval: Int = 0
 ) {
@@ -179,42 +236,79 @@ fun QQSong.toDomainModel() = Song(
     id = songmid,
     title = songname,
     artist = singer?.joinToString(" / ") { it.name } ?: "",
-    albumUrl = albumArtUrl(albummid, 300),
+    albumUrl = albumArtUrl(albummid, 500),
     mediaMid = file?.mediaMid ?: songmid,
     interval = interval,
-    albumUrlLarge = albumArtUrl(albummid, 500)
+    albumUrlLarge = albumArtUrl(albummid, 800),
+    artistId = singer?.firstOrNull()?.mid.orEmpty(),
+    albumId = albummid
+)
+
+fun QQSearchSinger.toDomainModel() = ArtistPreview(
+    id = id,
+    name = name,
+    coverUrl = if (id.isNotEmpty()) {
+        "https://y.gtimg.cn/music/photo_new/T001R500x500M000$id.jpg"
+    } else {
+        QqCoverUrlUtils.upgradeCoverUrl(singerPic, 500)
+    },
+    songCount = songCount,
+    albumCount = albumCount
+)
+
+fun QQSearchAlbum.toDomainModel() = AlbumPreview(
+    id = id,
+    name = name,
+    coverUrl = if (id.isNotEmpty()) albumArtUrl(id, 500) else QqCoverUrlUtils.upgradeCoverUrl(albumPic, 500),
+    date = date,
+    artist = artist,
+    artistId = artistId
 )
 
 fun RecommendPlaylist.toDomainModel() = PlaylistPreview(
     id = dissId,
     title = dissName,
-    coverUrl = imgUrl,
+    coverUrl = QqCoverUrlUtils.upgradeCoverUrl(imgUrl, 600),
     playCount = listenNum.toLong()
 )
 
 fun ToplistItem.toDomainModel() = ToplistPreview(
     id = topId,
     title = topName,
-    coverUrl = frontPicUrl,
-    listenCount = 0L
+    coverUrl = QqCoverUrlUtils.upgradeCoverUrl(frontPicUrl, 600),
+    listenCount = 0L,
+    // 榜单前三首：排行榜卡片上直接显示，别浪费已经解析出来的数据
+    topSongs = songList.orEmpty()
+        .filter { it.songName.isNotBlank() }
+        .map { song ->
+            if (song.singerName.isBlank()) song.songName else "${song.songName} - ${song.singerName}"
+        }
 )
 
 fun NewSongTrack.toDomainModel() = Song(
     id = songMid,
     title = songName,
     artist = singerList?.joinToString(" / ") { it.name } ?: "",
-    albumUrl = albumArtUrl(albumMid, 300),
+    albumUrl = albumArtUrl(albumMid, 500),
     mediaMid = songMid,
     interval = 0,
-    albumUrlLarge = albumArtUrl(albumMid, 500)
+    albumUrlLarge = albumArtUrl(albumMid, 800),
+    // 接口里本来就有 singer.mid / albummid / albumname，之前没带出来 →
+    // 首页点歌手跳不过去、同歌手电台拿不到候选人，也没法聚合「新碟上架」
+    artistId = singerList?.firstOrNull()?.mid.orEmpty(),
+    albumId = albumMid,
+    albumName = albumName
 )
 
 fun PlaylistTrack.toDomainModel() = Song(
     id = songMid,
     title = songName,
     artist = singerList?.joinToString(" / ") { it.name } ?: "",
-    albumUrl = albumArtUrl(albumMid, 300),
+    albumUrl = albumArtUrl(albumMid, 500),
     mediaMid = songMid,
     interval = interval,
-    albumUrlLarge = albumArtUrl(albumMid, 500)
+    albumUrlLarge = albumArtUrl(albumMid, 800),
+    artistId = singerList?.firstOrNull()?.mid.orEmpty(),
+    albumId = albumMid,
+    albumName = albumName
 )

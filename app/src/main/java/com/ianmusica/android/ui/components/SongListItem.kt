@@ -1,144 +1,198 @@
-package com.ianmusica.android.ui.components
+﻿package com.ianmusica.android.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material3.Icon
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.ianmusica.android.domain.Song
-import com.ianmusica.android.theme.IanMusicTheme
-import com.ianmusica.android.theme.IanMusicTypography
+import com.kyant.capsule.ContinuousRoundedRectangle
+import io.github.neoruaa.glasmio.core.LocalGlassColors
+import io.github.neoruaa.glasmio.icons.SfIcon
+import io.github.neoruaa.glasmio.icons.SfSymbol
 
+/**
+ * 统一歌曲列表行（对照 MeiloX `DetailTrackRow` / `HomeSongListRow`）：
+ * 48dp 连续圆角封面 + 0.5dp 发丝边框、清晰双行排版、0.5dp 缩进底分割线，
+ * 以及点击原地展开液态玻璃上下文菜单的 `...`（[SongMoreMenuButton]）。
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SongListItem(
     song: Song,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     index: Int? = null,
-    staggerIndex: Int = 0,
+    @Suppress("UNUSED_PARAMETER") staggerIndex: Int = 0,
     onLongClick: (() -> Unit)? = null,
     onAddToPlaylistClick: (() -> Unit)? = null,
-    titleColor: Color = IanMusicTheme.extendedColors.textPrimary,
-    subtitleColor: Color = IanMusicTheme.extendedColors.textSecondary,
-    indexColor: Color = IanMusicTheme.extendedColors.textTertiary,
-    trailingIconColor: Color = IanMusicTheme.extendedColors.textSecondary
+    onArtistClick: (() -> Unit)? = null,
+    onRemoveClick: (() -> Unit)? = null,
+    showMoreMenu: Boolean = true,
+    titleColor: Color = LocalGlassColors.current.content,
+    subtitleColor: Color = LocalGlassColors.current.secondaryContent,
+    indexColor: Color = LocalGlassColors.current.secondaryContent,
+    trailingIconColor: Color = LocalGlassColors.current.secondaryContent,
+    showDivider: Boolean = true,
+    showArtwork: Boolean = true,
+    isPlaying: Boolean = false,
 ) {
-    var hasAppeared by rememberSaveable { mutableStateOf(false) }
-
-    if (hasAppeared) {
-        SongListItemContent(song, onClick, modifier, index, onLongClick, onAddToPlaylistClick, titleColor, subtitleColor, indexColor, trailingIconColor)
+    val colors = LocalGlassColors.current
+    val artworkSize = 48.dp
+    val artworkShape = remember { ContinuousRoundedRectangle(6.dp) }
+    val rowInteractionSource = remember { MutableInteractionSource() }
+    val rowPressed by rowInteractionSource.collectIsPressedAsState()
+    val pressScaleState = animateFloatAsState(
+        targetValue = if (rowPressed) 0.984f else 1f,
+        animationSpec = SpringPresets.liquidPress(),
+        label = "SongRowPressScale",
+    )
+    val dividerInset = if (showArtwork) {
+        (if (index != null) 42.dp else 0.dp) + artworkSize + 12.dp + 16.dp
     } else {
-        val isVisible = remember { mutableStateOf(false) }
-        LaunchedEffect(Unit) {
-            kotlinx.coroutines.delay(StaggerAnimations.delayForIndex(staggerIndex))
-            isVisible.value = true
-        }
-
-        AnimatedVisibility(
-            visible = isVisible.value,
-            enter = fadeIn(animationSpec = tween(300)) +
-                    slideInVertically(initialOffsetY = { it / 20 }, animationSpec = tween(300))
-        ) {
-            if (isVisible.value) {
-                hasAppeared = true
-            }
-            SongListItemContent(song, onClick, modifier, index, onLongClick, onAddToPlaylistClick, titleColor, subtitleColor, indexColor, trailingIconColor)
-        }
+        (if (index != null) 42.dp else 0.dp) + 12.dp + 16.dp
     }
-}
 
-@Composable
-private fun SongListItemContent(
-    song: Song,
-    onClick: () -> Unit,
-    modifier: Modifier,
-    index: Int?,
-    onLongClick: (() -> Unit)?,
-    onAddToPlaylistClick: (() -> Unit)?,
-    titleColor: Color,
-    subtitleColor: Color,
-    indexColor: Color,
-    trailingIconColor: Color
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(72.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .bounceClick { onClick() }
-            .padding(horizontal = 20.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (index != null) {
-            Text(
-                text = "${index + 1}",
-                style = IanMusicTypography.Footnote,
-                color = indexColor,
-                modifier = Modifier.width(28.dp)
-            )
-        }
-        AsyncImage(
-            model = song.albumUrl,
-            contentDescription = null,
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
             modifier = Modifier
-                .size(if (index != null) 48.dp else 50.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .border(0.5.dp, IanMusicTheme.extendedColors.borderImage, RoundedCornerShape(8.dp)),
-            contentScale = ContentScale.Crop
-        )
-        Spacer(modifier = Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = song.title,
-                style = IanMusicTypography.Body,
-                color = titleColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = song.artist,
-                style = IanMusicTypography.Subheadline,
-                color = subtitleColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        
-        if (onAddToPlaylistClick != null) {
-            Spacer(modifier = Modifier.width(8.dp))
-            LiquidIconButton(
-                onClick = onAddToPlaylistClick,
-                backdrop = LocalGlassBackdrop.current,
-                size = 36.dp
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Add,
-                    contentDescription = "添加到歌单",
-                    tint = trailingIconColor,
-                    modifier = Modifier.size(20.dp)
+                .fillMaxWidth()
+                .heightIn(min = 60.dp)
+                .graphicsLayer {
+                    val s = pressScaleState.value
+                    scaleX = s
+                    scaleY = s
+                }
+                .combinedClickable(
+                    interactionSource = rowInteractionSource,
+                    indication = null,
+                    onClick = onClick,
+                    onLongClick = onLongClick,
+                )
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (index != null) {
+                Text(
+                    text = "${index + 1}",
+                    fontSize = 15.sp,
+                    fontWeight = if (isPlaying) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (isPlaying) colors.accent else indexColor,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.widthIn(min = 34.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+
+            if (showArtwork) {
+                Box(
+                    modifier = Modifier
+                        .size(artworkSize)
+                        .clip(artworkShape)
+                        .background(colors.secondaryContent.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
+                        .homeArtworkBorder(artworkShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    SfIcon(
+                        symbol = SfSymbol.MusicNote,
+                        contentDescription = null,
+                        tint = colors.secondaryContent.copy(alpha = 0.45f),
+                        size = 20.dp,
+                    )
+                    if (song.albumUrl.isNotBlank()) {
+                        AsyncImage(
+                            model = song.albumUrl,
+                            contentDescription = null,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = song.title,
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = if (isPlaying) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (isPlaying) colors.accent else titleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = song.artist,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    color = if (onArtistClick != null) colors.accent else subtitleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = if (onArtistClick != null) {
+                        Modifier.clickable(
+                            interactionSource = null,
+                            indication = null,
+                            role = Role.Button,
+                            onClick = onArtistClick,
+                        )
+                    } else {
+                        Modifier
+                    },
                 )
             }
+
+            if (showMoreMenu) {
+                Spacer(Modifier.width(4.dp))
+                SongMoreMenuButton(
+                    song = song,
+                    tint = trailingIconColor,
+                    onPlayNow = onClick,
+                    onAddToPlaylistClick = onAddToPlaylistClick,
+                    onArtistClick = onArtistClick,
+                    onRemoveClick = onRemoveClick,
+                )
+            }
+        }
+
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = dividerInset, end = 16.dp),
+                thickness = 0.5.dp,
+                color = songListDividerColor(),
+            )
         }
     }
 }

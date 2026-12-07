@@ -6,8 +6,16 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [SongEntity::class, PlaylistEntity::class, PlaylistSongCrossRef::class, LyricEntity::class, StreamUrlCache::class],
-    version = 6,
+    entities = [
+        SongEntity::class,
+        PlaylistEntity::class,
+        PlaylistSongCrossRef::class,
+        LyricEntity::class,
+        StreamUrlCache::class,
+        DownloadedSongEntity::class,
+        PendingLikeSyncEntity::class
+    ],
+    version = 10,
     exportSchema = false
 )
 abstract class IanMusicDatabase : RoomDatabase() {
@@ -34,6 +42,73 @@ abstract class IanMusicDatabase : RoomDatabase() {
         val MIGRATION_5_6 = object : Migration(5, 6) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE lyrics ADD COLUMN fetchedAt INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE songs ADD COLUMN playCount INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        /**
+         * 新增离线下载索引表。
+         *
+         * 列定义刻意与 Room 为**全新安装**生成的建表语句保持完全一致（不带 DEFAULT），
+         * 这样「升级上来的库」和「新装的库」结构逐字节相同，避免迁移校验出现细微差异。
+         */
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS downloaded_songs (
+                        songmid TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        artist TEXT NOT NULL,
+                        albumUrl TEXT NOT NULL,
+                        mediaMid TEXT NOT NULL,
+                        filePath TEXT NOT NULL,
+                        sizeBytes INTEGER NOT NULL,
+                        downloadedAt INTEGER NOT NULL,
+                        PRIMARY KEY(songmid)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+        /**
+         * 新增「待同步红心队列」表：离线点击红心、云端写回失败或凭据过期时把意图落盘，
+         * 下次登录 / 冷启动自动按退避重推，避免用户的喜欢在弱网下静默丢失。
+         *
+         * 列定义与 Room 为全新安装生成的建表语句逐字一致（带 default，但列顺序一致），
+         * 保证升级库与新装库结构相同。
+         */
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS pending_like_sync (
+                        songmid TEXT NOT NULL,
+                        liked INTEGER NOT NULL,
+                        attempts INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL,
+                        PRIMARY KEY(songmid)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        /**
+         * 本地歌单绑定云端自建歌单：新增 `cloudDirId` / `cloudDissId`。
+         *
+         * 只有绑定成功后，往本地歌单加/删歌才能同步写回云端那份，否则云端歌单永远是空壳。
+         * 默认值必须与实体上的 `@ColumnInfo(defaultValue = ...)` 一致，否则 Room 升级校验会失败。
+         */
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE playlists ADD COLUMN cloudDirId INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE playlists ADD COLUMN cloudDissId TEXT NOT NULL DEFAULT ''")
             }
         }
     }

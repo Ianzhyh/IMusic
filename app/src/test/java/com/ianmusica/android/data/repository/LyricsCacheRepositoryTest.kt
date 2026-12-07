@@ -155,4 +155,24 @@ class LyricsCacheRepositoryTest {
 
         coVerify(exactly = 1) { dao.clearAllLyrics() }
     }
+
+    @Test
+    fun `getLyrics - 缓存残留旧版数字时间戳标签时自动穿透刷新自愈`() = runTest {
+        val dao = mockk<MusicDao>(relaxed = true)
+        val lyricsProtocol = mockk<LyricsProtocol>(relaxed = true)
+        val repo = LyricsCacheRepository(dao, lyricsProtocol, this)
+
+        val songmid = "beipan001"
+        val corrupted = listOf(LyricLine(timeMs = 0L, text = "背叛 - 曹格 ((2960,370)Gary Cao)"))
+        coEvery { dao.getLyric(songmid) } returns LyricEntity(songmid, gson.toJson(corrupted), System.currentTimeMillis())
+
+        val healed = listOf(LyricLine(timeMs = 0L, text = "背叛 - 曹格 (Gary Cao)", endTimeMs = 4130L))
+        coEvery { lyricsProtocol.getLyrics(songmid) } returns healed
+
+        val result = repo.getLyrics(songmid)
+
+        assertEquals(healed, result)
+        coVerify(exactly = 1) { lyricsProtocol.getLyrics(songmid) }
+        coVerify(exactly = 1) { dao.insertLyric(any()) }
+    }
 }

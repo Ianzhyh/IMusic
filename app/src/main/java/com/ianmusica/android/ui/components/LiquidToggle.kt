@@ -32,17 +32,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastCoerceIn
 import androidx.compose.ui.util.lerp
 import com.ianmusica.android.ui.components.utils.DampedDragAnimation
-import com.kyant.backdrop.Backdrop
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberBackdrop
-import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import com.kyant.backdrop.drawBackdrop
-import com.kyant.backdrop.effects.blur
-import com.kyant.backdrop.effects.lens
-import com.kyant.backdrop.highlight.Highlight
-import com.kyant.backdrop.shadow.InnerShadow
-import com.kyant.backdrop.shadow.Shadow
+import io.github.neoruaa.glasmio.glass.render.Backdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCombinedBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
+import com.ianmusica.android.theme.IanMusicTheme
+import com.ianmusica.android.theme.isLightThemeNow
+import io.github.neoruaa.glasmio.glass.render.shadow.InnerShadow
+import io.github.neoruaa.glasmio.glass.render.shadow.Shadow
 import kotlinx.coroutines.flow.collectLatest
 
 @Composable
@@ -52,13 +50,12 @@ fun LiquidToggle(
     backdrop: Backdrop,
     modifier: Modifier = Modifier
 ) {
-    val isLightTheme = !isSystemInDarkTheme()
-    val accentColor =
-        if (isLightTheme) Color(0xFF34C759)
-        else Color(0xFF30D158)
-    val trackColor =
-        if (isLightTheme) Color(0xFF787878).copy(0.2f)
-        else Color(0xFF787880).copy(0.36f)
+    val isLightTheme = isLightThemeNow()
+    // 开启态用 App 主色（封面驱动的动态主色），对齐桌面端：
+    // 桌面所有开关都是 `background: value ? var(--color-primary) : var(--glass-3)`。
+    // 之前用的是 iOS 系统绿 #34C759/#30D158，跟全站靛蓝主色明显割裂。
+    val accentColor = IanMusicTheme.primary
+    val trackColor = IanMusicTheme.extendedColors.surfaceActive
 
     val density = LocalDensity.current
     val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
@@ -145,36 +142,21 @@ fun LiquidToggle(
                     role = Role.Switch
                 }
                 .then(dampedDragAnimation.modifier)
-                .drawBackdrop(
+                .glassSurface(
                     backdrop = rememberCombinedBackdrop(
                         backdrop,
-                        rememberBackdrop(trackBackdrop) { drawBackdrop ->
+                        rememberBackdrop(trackBackdrop) { drawSource ->
                             val progress = dampedDragAnimation.pressProgress
                             val scaleX = lerp(2f / 3f, 0.75f, progress)
                             val scaleY = lerp(0f, 0.75f, progress)
                             scale(scaleX, scaleY) {
-                                drawBackdrop()
+                                drawSource()
                             }
                         }
                     ),
-                    shape = { CircleShape },
-                    effects = {
-                        val progress = dampedDragAnimation.pressProgress
-                        blur(8f.dp.toPx() * (1f - progress))
-                        lens(
-                            5f.dp.toPx() * progress,
-                            10f.dp.toPx() * progress,
-                            chromaticAberration = true
-                        )
-                    },
-                    highlight = {
-                        val progress = dampedDragAnimation.pressProgress
-                        Highlight.Ambient.copy(
-                            width = Highlight.Ambient.width / 1.5f,
-                            blurRadius = Highlight.Ambient.blurRadius / 1.5f,
-                            alpha = progress
-                        )
-                    },
+                    shape = CircleShape,
+                    role = GlassRole.Control,
+                    pressProgress = { dampedDragAnimation.pressProgress },
                     shadow = {
                         Shadow(
                             radius = 4f.dp,
@@ -195,7 +177,7 @@ fun LiquidToggle(
                         scaleX /= 1f - (velocity * 0.75f).fastCoerceIn(-0.2f, 0.2f)
                         scaleY *= 1f - (velocity * 0.25f).fastCoerceIn(-0.2f, 0.2f)
                     },
-                    onDrawSurface = {
+                    onDrawSurfaceExtra = {
                         val progress = dampedDragAnimation.pressProgress
                         drawRect(Color.White.copy(alpha = 1f - progress))
                     }

@@ -43,8 +43,7 @@ class SleepTimerManagerTest {
     }
 
     @Test
-    fun `set - 到期后触发 onPause 回调`() = runTest(testDispatcher) {
-        var paused = false
+    fun `set - 到期后触发 onPause 回调`() = runTest(testDispatcher) {        var paused = false
         manager.set(1) { paused = true }
 
         advanceTimeBy(59_999)
@@ -110,5 +109,65 @@ class SleepTimerManagerTest {
         advanceUntilIdle()
         assertFalse("保存时间已过期时不应恢复", paused)
         assertEquals(0L, dataStore.data.first()[longPreferencesKey("sleep_timer_end_ms")] ?: 0L)
+    }
+
+    // ---- 「播完整首歌再停止播放」（对齐桌面端睡眠定时的「播完当前歌曲」）----
+
+    @Test
+    fun `setPlayUntilEnd - 武装后 playUntilEndFlow 为 true`() = runTest(testDispatcher) {
+        assertFalse(manager.playUntilEndFlow.value)
+
+        manager.setPlayUntilEnd()
+
+        assertTrue(manager.playUntilEndFlow.value)
+    }
+
+    @Test
+    fun `consumePlayUntilEnd - 消费一次后自动解除`() = runTest(testDispatcher) {
+        manager.setPlayUntilEnd()
+
+        assertTrue("首次消费应返回 true", manager.consumePlayUntilEnd())
+        assertFalse("消费后应自动解除", manager.playUntilEndFlow.value)
+        assertFalse("再次消费应返回 false", manager.consumePlayUntilEnd())
+    }
+
+    @Test
+    fun `consumePlayUntilEnd - 未武装时返回 false`() = runTest(testDispatcher) {
+        assertFalse(manager.consumePlayUntilEnd())
+    }
+
+    @Test
+    fun `cancelPlayUntilEnd - 可主动解除`() = runTest(testDispatcher) {
+        manager.setPlayUntilEnd()
+
+        manager.cancelPlayUntilEnd()
+
+        assertFalse(manager.playUntilEndFlow.value)
+        assertFalse(manager.consumePlayUntilEnd())
+    }
+
+    @Test
+    fun `set - 设置分钟定时会与播完整首歌互斥`() = runTest(testDispatcher) {
+        manager.setPlayUntilEnd()
+        assertTrue(manager.playUntilEndFlow.value)
+
+        manager.set(30) { }
+
+        assertFalse("设置分钟定时后应解除播完整首歌", manager.playUntilEndFlow.value)
+    }
+
+    @Test
+    fun `setPlayUntilEnd - 武装时会取消分钟定时`() = runTest(testDispatcher) {
+        var paused = false
+        manager.set(30) { paused = true }
+        assertNotEquals(0L, manager.activeFlow.value)
+
+        manager.setPlayUntilEnd()
+        advanceTimeBy(31 * 60_000L)
+        advanceUntilIdle()
+
+        assertFalse("分钟定时应已被取消", paused)
+        assertEquals(0L, manager.activeFlow.value)
+        assertTrue(manager.playUntilEndFlow.value)
     }
 }

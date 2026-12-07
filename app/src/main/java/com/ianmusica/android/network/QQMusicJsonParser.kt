@@ -10,48 +10,190 @@ import javax.inject.Singleton
 /**
  * QQ 音乐 JSON 解析与共享状态 helper。
  *
- * 收拢原本散落在 QQMusicProtocol 各方法中的公共 JSON 解析逻辑
- *（singer list、albumMid、comm JSON、cookie 提取）以及 songmid→songId 缓存，
- * 供 [LyricsProtocol]、[StreamProtocol]、[PlaylistProtocol] 共享注入。
+ * 收拢公共 JSON 解析逻辑（singer list、albumMid、带真实登录态的 comm JSON、cookie 提取）
+ * 以及 songmid→songId 缓存，供各 Protocol 共享注入。
  */
 @Singleton
 class QQMusicJsonParser @Inject constructor(
     private val appPreferences: AppPreferences
 ) {
-    /** songmid → songId 映射缓存，由 StreamProtocol 写入，LyricsProtocol 读取 */
+    /** songmid → songId 映射缓存，由 StreamProtocol / Detail 查询写入，供歌词和云端写操作复用 */
     private val songIdCache = ConcurrentHashMap<String, Int>()
+    /** songmid → songType 映射缓存（部分单曲 type != 0，云端写红心必须传准确 songType） */
+    private val songTypeCache = ConcurrentHashMap<String, Int>()
 
     fun getCachedSongId(songmid: String): Int? = songIdCache[songmid]
 
-    fun cacheSongId(songmid: String, songId: Int) {
-        songIdCache[songmid] = songId
+    fun getCachedSongType(songmid: String): Int? = songTypeCache[songmid]
+
+    fun cacheSongId(songmid: String, songId: Int, songType: Int? = null) {
+        if (songId > 0) songIdCache[songmid] = songId
+        if (songType != null && songType >= 0) songTypeCache[songmid] = songType
     }
 
-    fun buildCommJson() = JSONObject().apply {
-        put("g_tk", 5381)
-        put("platform", "yqq")
+    /** 构造带真实登录态（数值 uin / authst / g_tk / g_tk_new_20200303 / platform）的 musicu/musics.fcg `comm` 对象。 */
+    fun buildCommJson(
+        ct: Int = 24,
+        cv: Int = 4747474,
+        tmeLoginMethod: Int? = null,
+        tmeLoginTypeOverride: Int? = null,
+    ): JSONObject = JSONObject().apply {
+        val uin = extractUin()
+        val authst = extractAuthst()
+        val skey = extractCookieValue("skey")
+        val pSkey = extractCookieValue("p_skey")
+        val pLskey = extractCookieValue("p_lskey")
+        val lskey = extractCookieValue("lskey")
+        val csrfKey = skey.ifEmpty { authst }
+        val csrfNewKey = authst.ifEmpty { pSkey }.ifEmpty { skey }.ifEmpty { pLskey }.ifEmpty { lskey }
+        val gtk = if (csrfKey.isNotEmpty()) QqLoginCrypto.calcGtk(csrfKey) else 5381
+        val gtkNew = if (csrfNewKey.isNotEmpty()) QqLoginCrypto.calcGtk(csrfNewKey) else gtk
+        put("cv", cv)
+        put("ct", ct)
+        put("format", "json")
+        put("inCharset", "utf-8")
+        put("outCharset", "utf-8")
+        put("notice", 0)
+        put("platform", if (ct == 11) "android" else "yqq.json")
+        put("needNewCode", 1)
+        put("g_tk", gtk)
+        put("g_tk_new_20200303", gtkNew)
+        if (uin != "0" && uin.isNotEmpty()) {
+            val numericUin = if (uin.length < 14) uin.toLongOrNull() else null
+            if (numericUin != null) put("uin", numericUin) else put("uin", uin)
+            put("qq", uin)
+        } else {
+            put("uin", 0)
+        }
+        if (authst.isNotEmpty()) {
+            put("authst", authst)
+            put("tmeLoginType", tmeLoginTypeOverride ?: extractLoginType())
+        } else if (tmeLoginTypeOverride != null) {
+            put("tmeLoginType", tmeLoginTypeOverride)
+        }
+        if (tmeLoginMethod != null) {
+            put("tmeLoginMethod", tmeLoginMethod)
+        }
+    }
+
+    /**
+     * 构造纯 Web 社交公参（`yqq.json` `ct=24, cv=4747474`，对齐上游 QQ 音乐插件 `Y(t)`）：
+     * 专用于评论读取、发表、回复与点赞，避免在 Web `comm` 中混入 Android 私有字段导致写接口被静默拒签。
+     */
+    fun buildWebSocialCommJson(): JSONObject = JSONObject().apply {
+        val uin = extractUin()
+        val authst = extractAuthst()
+        val skey = extractCookieValue("skey")
+        val pSkey = extractCookieValue("p_skey")
+        val pLskey = extractCookieValue("p_lskey")
+        val lskey = extractCookieValue("lskey")
+        val csrfKey = skey.ifEmpty { authst }
+        val csrfNewKey = authst.ifEmpty { pSkey }.ifEmpty { skey }.ifEmpty { pLskey }.ifEmpty { lskey }
+        val gtk = if (csrfKey.isNotEmpty()) QqLoginCrypto.calcGtk(csrfKey) else 5381
+        val gtkNew = if (csrfNewKey.isNotEmpty()) QqLoginCrypto.calcGtk(csrfNewKey) else gtk
+        put("cv", 4747474)
         put("ct", 24)
-        put("cv", 0)
+        put("format", "json")
+        put("inCharset", "utf-8")
+        put("outCharset", "utf-8")
+        put("notice", 0)
+        put("platform", "yqq.json")
+        put("needNewCode", 1)
+        if (uin != "0" && uin.isNotEmpty()) {
+            val numericUin = if (uin.length < 14) uin.toLongOrNull() else null
+            if (numericUin != null) put("uin", numericUin) else put("uin", uin)
+        } else {
+            put("uin", 0)
+        }
+        put("g_tk", gtk)
+        put("g_tk_new_20200303", gtkNew)
+    }
+
+    private fun extractCookieValue(name: String): String {
+        val cookie = appPreferences.cookieStateFlow.value
+        val match = Regex("""(?:^|;\s*)${Regex.escape(name)}=([^;\s]+)""").find(cookie)
+        return match?.groupValues?.get(1).orEmpty()
+    }
+
+    /** Android 客户端公参（手机验证码发送/登录等仅 Android 通道支持的接口必须使用）。 */
+    fun buildAndroidCommJson(
+        tmeLoginMethod: Int? = null,
+        tmeLoginType: Int? = null,
+    ): JSONObject = buildCommJson(
+        ct = 11,
+        cv = 13020508,
+        tmeLoginMethod = tmeLoginMethod,
+        tmeLoginTypeOverride = tmeLoginType,
+    ).apply {
+        put("tmeAppID", "qqmusic")
+        put("QIMEI36", "8888888888888888")
+    }
+
+    fun isLoggedIn(): Boolean {
+        val uin = extractUin()
+        val authst = extractAuthst()
+        return uin != "0" && uin.isNotBlank() && authst.isNotBlank()
     }
 
     fun extractUin(): String {
         val cookie = appPreferences.cookieStateFlow.value
-        val match = Regex("""uin=(\d+)""").find(cookie)
-        return match?.groupValues?.get(1) ?: "0"
+        val direct = Regex("""(?:^|;\s*)(?:uin|qqmusic_uin|musicid|p_uin|wxuin)=o?(\d+)""").find(cookie)
+        return direct?.groupValues?.get(1)?.trimStart('0')?.ifEmpty { "0" } ?: "0"
     }
 
     fun extractAuthst(): String {
         val cookie = appPreferences.cookieStateFlow.value
-        val match = Regex("""qm_keyst=([^;]+)""").find(cookie)
+        val match = Regex("""(?:^|;\s*)(?:qm_keyst|qqmusic_key|musickey)=([^;\s]+)""").find(cookie)
         return match?.groupValues?.get(1) ?: ""
+    }
+
+    fun extractEncryptUin(): String {
+        val cookie = appPreferences.cookieStateFlow.value
+        val match = Regex("""(?:^|;\s*)(?:euin|encryptUin)=([^;\s]+)""").find(cookie)
+        return match?.groupValues?.get(1) ?: ""
+    }
+
+    fun extractRefreshToken(): String {
+        val cookie = appPreferences.cookieStateFlow.value
+        val match = Regex("""(?:^|;\s*)refresh_token=([^;\s]+)""").find(cookie)
+        return match?.groupValues?.get(1) ?: ""
+    }
+
+    fun extractRefreshKey(): String {
+        val cookie = appPreferences.cookieStateFlow.value
+        val match = Regex("""(?:^|;\s*)refresh_key=([^;\s]+)""").find(cookie)
+        return match?.groupValues?.get(1) ?: ""
+    }
+
+    fun extractOpenId(): String {
+        val cookie = appPreferences.cookieStateFlow.value
+        val match = Regex("""(?:^|;\s*)openid=([^;\s]+)""").find(cookie)
+        return match?.groupValues?.get(1) ?: ""
+    }
+
+    fun extractLoginType(): Int {
+        val cookie = appPreferences.cookieStateFlow.value
+        val explicit = Regex("""(?:^|;\s*)tmeLoginType=(\d+)""").find(cookie)?.groupValues?.get(1)?.toIntOrNull()
+        if (explicit != null) return explicit
+        val key = extractAuthst()
+        return when {
+            key.startsWith("W_X") -> 1 // WeChat
+            key.startsWith("Q_H_L") -> 2 // QQ
+            else -> 2
+        }
+    }
+
+    fun extractGtk(): Int {
+        val key = extractAuthst()
+        return if (key.isNotEmpty()) QqLoginCrypto.calcGtk(key) else 5381
     }
 
     /** 解析 singer 数组为拼接的名字字符串（"歌手1 / 歌手2"） */
     fun parseSingerNames(singersArr: JSONArray?): String {
         if (singersArr == null || singersArr.length() == 0) return ""
-        return (0 until singersArr.length()).joinToString(" / ") {
-            singersArr.optJSONObject(it)?.optString("name", "") ?: ""
-        }
+        return (0 until singersArr.length()).mapNotNull {
+            singersArr.optJSONObject(it)?.optString("name", "")?.takeIf { n -> n.isNotBlank() }
+        }.joinToString(" / ")
     }
 
     /** 解析 singer 数组为 NewSongSinger 列表（兜底 title 字段） */
@@ -60,7 +202,12 @@ class QQMusicJsonParser @Inject constructor(
         val list = mutableListOf<NewSongSinger>()
         for (j in 0 until singersArr.length()) {
             val sg = singersArr.optJSONObject(j) ?: continue
-            list.add(NewSongSinger(name = sg.optString("name", sg.optString("title", ""))))
+            list.add(
+                NewSongSinger(
+                    name = sg.optString("name", sg.optString("title", "")),
+                    mid = sg.optString("mid", "")
+                )
+            )
         }
         return list
     }
@@ -69,5 +216,44 @@ class QQMusicJsonParser @Inject constructor(
     fun extractAlbumMid(songObj: JSONObject): String {
         return songObj.optJSONObject("album")?.optString("mid", "")?.takeIf { it.isNotEmpty() }
             ?: songObj.optString("albummid", "")
+    }
+
+    /** 通用歌曲 JSONObject 解析（兼容 RecommendFeed / MbTrackRadioSvr / GetRadarSong / DissInfo 等多种结构）。 */
+    fun parseSongObject(songObj: JSONObject): com.ianmusica.android.domain.Song? {
+        val track = songObj.optJSONObject("track_info") ?: songObj
+        val mid = track.optString("mid", track.optString("songmid", ""))
+        val title = track.optString("title", track.optString("name", track.optString("songname", "")))
+        if (mid.isBlank() || title.isBlank()) return null
+
+        val numericId = track.optInt("id", track.optInt("songid", 0))
+        val songType = if (track.has("type")) track.optInt("type", 0) else null
+        if (numericId > 0) cacheSongId(mid, numericId, songType)
+
+        val singers = track.optJSONArray("singer")
+        val artistName = parseSingerNames(singers).ifEmpty {
+            track.optString("singer_name", track.optString("artist", ""))
+        }
+        val firstSingerMid = singers?.optJSONObject(0)?.optString("mid", "") ?: ""
+        val albumObj = track.optJSONObject("album")
+        val albumMid = extractAlbumMid(track)
+        val albumName = albumObj?.optString("name", albumObj.optString("title", ""))
+            ?: track.optString("albumname", "")
+        val mediaMid = track.optJSONObject("file")?.optString("media_mid", "")?.takeIf { it.isNotEmpty() }
+            ?: track.optString("strMediaMid", "").takeIf { it.isNotEmpty() }
+            ?: mid
+        val coverSmall = QqCoverUrlUtils.albumArtUrl(albumMid, 500)
+        val coverLarge = QqCoverUrlUtils.albumArtUrl(albumMid, 800)
+
+        return com.ianmusica.android.domain.Song(
+            id = mid,
+            title = title,
+            artist = artistName.ifEmpty { "未知歌手" },
+            albumUrl = coverSmall,
+            mediaMid = mediaMid,
+            albumId = albumMid,
+            albumName = albumName,
+            artistId = firstSingerMid,
+            albumUrlLarge = coverLarge,
+        )
     }
 }

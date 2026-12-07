@@ -97,4 +97,44 @@ class SearchViewModelTest {
         assertFalse(state.isLoading)
         assertEquals(songs, state.songs)
     }
+
+    @Test
+    fun `search 抛异常时 uiState 转 error 状态`() = runTest(testDispatcher) {
+        coEvery { searchProtocol.search("test") } throws java.io.IOException("network error")
+
+        viewModel.search("test")
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertFalse("isLoading 应为 false", state.isLoading)
+        assertEquals("network error", state.error)
+    }
+
+    @Test
+    fun `addSearchHistory 失败时不崩溃且搜索继续工作`() = runTest(testDispatcher) {
+        coEvery { appPreferences.addSearchHistory(any()) } throws java.io.IOException("datastore error")
+        val songs = listOf(Song(id = "1", title = "t", artist = "a", albumUrl = ""))
+        coEvery { searchProtocol.search("test") } returns songs
+
+        viewModel.search("test")
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        // 搜索应正常完成，不受 addSearchHistory 失败影响
+        assertFalse("isLoading 应为 false", state.isLoading)
+        assertEquals(songs, state.songs)
+        assertNull("error 应为 null，搜索不应受 addSearchHistory 失败影响", state.error)
+    }
+
+    @Test
+    fun `CancellationException 不被当错误处理`() = runTest(testDispatcher) {
+        coEvery { searchProtocol.search("test") } throws kotlinx.coroutines.CancellationException("cancelled")
+
+        viewModel.search("test")
+        advanceTimeBy(500)
+        runCurrent()
+
+        // CancellationException 被重新抛出，不进入 error 分支
+        assertNull("CancellationException 不应设置 error 状态", viewModel.uiState.value.error)
+    }
 }

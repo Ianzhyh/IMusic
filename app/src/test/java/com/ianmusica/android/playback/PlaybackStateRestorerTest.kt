@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -188,5 +189,69 @@ class PlaybackStateRestorerTest {
                 it.size == 4
             })
         }
+    }
+
+    @Test
+    fun `applyTo - 恢复态用占位 URI 而不是过期的签名地址`() {
+        val store = mockk<PlaybackStateStore>()
+        val restorer = PlaybackStateRestorer(store)
+        val player = mockk<Player>(relaxed = true)
+        val expiredUrl = "https://dl.stream.qqmusic.qq.com/C400x.m4a?vkey=EXPIRED&guid=1"
+        val item = PlaylistItem(
+            songmid = "s1",
+            title = "Song 1",
+            artist = "A1",
+            albumUrl = "",
+            streamUrl = expiredUrl,
+            mediaMid = "mid1"
+        )
+        val state = PlaybackStateData(playlist = listOf(item), currentIndex = 0, positionMs = 0L)
+
+        restorer.applyTo(
+            player = player,
+            state = state,
+            onPlaylistRestored = {},
+            onPositionRestored = {}
+        )
+
+        // 关键断言：构建出来的 URI 必须是占位 URI（交给数据源层按 TTL 重新解析），
+        // 而不是持久化下来的、早已过期的签名地址。
+        val uri = restorer.restoreUriFor(item)
+        assertEquals(PlaybackConstants.buildPlaceholderUri("s1", "mid1"), uri)
+        assertNotEquals(expiredUrl, uri)
+        assertTrue(uri.startsWith(PlaybackConstants.PLACEHOLDER_URI_SCHEME))
+
+        verify(exactly = 1) { player.setMediaItems(any()) }
+        verify(exactly = 1) { player.prepare() }
+    }
+
+    @Test
+    fun `restoreUriFor - 无 mediaMid 时也能构造占位 URI`() {
+        val restorer = PlaybackStateRestorer(mockk(relaxed = true))
+        val item = PlaylistItem(
+            songmid = "s2",
+            title = "T",
+            artist = "A",
+            albumUrl = "",
+            streamUrl = "https://example.com/old.m4a"
+        )
+
+        assertEquals("ianmusic://songmid/s2", restorer.restoreUriFor(item))
+    }
+
+    @Test
+    fun `restoreUriFor - 本地曲目保留 content URI`() {
+        val restorer = PlaybackStateRestorer(mockk(relaxed = true))
+        val local = "content://media/external/audio/media/9"
+        val item = PlaylistItem(
+            songmid = "local:9",
+            title = "T",
+            artist = "A",
+            albumUrl = "",
+            streamUrl = local
+        )
+
+        // 本地文件重启后仍然有效，不能像在线歌曲那样换成占位 URI 去网络解析
+        assertEquals(local, restorer.restoreUriFor(item))
     }
 }

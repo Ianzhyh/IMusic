@@ -24,6 +24,19 @@ class LyricsCacheRepository @Inject constructor(
 ) {
     companion object {
         private const val LYRICS_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000L
+        private val QRC_LEAK_REGEX = Regex("""\(\d+,\d+\)""")
+
+        /**
+         * 泛型 Type 必须做成常量并提前解析。
+         *
+         * 之前写在方法体里 `object : TypeToken<List<LyricLine>>() {}.type`：R8 full mode
+         * 会剥掉匿名子类的泛型父类签名（同 PlaybackStateStore 的崩溃成因），
+         * `LyricLine.chars: List<LyricChar>` 会退化成 `LinkedTreeMap`，读到带逐字
+         * 歌词的缓存时直接 ClassCastException。配合 proguard-rules 里对
+         * `com.ianmusica.android.domain.**` 的 keep，这里能稳定拿到真实泛型。
+         */
+        private val LYRICS_LIST_TYPE: java.lang.reflect.Type =
+            object : TypeToken<List<LyricLine>>() {}.type
     }
 
     private val gson = Gson()
@@ -32,11 +45,15 @@ class LyricsCacheRepository @Inject constructor(
         val cached = dao.getLyric(songmid)
         if (cached != null) {
             val lyrics = try {
-                val type = object : TypeToken<List<LyricLine>>() {}.type
-                gson.fromJson<List<LyricLine>>(cached.lyricsJson, type)
+                gson.fromJson<List<LyricLine>>(cached.lyricsJson, LYRICS_LIST_TYPE) ?: emptyList()
             } catch (e: Exception) {
                 Log.e("LyricsCacheRepository", "歌词JSON解析失败", e)
                 emptyList()
+            }
+            // 自愈旧版解析器残留的数字标（如 ((2960,370)Gary Cao)）或缺失 endTimeMs 的旧 QRC 缓存
+            if (isStaleOrCorruptedCache(lyrics)) {
+                val refreshed = fetchAndCacheLyrics(songmid)
+                if (refreshed.isNotEmpty()) return refreshed
             }
             // 缓存过期：后台刷新
             if (cached.fetchedAt > 0 && System.currentTimeMillis() - cached.fetchedAt > LYRICS_CACHE_TTL_MS) {
@@ -45,6 +62,18 @@ class LyricsCacheRepository @Inject constructor(
             return lyrics
         }
         return fetchAndCacheLyrics(songmid)
+    }
+
+    private fun isStaleOrCorruptedCache(lyrics: List<LyricLine>): Boolean {
+        if (lyrics.isEmpty()) return false
+        val hasLeakedQrcTag = lyrics.any { line ->
+            QRC_LEAK_REGEX.containsMatchIn(line.text) ||
+                line.chars.orEmpty().any { QRC_LEAK_REGEX.containsMatchIn(it.text) }
+        }
+        if (hasLeakedQrcTag) return true
+        val hasQrcSyllables = lyrics.any { !it.chars.isNullOrEmpty() }
+        val missingEndTime = hasQrcSyllables && lyrics.all { it.endTimeMs <= 0L }
+        return missingEndTime
     }
 
     private suspend fun fetchAndCacheLyrics(songmid: String): List<LyricLine> {

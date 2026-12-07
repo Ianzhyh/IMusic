@@ -33,17 +33,15 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastRoundToInt
 import androidx.compose.ui.util.lerp
-import com.kyant.backdrop.Backdrop
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberBackdrop
-import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import com.kyant.backdrop.drawBackdrop
-import com.kyant.backdrop.effects.blur
-import com.kyant.backdrop.effects.lens
-import com.kyant.backdrop.highlight.Highlight
-import com.kyant.backdrop.shadow.InnerShadow
-import com.kyant.backdrop.shadow.Shadow
+import io.github.neoruaa.glasmio.glass.render.Backdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCombinedBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
+import com.ianmusica.android.theme.IanMusicTheme
+import com.ianmusica.android.theme.isLightThemeNow
+import io.github.neoruaa.glasmio.glass.render.shadow.InnerShadow
+import io.github.neoruaa.glasmio.glass.render.shadow.Shadow
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -67,13 +65,12 @@ fun LiquidSlider(
     modifier: Modifier = Modifier,
     onValueChangeFinished: (() -> Unit)? = null
 ) {
-    val isLightTheme = !isSystemInDarkTheme()
-    val accentColor =
-        if (isLightTheme) Color(0xFF0088FF)
-        else Color(0xFF0091FF)
-    val trackColor =
-        if (isLightTheme) Color(0xFF787878).copy(0.2f)
-        else Color(0xFF787880).copy(0.36f)
+    val isLightTheme = isLightThemeNow()
+    // 已填充部分用 App 主色，对齐桌面端滑块（`background: var(--color-primary)`）。
+    // 之前用的是 iOS 系统蓝 #0088FF/#0091FF，跟全站靛蓝主色割裂。
+    val accentColor = IanMusicTheme.primary
+    // 未填充轨道对齐桌面 --color-range-track（深色 rgba(255,255,255,0.15) / 浅色 rgba(15,23,42,0.15)）
+    val trackColor = IanMusicTheme.extendedColors.surfaceActive
 
     val trackBackdrop = rememberLayerBackdrop()
     val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
@@ -142,48 +139,33 @@ fun LiquidSlider(
                     .height(6f.dp)
                     .layout { measurable, constraints ->
                         val placeable = measurable.measure(constraints)
-                        val width = (constraints.maxWidth * progress).fastRoundToInt()
-                        layout(width, placeable.height) {
+                        val width = (constraints.maxWidth * progress).fastRoundToInt().coerceAtLeast(0)
+                        layout(width, placeable.height.coerceAtLeast(0)) {
                             placeable.place(0, 0)
                         }
                     }
             )
         }
 
-        // Thumb 视觉层（仅渲染，offset 定位，drawBackdrop 渲染玻璃效果）
+        // Thumb 视觉层（仅渲染，offset 定位，glassSurface 渲染玻璃效果）
         Box(
             Modifier
                 .offset { IntOffset(thumbX.fastRoundToInt(), 0) }
-                .drawBackdrop(
+                .glassSurface(
                     backdrop = rememberCombinedBackdrop(
                         backdrop,
-                        rememberBackdrop(trackBackdrop) { drawBackdrop ->
+                        rememberBackdrop(trackBackdrop) { drawSource ->
                             val p = pressProgress.value
                             val sx = lerp(2f / 3f, 1f, p)
                             val sy = lerp(0f, 1f, p)
                             scale(sx, sy) {
-                                drawBackdrop()
+                                drawSource()
                             }
                         }
                     ),
-                    shape = { CircleShape },
-                    effects = {
-                        val p = pressProgress.value
-                        blur(8f.dp.toPx() * (1f - p))
-                        lens(
-                            10f.dp.toPx() * p,
-                            14f.dp.toPx() * p,
-                            chromaticAberration = true
-                        )
-                    },
-                    highlight = {
-                        val p = pressProgress.value
-                        Highlight.Ambient.copy(
-                            width = Highlight.Ambient.width / 1.5f,
-                            blurRadius = Highlight.Ambient.blurRadius / 1.5f,
-                            alpha = p
-                        )
-                    },
+                    shape = CircleShape,
+                    role = GlassRole.Control,
+                    pressProgress = { pressProgress.value },
                     shadow = {
                         Shadow(
                             radius = 4f.dp,
@@ -201,7 +183,7 @@ fun LiquidSlider(
                         scaleX = scaleAnim.value
                         scaleY = scaleAnim.value
                     },
-                    onDrawSurface = {
+                    onDrawSurfaceExtra = {
                         val p = pressProgress.value
                         drawRect(Color.White.copy(alpha = 1f - p))
                     }
@@ -250,8 +232,20 @@ fun LiquidSlider(
                             val event = awaitPointerEvent(PointerEventPass.Initial)
                             val change = event.changes.firstOrNull { it.id == down.id }
 
-                            // 手指抬起 → tap，已在第一步更新，直接退出
-                            if (change == null || !change.pressed) break@directionLoop
+                            // 手指抬起 → tap，已在第一步更新
+                            // 轻点不会进入下方拖动分支，这里补一段按压渐入→松开，让触点柔光也生效；
+                            // spring 参数沿用本文件既有值，不改变点击本身的行为。
+                            if (change == null || !change.pressed) {
+                                animationScope.launch {
+                                    pressProgress.animateTo(1f, spring(1f, 1000f, 0.001f))
+                                    pressProgress.animateTo(0f, spring(1f, 1000f, 0.001f))
+                                }
+                                animationScope.launch {
+                                    scaleAnim.animateTo(1.5f, spring(0.65f, 250f, 0.001f))
+                                    scaleAnim.animateTo(1f, spring(0.65f, 250f, 0.001f))
+                                }
+                                break@directionLoop
+                            }
 
                             val dx = abs(change.position.x - startX)
                             val dy = abs(change.position.y - startY)

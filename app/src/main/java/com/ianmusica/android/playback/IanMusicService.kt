@@ -1,4 +1,4 @@
-package com.ianmusica.android.playback
+﻿package com.ianmusica.android.playback
 
 import android.app.PendingIntent
 import android.content.Context
@@ -18,10 +18,17 @@ import androidx.media3.exoplayer.audio.TeeAudioProcessor
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import com.google.common.collect.ImmutableList
 import com.ianmusica.android.MainActivity
+import com.ianmusica.android.R
+import com.ianmusica.android.data.repository.MusicRepository
+import com.ianmusica.android.data.repository.QQAccountRepository
+import com.ianmusica.android.domain.PlaylistItem
 import com.ianmusica.android.widget.WidgetState
 import com.ianmusica.android.widget.WidgetSync
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import javax.inject.Inject
@@ -35,10 +42,20 @@ class IanMusicService : MediaSessionService() {
     @Inject lateinit var widgetSync: WidgetSync
     @Inject lateinit var mediaDownloadCache: MediaDownloadCache
     @Inject lateinit var castPlayerManager: CastPlayerManager
+    @Inject lateinit var appPreferences: com.ianmusica.android.data.AppPreferences
+    @Inject lateinit var audioEffectsController: AudioEffectsController
+    @Inject lateinit var musicRepository: MusicRepository
+    @Inject lateinit var qqAccountRepository: QQAccountRepository
 
     private var mediaSession: MediaSession? = null
     private var exoPlayer: ExoPlayer? = null
     private var forwardingPlayer: IanMusicForwardingPlayer? = null
+    private var favoriteSongmids: Set<String> = emptySet()
+
+    /** 服务生命周期内的协程作用域，用于观察「无缝播放」等播放器侧设置。 */
+    private val serviceScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate
+    )
 
     companion object {
         const val ACTION_SLEEP_TIMER = "com.ianmusica.android.ACTION_SLEEP_TIMER"
@@ -46,24 +63,38 @@ class IanMusicService : MediaSessionService() {
         const val ACTION_NEXT = "com.ianmusica.android.ACTION_NEXT"
         const val ACTION_PREV = "com.ianmusica.android.ACTION_PREV"
         private const val SEEK_INCREMENT_MS = 5000L
+
+        /** 播放通知渠道 id（与 App 品牌一致）。 */
+        const val NOTIFICATION_CHANNEL_ID = "com.ianmusica.android.playback"
     }
 
     override fun onCreate() {
         super.onCreate()
 
-        val dataSourceFactory = DefaultHttpDataSource.Factory()
-        val cacheDataSourceFactory = CacheDataSource.Factory()
-            .setCache(mediaDownloadCache.cache)
-            .setUpstreamDataSourceFactory(dataSourceFactory)
-            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        // 上游用 DefaultDataSource 而不是 DefaultHttpDataSource：
+        // 它是后者的严格超集——http(s) 仍走 DefaultHttpDataSource，
+        // 另外多了 file:// / content:// / asset:// 的支持，本地音乐才能播放。
+        val httpDataSourceFactory = DefaultHttpDataSource.Factory()
+        val dataSourceFactory = androidx.media3.datasource.DefaultDataSource.Factory(
+            this,
+            httpDataSourceFactory
+        )
+        // cache 为 null 时（缓存初始化失败）跳过 CacheDataSource，直接走上游，避免 NPE
+        val upstreamFactory = mediaDownloadCache.cache?.let { cache ->
+            CacheDataSource.Factory()
+                .setCache(cache)
+                .setUpstreamDataSourceFactory(dataSourceFactory)
+                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        } ?: dataSourceFactory
 
-        val resolvingDataSourceFactory = ResolvingDataSource.Factory(cacheDataSourceFactory) { dataSpec ->
+        val resolvingDataSourceFactory = ResolvingDataSource.Factory(upstreamFactory) { dataSpec ->
             val uriStr = dataSpec.uri.toString()
             if (streamResolver.isPlaceholderUri(uriStr)) {
                 val songmid = streamResolver.extractSongmid(uriStr)
+                val mediaMid = streamResolver.extractMediaMid(uriStr)
                 val resolvedUrl = runBlocking {
                     withTimeout(10_000) {
-                        streamResolver.resolve(songmid)
+                        streamResolver.resolve(songmid, mediaMid)
                     }
                 } ?: throw java.io.IOException("无法解析流地址: $songmid")
                 dataSpec.withUri(android.net.Uri.parse(resolvedUrl))
@@ -114,19 +145,97 @@ class IanMusicService : MediaSessionService() {
 
         mediaSession = MediaSession.Builder(this, forwardingPlayer!!)
             .setSessionActivity(pendingIntent)
-            .setCallback(MediaSessionCallback())
+            .setCallback(
+                MediaSessionCallback(
+                    isCurrentFavorite = { isCurrentTrackFavorite() },
+                    onToggleLike = { toggleCurrentTrackLike() },
+                )
+            )
             .build()
+
+        // 通知渠道与图标：默认 provider 用的是 Media3 自带的通用渠道名与图标，
+        // 在系统通知栏里会显得跟 App 无关。这里改成自己的渠道 + 单色小图标。
+        setMediaNotificationProvider(
+            androidx.media3.session.DefaultMediaNotificationProvider(
+                this,
+                androidx.media3.session.DefaultMediaNotificationProvider.NotificationIdProvider {
+                    androidx.media3.session.DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID
+                },
+                NOTIFICATION_CHANNEL_ID,
+                R.string.notification_channel_playback
+            ).apply {
+                setSmallIcon(R.drawable.ic_notification)
+            }
+        )
 
         exoPlayer?.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
                 syncWidget()
+                updateSessionLikeButton()
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 syncWidget()
+                // 频谱平滑循环只在真正播放时跑（暂停 / 未播放时无人消费，纯浪费唤醒）
+                visualizerProcessor.setActive(isPlaying)
+            }
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                // 音效必须绑定到实际播放的 audio session，session 变化时重建效果链
+                audioEffectsController.attach(audioSessionId)
             }
         })
 
+        // 首次构建时 session 可能已就绪（不会再回调 onAudioSessionIdChanged）
+        exoPlayer?.audioSessionId?.takeIf { it > 0 }?.let {
+            audioEffectsController.attach(it)
+        }
+
         castPlayerManager.initialize(this, mediaSession!!, forwardingPlayer!!)
+
+        // 「无缝播放」设置生效。
+        // 注意：setPauseAtEndOfMediaItems 只存在于 ExoPlayer 接口上（Player / MediaController 都没有），
+        // 因此必须在服务侧、对真实的播放器实例应用，客户端无法通过 MediaController 设置。
+        // 关闭无缝播放 → 每首歌结尾插入停顿。
+        serviceScope.launch {
+            appPreferences.gaplessPlaybackFlow.collect { enabled ->
+                exoPlayer?.setPauseAtEndOfMediaItems(!enabled)
+            }
+        }
+
+        // 实时同步通知栏 / 媒体中心红心按钮（切歌或收藏集合变动时刷新图标）
+        serviceScope.launch {
+            musicRepository.favoriteSongsFlow.collect { favorites ->
+                favoriteSongmids = favorites.map { it.songmid }.toSet()
+                updateSessionLikeButton()
+            }
+        }
+    }
+
+    private fun isCurrentTrackFavorite(): Boolean {
+        val mediaId = exoPlayer?.currentMediaItem?.mediaId.orEmpty()
+        return mediaId.isNotEmpty() && favoriteSongmids.contains(mediaId)
+    }
+
+    private fun updateSessionLikeButton() {
+        val session = mediaSession ?: return
+        val button = MediaSessionCallback.buildLikeButton(isCurrentTrackFavorite())
+        session.setCustomLayout(ImmutableList.of(button))
+    }
+
+    private fun toggleCurrentTrackLike() {
+        val item = exoPlayer?.currentMediaItem ?: return
+        val songmid = item.mediaId
+        if (songmid.isBlank()) return
+        val meta = item.mediaMetadata
+        val playlistItem = PlaylistItem(
+            songmid = songmid,
+            title = meta.title?.toString().orEmpty(),
+            artist = meta.artist?.toString().orEmpty(),
+            albumUrl = meta.artworkUri?.toString().orEmpty(),
+        )
+        serviceScope.launch {
+            val liked = musicRepository.toggleFavoriteSong(playlistItem)
+            qqAccountRepository.pushLikeChangeToCloud(songmid, liked)
+        }
     }
 
     private fun syncWidget() {
@@ -134,7 +243,7 @@ class IanMusicService : MediaSessionService() {
         val item = player.currentMediaItem
         val state = WidgetState(
             title = item?.mediaMetadata?.title?.toString() ?: "Not Playing",
-            artist = item?.mediaMetadata?.artist?.toString() ?: "Melodix",
+            artist = item?.mediaMetadata?.artist?.toString() ?: "IMusic",
             isPlaying = player.isPlaying
         )
         val coverUrl = item?.mediaMetadata?.artworkUri?.toString()
@@ -177,6 +286,8 @@ class IanMusicService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        serviceScope.cancel()
+        audioEffectsController.release()
         castPlayerManager.release()
         mediaSession?.release()
         mediaSession = null

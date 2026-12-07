@@ -64,6 +64,28 @@ object MelodixColors {
     val LightSurfaceActive = Color(0xFF0F172A).copy(alpha = 0.1f)
     val LightHover = Color(0xFF0F172A).copy(alpha = 0.04f)
 
+    // Semantic Icon Tokens (桌面端 HIG §4.4 --color-icon / -active / -disabled)
+    val Icon = Color.White.copy(alpha = 0.7f)
+    val IconActive = Color.White.copy(alpha = 0.9f)
+    val IconDisabled = Color.White.copy(alpha = 0.3f)
+    /**
+     * 玻璃浮层（弹窗 / 浮岛 / 迷你播放器 / Toast）的容器底色。
+     *
+     * 之前这段 `if (浅色) #FAFAFA@60% else #121212@40%` 在 10 个文件里各写了一遍，
+     * 而且 alpha 还有 0.4/0.6 两种写法 —— 同一屏上出现两个浮层时底色深浅不一致，
+     * 这就是「割裂感」的来源。统一到这里，只此一处。
+     *
+     * 说明：桌面端 `--glass-bg` 是 `rgba(15,18,35,0.05)`（5%），因为它依赖
+     * `backdrop-filter: blur(80px)` 提供分离度；移动端模糊半径更小且常叠在
+     * 滚动内容之上，5% 会糊成一片，因此这里用更高的不透明度保证可读性。
+     */
+    val GlassContainer = Color(0xFF121212).copy(alpha = 0.4f)
+    val LightGlassContainer = Color(0xFFFAFAFA).copy(alpha = 0.6f)
+
+    val LightIcon = Color(0xFF0F172A).copy(alpha = 0.7f)
+    val LightIconActive = Color(0xFF0F172A).copy(alpha = 0.9f)
+    val LightIconDisabled = Color(0xFF0F172A).copy(alpha = 0.3f)
+
     // Dark Mode Surface (legacy compat)
     val Surface = Color(0xFF1C1C1E)
     val SurfaceSecondary = Color(0xFF2C2C2E)

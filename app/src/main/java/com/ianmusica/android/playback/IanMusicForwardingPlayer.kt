@@ -7,7 +7,7 @@ import androidx.media3.common.util.UnstableApi
 /**
  * 包装 ExoPlayer 的 ForwardingPlayer，扩展循环播放语义：
  * - 当 repeatMode != REPEAT_MODE_OFF 时，hasNext/hasPreviousMediaItem 永远为 true
- * - seekToNext/seekToPrevious 在无下一首/上一首时回绕到 0
+ * - seekToNext/seekToPrevious 在无下一首/上一首时直接返回（空队列安全，避免 seekTo(0) 触发异常）
  * - 显式声明 COMMAND_SEEK_TO_NEXT/PREVIOUS 可用，确保 UI 控制按钮始终可见
  */
 @UnstableApi
@@ -33,18 +33,16 @@ class IanMusicForwardingPlayer(
     }
 
     override fun seekToNextMediaItem() {
-        if (super.hasNextMediaItem()) {
-            super.seekToNextMediaItem()
-        } else {
-            super.seekTo(0)
+        if (!super.hasNextMediaItem()) {
+            return
         }
+        super.seekToNextMediaItem()
     }
 
     override fun seekToPreviousMediaItem() {
-        if (super.hasPreviousMediaItem()) {
-            super.seekToPreviousMediaItem()
-        } else {
-            super.seekTo(0)
+        if (!super.hasPreviousMediaItem()) {
+            return
         }
+        super.seekToPreviousMediaItem()
     }
 }

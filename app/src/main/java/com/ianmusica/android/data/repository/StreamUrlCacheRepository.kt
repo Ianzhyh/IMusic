@@ -8,16 +8,20 @@ import com.ianmusica.android.domain.AudioQuality
 import com.ianmusica.android.network.StreamProtocol
 import com.ianmusica.android.network.StreamResult
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
  * 流地址缓存仓库：从 Room 缓存读取流地址，缓存过期/缺失时网络获取并写入；
- * 同时维护 [currentActualQuality] 状态供 UI 读取实际命中的音质。
+ * 按曲目 `songmid` 记录从真实流地址前缀反推的实际命中音质，避免下一首预缓冲或缓存命中覆盖错乱。
  */
 @Singleton
 class StreamUrlCacheRepository @Inject constructor(
@@ -30,9 +34,15 @@ class StreamUrlCacheRepository @Inject constructor(
         private const val STREAM_URL_CACHE_TTL_MS = 15 * 60 * 1000L
     }
 
-    // 播放音质状态：由 getStreamUrl 在缓存命中/网络返回时写入，UI 层通过 currentActualQuality 读取。
+    // 最近一次解析的音质与按 songmid 精确索引的真实音质
     private val _currentActualQuality = MutableStateFlow(AudioQuality.LOSSLESS)
     val currentActualQuality: StateFlow<AudioQuality> = _currentActualQuality.asStateFlow()
+
+    private val actualQualityBySongmid = ConcurrentHashMap<String, AudioQuality>()
+    private val _qualityUpdates = MutableSharedFlow<Pair<String, AudioQuality>>(extraBufferCapacity = 16)
+    val qualityUpdates: SharedFlow<Pair<String, AudioQuality>> = _qualityUpdates.asSharedFlow()
+
+    fun getActualQuality(songmid: String): AudioQuality? = actualQualityBySongmid[songmid]
 
     suspend fun getStreamUrl(songmid: String, mediaMid: String? = null): String? {
         val currentQuality = prefs.audioQualityStateFlow.value
@@ -49,7 +59,10 @@ class StreamUrlCacheRepository @Inject constructor(
         if (url == null) {
             val result: StreamResult = streamProtocol.getStreamUrl(songmid, mediaMid)
             url = result.url
-            _currentActualQuality.value = result.quality
+            val actualQuality = AudioQuality.fromStreamUrl(url) ?: result.quality
+            actualQualityBySongmid[songmid] = actualQuality
+            _currentActualQuality.value = actualQuality
+            _qualityUpdates.tryEmit(songmid to actualQuality)
             if (url != null) {
                 dao.insertStreamUrl(
                     StreamUrlCache(
@@ -62,12 +75,11 @@ class StreamUrlCacheRepository @Inject constructor(
                 )
             }
         } else {
-            // 缓存命中：同步音质状态为当前目标音质（缓存按目标音质检索）
-            _currentActualQuality.value = when (currentQuality) {
-                "lossless" -> AudioQuality.LOSSLESS
-                "high" -> AudioQuality.HIGH
-                else -> AudioQuality.STANDARD
-            }
+            // 缓存命中：优先从缓存流地址文件名前缀解析真实落盘音质，再回退到 prefKey 映射
+            val actualQuality = AudioQuality.fromStreamUrl(url) ?: AudioQuality.fromPrefKey(currentQuality)
+            actualQualityBySongmid[songmid] = actualQuality
+            _currentActualQuality.value = actualQuality
+            _qualityUpdates.tryEmit(songmid to actualQuality)
         }
 
         // 异步清理过期缓存

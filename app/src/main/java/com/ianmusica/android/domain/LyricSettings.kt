@@ -1,0 +1,320 @@
+﻿package com.ianmusica.android.domain
+
+import androidx.compose.ui.text.font.FontWeight
+import org.json.JSONObject
+
+/**
+ * 歌词排版样式。
+ *
+ * 两个字号的取舍：
+ * - [KARAOKE] 走 vendored accompanist-lyrics 的逐字渲染（卡拉 OK 擦亮 + 逐字抬升 + 光晕 + 平衡换行），
+ *   排版参数全部来自本文件，默认值对齐 MeiloX，但**字重更粗**（我们的偏好）。
+ * - [JELLY] 保留本项目原有的「果冻波浪」逐行位移，作为差异点保留可选。
+ */
+enum class LyricStyle(val key: String) {
+    KARAOKE("karaoke"),
+    JELLY("jelly");
+
+    companion object {
+        fun fromKey(key: String?): LyricStyle =
+            entries.firstOrNull { it.key == key } ?: KARAOKE
+    }
+}
+
+/** 播放器背景样式（对齐 MeiloX 多样式体系）。 */
+enum class PlayerBackgroundStyle(val key: String) {
+    /** MeiloX 同款 AGSL 流光网格（AMLL 色彩预处理 + 三轨道流光 + 歌词态柔化）。 */
+    MESH("mesh"),
+
+    /** MeiloX Ambient 同款四色球 100dp 流体柔光。 */
+    AMBIENT("ambient"),
+
+    /** 全屏封面深度虚化（封面高斯模糊 + 呼吸漂移 + 可读性暗角）。 */
+    COVER_BLUR("cover_blur"),
+
+    /** 多层径向极光丝带（轻盈丝滑极光漂移）。 */
+    AURORA("aurora"),
+
+    /** 经典深邃（静态封面主色暗调渐变，极致专注歌词与省电）。 */
+    CLASSIC("classic");
+
+    companion object {
+        fun fromKey(key: String?): PlayerBackgroundStyle =
+            entries.firstOrNull { it.key == key } ?: CLASSIC
+    }
+}
+
+/**
+ * 歌词外观设置。
+ *
+ * 所有字段都可被设置页直接修改，且都必须带上**钳制**（见 [sanitized]）：
+ * 用户手改 DataStore / 旧版本 JSON 残留都不应该让界面出现 0sp 或 100sp 的歌词。
+ */
+data class LyricSettings(
+    val style: LyricStyle = LyricStyle.KARAOKE,
+
+    /** 全局字号缩放，作用于当前行 / 非当前行 / 翻译三档。 */
+    val fontScale: Float = 1f,
+
+    /** 当前行字号（sp，缩放前）。默认 30sp 粗体，与宽行距搭配呈现醒目视觉重心。 */
+    val activeSizeSp: Float = 30f,
+
+    /**
+     * 非当前行字号（sp，缩放前）。
+     *
+     * 默认与 [activeSizeSp] 同为 30sp：
+     * 非当前行不缩字号，靠缩放、亮度与距离模糊自然退后，避免切句重新换行引起画面跳动。
+     */
+    val inactiveSizeSp: Float = 30f,
+
+    /** 翻译字号（sp，缩放前）。 */
+    val translationSizeSp: Float = 18f,
+
+    /** 当前行字重（默认 700 / Bold）。 */
+    val activeWeight: Int = 700,
+
+    /** 非当前行字重（默认 700 / Bold，靠亮度与景深模糊区分层次）。 */
+    val inactiveWeight: Int = 700,
+
+    /** 翻译歌词字重（默认 700 / Bold）。 */
+    val translationWeight: Int = 700,
+
+    /** 行高倍数（em），默认 1.24×，让双行歌词呼吸更舒展。 */
+    val lineHeightEm: Float = 1.24f,
+
+    /**
+     * 非当前行亮度（0..1）。
+     *
+     * 用 96 级 `ColorFilter.colorMatrix(setToScale)` 实现，**不是 alpha**：
+     * alpha 会让背景透上来（发灰、发脏），ColorMatrix 只压 RGB、coverage 保持，
+     * 所以暗色背景上仍然是"字变暗"而不是"字变半透明"。
+     */
+    val inactiveBrightness: Float = 0.38f,
+
+    /** 非当前行缩放比例（默认 0.96，600ms 进 / 300ms 出）。 */
+    val inactiveScale: Float = 0.96f,
+
+    /** 非当前行模糊开关。 */
+    val blurEnabled: Boolean = true,
+
+    /** 每远一行的模糊增量（dp，按屏幕密度自适应换算为像素）。 */
+    val blurDelta: Float = 1.8f,
+
+    /** 逐字光晕。 */
+    val glowEnabled: Boolean = true,
+
+    /** 逐字抬升。 */
+    val liftEnabled: Boolean = true,
+
+    /** 长音延音（拖长音的字有额外起伏）。 */
+    val longToneEnabled: Boolean = true,
+
+    /** 自动跟随当前行。 */
+    val autoFollowEnabled: Boolean = true,
+
+    /** 显示翻译。 */
+    val showTranslation: Boolean = true,
+
+    /** 显示罗马音。 */
+    val showPhonetic: Boolean = true,
+
+    /** 列表上下留白（dp），决定首行 / 末行能被滚到哪里。 */
+    val offsetDp: Float = 32f,
+
+    /** 当前行在视口中的垂直位置（0..1，越小越靠上）。 */
+    val readingPosition: Float = 0.19f
+) {
+
+    /** 实际渲染用的当前行字号。 */
+    val activeSp: Float get() = activeSizeSp * fontScale
+
+    /** 实际渲染用的非当前行字号。 */
+    val inactiveSp: Float get() = inactiveSizeSp * fontScale
+
+    /** 实际渲染用的翻译字号。 */
+    val translationSp: Float get() = translationSizeSp * fontScale
+
+    val activeFontWeight: FontWeight
+        get() = when {
+            activeWeight >= 900 -> FontWeight.Black
+            activeWeight >= 800 -> FontWeight.ExtraBold
+            activeWeight >= 700 -> FontWeight.Bold
+            activeWeight >= 600 -> FontWeight.SemiBold
+            activeWeight >= 500 -> FontWeight.Medium
+            else -> FontWeight.Normal
+        }
+
+    val inactiveFontWeight: FontWeight
+        get() = when {
+            inactiveWeight >= 900 -> FontWeight.Black
+            inactiveWeight >= 800 -> FontWeight.ExtraBold
+            inactiveWeight >= 700 -> FontWeight.Bold
+            inactiveWeight >= 600 -> FontWeight.SemiBold
+            inactiveWeight >= 500 -> FontWeight.Medium
+            else -> FontWeight.Normal
+        }
+
+    val translationFontWeight: FontWeight
+        get() = when {
+            translationWeight >= 900 -> FontWeight.Black
+            translationWeight >= 800 -> FontWeight.ExtraBold
+            translationWeight >= 700 -> FontWeight.Bold
+            translationWeight >= 600 -> FontWeight.SemiBold
+            translationWeight >= 500 -> FontWeight.Medium
+            else -> FontWeight.Normal
+        }
+
+    /**
+     * 白名单钳制。所有入口（JSON 反序列化 / 设置页滑块）都先过这里。
+     */
+    fun sanitized(): LyricSettings = copy(
+        fontScale = fontScale.coerceIn(MIN_FONT_SCALE, MAX_FONT_SCALE),
+        activeSizeSp = activeSizeSp.coerceIn(MIN_ACTIVE_SP, MAX_ACTIVE_SP),
+        inactiveSizeSp = inactiveSizeSp.coerceIn(MIN_INACTIVE_SP, MAX_INACTIVE_SP),
+        translationSizeSp = translationSizeSp.coerceIn(MIN_TRANSLATION_SP, MAX_TRANSLATION_SP),
+        activeWeight = snapWeight(activeWeight),
+        inactiveWeight = snapWeight(inactiveWeight),
+        translationWeight = snapWeight(translationWeight),
+        lineHeightEm = lineHeightEm.coerceIn(MIN_LINE_HEIGHT_EM, MAX_LINE_HEIGHT_EM),
+        inactiveBrightness = inactiveBrightness.coerceIn(MIN_INACTIVE_BRIGHTNESS, MAX_INACTIVE_BRIGHTNESS),
+        inactiveScale = inactiveScale.coerceIn(MIN_INACTIVE_SCALE, MAX_INACTIVE_SCALE),
+        blurDelta = blurDelta.coerceIn(MIN_BLUR_DELTA, MAX_BLUR_DELTA),
+        offsetDp = offsetDp.coerceIn(MIN_OFFSET_DP, MAX_OFFSET_DP),
+        readingPosition = readingPosition.coerceIn(MIN_READING_POSITION, MAX_READING_POSITION)
+    )
+
+    fun toJson(): String = JSONObject().apply {
+        put("schemaVersion", CURRENT_SCHEMA_VERSION)
+        put("style", style.key)
+        put("fontScale", fontScale.toDouble())
+        put("activeSizeSp", activeSizeSp.toDouble())
+        put("inactiveSizeSp", inactiveSizeSp.toDouble())
+        put("translationSizeSp", translationSizeSp.toDouble())
+        put("activeWeight", activeWeight)
+        put("inactiveWeight", inactiveWeight)
+        put("translationWeight", translationWeight)
+        put("lineHeightEm", lineHeightEm.toDouble())
+        put("inactiveBrightness", inactiveBrightness.toDouble())
+        put("inactiveScale", inactiveScale.toDouble())
+        put("blurEnabled", blurEnabled)
+        put("blurDelta", blurDelta.toDouble())
+        put("glowEnabled", glowEnabled)
+        put("liftEnabled", liftEnabled)
+        put("longToneEnabled", longToneEnabled)
+        put("autoFollowEnabled", autoFollowEnabled)
+        put("showTranslation", showTranslation)
+        put("showPhonetic", showPhonetic)
+        put("offsetDp", offsetDp.toDouble())
+        put("readingPosition", readingPosition.toDouble())
+    }.toString()
+
+    companion object {
+        private const val CURRENT_SCHEMA_VERSION = 4
+        const val MIN_FONT_SCALE = 0.8f
+        const val MAX_FONT_SCALE = 1.6f
+
+        const val MIN_ACTIVE_SP = 20f
+        const val MAX_ACTIVE_SP = 48f
+        const val MIN_INACTIVE_SP = 14f
+        const val MAX_INACTIVE_SP = 36f
+        const val MIN_TRANSLATION_SP = 11f
+        const val MAX_TRANSLATION_SP = 24f
+
+        const val MIN_LINE_HEIGHT_EM = 1.0f
+        const val MAX_LINE_HEIGHT_EM = 1.8f
+
+        const val MIN_INACTIVE_BRIGHTNESS = 0.15f
+        const val MAX_INACTIVE_BRIGHTNESS = 1f
+
+        const val MIN_INACTIVE_SCALE = 0.9f
+        const val MAX_INACTIVE_SCALE = 1f
+
+        const val MIN_BLUR_DELTA = 0f
+        const val MAX_BLUR_DELTA = 5f
+
+        const val MIN_OFFSET_DP = 8f
+        const val MAX_OFFSET_DP = 120f
+
+        const val MIN_READING_POSITION = 0.08f
+        const val MAX_READING_POSITION = 0.45f
+
+        /** 字重只能落在 Material 的离散档位上，避免出现 651 这种无字体的值。 */
+        val WEIGHT_STEPS = listOf(400, 500, 600, 700, 800, 900)
+
+        private fun snapWeight(value: Int): Int =
+            WEIGHT_STEPS.minByOrNull { kotlin.math.abs(it - value) } ?: 600
+
+        fun parse(raw: String?): LyricSettings {
+            if (raw.isNullOrBlank()) return LyricSettings()
+            return runCatching {
+                val o = JSONObject(raw)
+                val schemaVersion = o.optInt("schemaVersion", 1)
+                var activeSizeSp = o.optDouble("activeSizeSp", 30.0).toFloat()
+                var inactiveSizeSp = o.optDouble("inactiveSizeSp", 30.0).toFloat()
+                var translationSizeSp = o.optDouble("translationSizeSp", 18.0).toFloat()
+                var activeWeight = o.optInt("activeWeight", 700)
+                var inactiveWeight = o.optInt("inactiveWeight", 700)
+                var translationWeight = o.optInt("translationWeight", 700)
+                var lineHeightEm = o.optDouble("lineHeightEm", 1.24).toFloat()
+                var inactiveBrightness = o.optDouble("inactiveBrightness", 0.38).toFloat()
+                var inactiveScale = o.optDouble("inactiveScale", 0.96).toFloat()
+                var blurDelta = o.optDouble("blurDelta", 1.8).toFloat()
+                var readingPosition = o.optDouble("readingPosition", 0.19).toFloat()
+
+                // 自动迁移旧版未手动调整的默认参数至新版宽行距与密度自适应景深模糊
+                if (schemaVersion < CURRENT_SCHEMA_VERSION) {
+                    val isLegacyExtraBoldDefault =
+                        activeWeight == 800 && inactiveWeight == 800 &&
+                            (activeSizeSp in 27.9f..34.1f && inactiveSizeSp in 27.9f..34.1f)
+                    val isLegacyV3Default =
+                        activeSizeSp in 27.9f..28.1f && inactiveSizeSp in 27.9f..28.1f &&
+                            activeWeight == 700 && inactiveWeight == 700
+                    val isLegacyOversizedDefault =
+                        activeSizeSp >= 33.9f && inactiveSizeSp >= 33.9f
+                    if (isLegacyExtraBoldDefault || isLegacyOversizedDefault || isLegacyV3Default) {
+                        activeSizeSp = 30f
+                        inactiveSizeSp = 30f
+                        if (translationSizeSp >= 19.5f || translationSizeSp in 16.9f..18.1f) {
+                            translationSizeSp = 18f
+                        }
+                        activeWeight = 700
+                        inactiveWeight = 700
+                        translationWeight = 700
+                        if (lineHeightEm in 1.19f..1.26f) lineHeightEm = 1.24f
+                        if (inactiveBrightness in 0.39f..0.41f) inactiveBrightness = 0.38f
+                        if (inactiveScale in 0.97f..0.99f) inactiveScale = 0.96f
+                        if (readingPosition in 0.14f..0.16f) readingPosition = 0.19f
+                    }
+                    // 旧版 blurDelta 单位是 px（默认 3.0），仅在明确写入旧字段时转换为 dp（1.8dp 约等于 3× 屏 5.4px）
+                    if (schemaVersion <= 3 && o.has("blurDelta")) {
+                        blurDelta = if (blurDelta in 2.9f..3.1f) 1.8f else (blurDelta * 0.6f).coerceIn(MIN_BLUR_DELTA, MAX_BLUR_DELTA)
+                    }
+                }
+
+                LyricSettings(
+                    style = LyricStyle.fromKey(o.optString("style", LyricStyle.KARAOKE.key)),
+                    fontScale = o.optDouble("fontScale", 1.0).toFloat(),
+                    activeSizeSp = activeSizeSp,
+                    inactiveSizeSp = inactiveSizeSp,
+                    translationSizeSp = translationSizeSp,
+                    activeWeight = activeWeight,
+                    inactiveWeight = inactiveWeight,
+                    translationWeight = translationWeight,
+                    lineHeightEm = lineHeightEm,
+                    inactiveBrightness = inactiveBrightness,
+                    inactiveScale = inactiveScale,
+                    blurEnabled = o.optBoolean("blurEnabled", true),
+                    blurDelta = blurDelta,
+                    glowEnabled = o.optBoolean("glowEnabled", true),
+                    liftEnabled = o.optBoolean("liftEnabled", true),
+                    longToneEnabled = o.optBoolean("longToneEnabled", true),
+                    autoFollowEnabled = o.optBoolean("autoFollowEnabled", true),
+                    showTranslation = o.optBoolean("showTranslation", true),
+                    showPhonetic = o.optBoolean("showPhonetic", true),
+                    offsetDp = o.optDouble("offsetDp", 32.0).toFloat(),
+                    readingPosition = readingPosition,
+                ).sanitized()
+            }.getOrDefault(LyricSettings())
+        }
+    }
+}

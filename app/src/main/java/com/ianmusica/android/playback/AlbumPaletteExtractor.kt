@@ -1,4 +1,4 @@
-package com.ianmusica.android.playback
+﻿package com.ianmusica.android.playback
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -11,6 +11,8 @@ import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.ianmusica.android.di.ApplicationScope
+import com.ianmusica.android.theme.MelodixColors
+import com.ianmusica.android.theme.color.ColorExtractionUtils
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,7 +28,13 @@ data class AlbumPalette(
     val primary: Color,     // 主色（vibrant 或 dominant）
     val secondary: Color,   // 次色（darkVibrant 或 lightVibrant）
     val tertiary: Color,    // 第三色（muted 或 darkMuted）
-    val base: Color         // 基底深色
+    val base: Color,        // 基底深色
+    /**
+     * 动态主色 —— 驱动全应用的激活态/进度条/按钮（对齐桌面端 `--color-primary`）。
+     * 桌面端优先级：Vibrant → DarkVibrant → Muted → 品牌默认 `#6366F1`。
+     * 无封面时保持品牌默认色。
+     */
+    val themeColor: Color = MelodixColors.Primary
 )
 
 @Singleton
@@ -64,12 +72,41 @@ class AlbumPaletteExtractor @Inject constructor(
         val palette = Palette.from(bitmap).generate()
         // dominant 色一定存在，作为兜底，避免 Palette 返回硬编码紫色默认值
         val dominant = palette.getDominantColor(0xFF2A2A2A.toInt())
-        // 各 swatch 找不到时全部回退到 dominant，绝不引入封面之外的颜色
-        val primary = Color(palette.getVibrantColor(dominant))
+
+        // --- 播放页背景：走 MeiloX 的「色相保留 + 亮度受控」路线 ---
+        // 直接拿 vibrantSwatch 当背景，浅色封面会炸、深色封面会糊成黑块。
+        // ColorExtractionUtils.detailBackgroundColor 把感知亮度钉在 tone 22（暗色），
+        // 也就保证了「无论封面多亮，背景都不会刺眼」。
+        val seed = Color(palette.getVibrantColor(dominant))
+        val bgStart = ColorExtractionUtils.detailBackgroundColor(seed, isDark = true)
+        val bgEnd = ColorExtractionUtils.detailBackgroundEndColor(bgStart)
+        val accent = ColorExtractionUtils.detailAccentColor(
+            seedColor = seed,
+            backgroundColor = bgStart,
+            backgroundEndColor = bgEnd
+        )
+
+        // 中间两档仍用 Palette 的语义色，保持着色层次（纯 HCT 生成会丢掉层次）
         val secondary = Color(palette.getDarkVibrantColor(dominant))
         val tertiary = Color(palette.getMutedColor(dominant))
-        val base = Color(palette.getDarkMutedColor(dominant))
-        Log.d("AlbumPaletteExtractor", "提取颜色 primary=$primary secondary=$secondary tertiary=$tertiary base=$base dominant=${Color(dominant)}")
-        return AlbumPalette(primary, secondary, tertiary, base)
+
+        // 动态主色：Vibrant → DarkVibrant → Muted → 品牌默认。
+        // 关键改动：过一遍 themeAccentColor 做对比度修正 ——
+        // 原来裸色在浅色主题下经常读不清（灰白封面抽出近白色当强调色）。
+        val rawTheme = palette.vibrantSwatch?.rgb
+            ?: palette.darkVibrantSwatch?.rgb
+            ?: palette.mutedSwatch?.rgb
+        val resolvedThemeColor = ColorExtractionUtils.themeAccentColor(
+            seedColor = rawTheme?.let { Color(it) } ?: MelodixColors.Primary,
+            isDark = true
+        )
+
+        Log.d(
+            "AlbumPaletteExtractor",
+            "提取颜色 seed=$seed bgStart=$bgStart bgEnd=$bgEnd accent=$accent " +
+                "secondary=$secondary tertiary=$tertiary themeColor=$resolvedThemeColor " +
+                "dominant=${Color(dominant)}"
+        )
+        return AlbumPalette(bgStart, secondary, tertiary, bgEnd, resolvedThemeColor)
     }
 }

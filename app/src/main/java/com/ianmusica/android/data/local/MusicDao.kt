@@ -14,8 +14,14 @@ interface MusicDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSong(song: SongEntity)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertSongIfAbsent(song: SongEntity)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSongs(songs: List<SongEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertSongsIfAbsent(songs: List<SongEntity>)
 
     @Query("SELECT * FROM songs WHERE songmid = :songmid")
     suspend fun getSong(songmid: String): SongEntity?
@@ -29,6 +35,10 @@ interface MusicDao {
 
     @Query("SELECT * FROM playlists WHERE name = :name LIMIT 1")
     suspend fun getPlaylistByName(name: String): PlaylistEntity?
+
+    /** 记录本地歌单与云端自建歌单的绑定关系（新建歌单成功后调用）。 */
+    @Query("UPDATE playlists SET cloudDirId = :dirId, cloudDissId = :dissId WHERE id = :playlistId")
+    suspend fun bindPlaylistToCloud(playlistId: Long, dirId: Int, dissId: String)
 
     @Query("SELECT * FROM playlists WHERE name IN (:names)")
     suspend fun getPlaylistsByNames(names: List<String>): List<PlaylistEntity>
@@ -52,6 +62,10 @@ interface MusicDao {
 
     @Query("DELETE FROM playlist_song_cross_ref WHERE playlistId = :playlistId AND songmid = :songmid")
     suspend fun removeSongFromPlaylist(playlistId: Long, songmid: String)
+
+    /** 批量移除（多选批量操作）。单条 SQL，避免逐条往返。 */
+    @Query("DELETE FROM playlist_song_cross_ref WHERE playlistId = :playlistId AND songmid IN (:songmids)")
+    suspend fun removeSongsFromPlaylist(playlistId: Long, songmids: List<String>)
 
     @Query("DELETE FROM playlist_song_cross_ref WHERE playlistId = :playlistId")
     suspend fun clearPlaylist(playlistId: Long)
@@ -97,5 +111,74 @@ interface MusicDao {
 
     @Query("DELETE FROM stream_url_cache WHERE fetchedAt < :beforeTimestamp")
     suspend fun clearExpiredStreamUrls(beforeTimestamp: Long)
+
+    // Play Count
+    @Query("UPDATE songs SET playCount = playCount + 1 WHERE songmid = :songmid")
+    suspend fun incrementPlayCount(songmid: String)
+
+    /** 合并云端播放次数（取本地与云端较大值，绝不覆盖本地更高计数）。 */
+    @Query("UPDATE songs SET playCount = CASE WHEN playCount < :count THEN :count ELSE playCount END WHERE songmid = :songmid")
+    suspend fun updatePlayCountAtLeast(songmid: String, count: Int)
+
+    @Query("SELECT playCount FROM songs WHERE songmid = :songmid")
+    suspend fun getPlayCount(songmid: String): Int?
+
+    @Query("SELECT songmid, playCount FROM songs WHERE playCount > 0")
+    fun getPlayCountsFlow(): Flow<List<SongPlayCount>>
+
+    // ---- 待同步红心队列（离线/异常时落盘，登录后自动补推） ----
+
+    /** 入队或覆盖同一歌曲的待同步意图（REPLACE 语义 = 以最后一次点击为准）。 */
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPendingLikeSync(entity: PendingLikeSyncEntity)
+
+    @Query("SELECT * FROM pending_like_sync WHERE attempts < :maxAttempts ORDER BY updatedAt ASC LIMIT :limit")
+    suspend fun getPendingLikeSync(maxAttempts: Int, limit: Int): List<PendingLikeSyncEntity>
+
+    @Query("SELECT COUNT(*) FROM pending_like_sync")
+    suspend fun countPendingLikeSync(): Int
+
+    @Query("DELETE FROM pending_like_sync WHERE songmid = :songmid")
+    suspend fun deletePendingLikeSync(songmid: String)
+
+    @Query("DELETE FROM pending_like_sync WHERE attempts >= :maxAttempts")
+    suspend fun deleteExhaustedPendingLikeSync(maxAttempts: Int)
+
+    @Query("UPDATE pending_like_sync SET attempts = attempts + 1, updatedAt = :now WHERE songmid = :songmid")
+    suspend fun bumpPendingLikeSyncAttempt(songmid: String, now: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM pending_like_sync")
+    suspend fun clearPendingLikeSync()
+
+    /** 供单测/调试观察队列内容的快照（按入队顺序）。 */
+    @Query("SELECT * FROM pending_like_sync ORDER BY updatedAt ASC")
+    suspend fun getAllPendingLikeSync(): List<PendingLikeSyncEntity>
+
+    // ---- 离线下载 ----
+
+    @Query("SELECT * FROM downloaded_songs ORDER BY downloadedAt DESC")
+    fun getDownloadedSongsFlow(): kotlinx.coroutines.flow.Flow<List<DownloadedSongEntity>>
+
+    @Query("SELECT * FROM downloaded_songs ORDER BY downloadedAt DESC")
+    suspend fun getDownloadedSongs(): List<DownloadedSongEntity>
+
+    @Query("SELECT * FROM downloaded_songs WHERE songmid = :songmid LIMIT 1")
+    suspend fun getDownloadedSong(songmid: String): DownloadedSongEntity?
+
+    @Query("SELECT songmid FROM downloaded_songs")
+    suspend fun getDownloadedSongmids(): List<String>
+
+    @Insert(onConflict = androidx.room.OnConflictStrategy.REPLACE)
+    suspend fun upsertDownloadedSong(entity: DownloadedSongEntity)
+
+    @Query("DELETE FROM downloaded_songs WHERE songmid = :songmid")
+    suspend fun deleteDownloadedSong(songmid: String)
+
+    @Query("DELETE FROM downloaded_songs")
+    suspend fun clearDownloadedSongs()
 }
 
+data class SongPlayCount(
+    val songmid: String,
+    val playCount: Int,
+)

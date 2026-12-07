@@ -2,6 +2,7 @@ package com.ianmusica.android.playback
 
 import android.content.ComponentName
 import android.content.Context
+import android.util.Log
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
@@ -38,6 +39,7 @@ class PlaybackSessionConnector @Inject constructor(
     @ApplicationScope private val scope: CoroutineScope
 ) {
     companion object {
+        private const val TAG = "PlaybackSessionConnector"
         private const val PLAYBACK_STATE_SAVE_INTERVAL_MS = 5000L
     }
 
@@ -64,7 +66,14 @@ class PlaybackSessionConnector @Inject constructor(
         val sessionToken = SessionToken(context, ComponentName(context, IanMusicService::class.java))
         val future = MediaController.Builder(context, sessionToken).buildAsync()
         future.addListener({
-            val controller = future.get()
+            // future.get() 在 MediaController 绑定失败时会抛 ExecutionException，
+            // 用 try-catch 保护避免应用崩溃，mediaController 保持 null。
+            val controller = try {
+                future.get()
+            } catch (e: Exception) {
+                Log.e(TAG, "MediaController buildAsync failed", e)
+                return@addListener
+            }
             mediaController = controller
             onConnected(controller)
             onStateChanged()

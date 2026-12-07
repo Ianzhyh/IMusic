@@ -9,8 +9,15 @@ import com.ianmusica.android.domain.PlaylistRepository
 import com.ianmusica.android.domain.SearchRepository
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -22,78 +29,502 @@ sealed interface HomeUiState {
     data class Success(
         val playlists: List<PlaylistPreview> = emptyList(),
         val toplists: List<ToplistPreview> = emptyList(),
+        /** 懂你的新歌：巅峰榜·新歌（topId=27）。 */
         val newSongsCn: List<Song> = emptyList(),
-        val newSongsEn: List<Song> = emptyList(),
-        val hotSongs: List<Song> = emptyList()
+        /** 你的雷达：巅峰榜·飙升（topId=62），字面意义上的「正在往上冲」。 */
+        val risingSongs: List<Song> = emptyList(),
+        /** 横幅：热门（搜索"热门"）。 */
+        val hotSongs: List<Song> = emptyList(),
+        /** 根据你常听的歌单推荐：由本地「自建歌单 + 最近播放」推算歌手再搜作品。 */
+        val forYouSongs: List<Song> = emptyList(),
+        /** 新碟上架：把新歌榜的曲目按专辑聚合出来的真实专辑。 */
+        val newAlbums: List<AlbumPreview> = emptyList(),
+        /**
+         * 「常听」：账号云端真实听歌排行（周榜 ∪ 月榜，按 `listenCnt` 降序）；
+         * 未登录或云端榜单为空时回退到本地真实播放次数倒序。
+         */
+        val frequentSongs: List<Song> = emptyList(),
+        /** 常听模块的每条曲目对应的真实收听次数（songmid → count），供 UI 展示。 */
+        val frequentListenCounts: Map<String, Int> = emptyMap(),
+        /** 常听数据是否来自账号云端（false = 本地播放次数兜底）。 */
+        val frequentFromCloud: Boolean = false,
     ) : HomeUiState
 }
 
 sealed interface CategorySearchState {
     object Idle : CategorySearchState
     object Loading : CategorySearchState
-    data class Success(val songs: List<Song>) : CategorySearchState
+    data class Success(
+        val songs: List<Song> = emptyList(),
+        val playlists: List<PlaylistPreview> = emptyList(),
+    ) : CategorySearchState
     data class Error(val message: String) : CategorySearchState
 }
 
 @HiltViewModel
 class HomeViewModel @Inject constructor(
     private val playlistProtocol: PlaylistRepository,
-    private val searchProtocol: SearchRepository
+    private val searchProtocol: SearchRepository,
+    private val appPreferences: com.ianmusica.android.data.AppPreferences,
+    private val musicRepository: com.ianmusica.android.data.repository.MusicRepository,
+    private val accountRepository: com.ianmusica.android.data.repository.QQAccountRepository,
 ) : ViewModel() {
     private val _uiState = MutableStateFlow<HomeUiState>(HomeUiState.Loading)
-    val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
+    val uiState: StateFlow<HomeUiState> = combine(
+        _uiState,
+        musicRepository.playCountsFlow.onStart { emit(emptyMap()) },
+    ) { state, localCounts ->
+        mergeHomePlayCounts(state, localCounts)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, HomeUiState.Loading)
 
     private val _categorySearchState = MutableStateFlow<CategorySearchState>(CategorySearchState.Idle)
     val categorySearchState: StateFlow<CategorySearchState> = _categorySearchState.asStateFlow()
 
+    // ---- 首页可编辑布局 ----
+
+    /**
+     * 本地即时的布局状态。以它为准做增删改，再异步落盘，
+     * 避免连续点击 ↑/↓ 时因为读取尚未回流的 DataStore 值而丢更新。
+     */
+    private val _homeLayout = MutableStateFlow(HomeLayout())
+    val homeLayout: StateFlow<HomeLayout> = _homeLayout.asStateFlow()
+
+    private val _editMode = MutableStateFlow(false)
+    val editMode: StateFlow<Boolean> = _editMode.asStateFlow()
+
     init {
+        viewModelScope.launch {
+            appPreferences.homeLayoutFlow.collect { stored ->
+                // 读到过磁盘值之后才允许 mutate 写回（见 layoutLoaded）
+                layoutLoaded = true
+                // 有本地改动还没落盘时忽略回流值。
+                // 否则连点 ↑/↓ 时：save#1 先落盘并回流，会把已经显示 save#2 结果的界面
+                // 短暂拽回 save#1 的状态 —— 肉眼就是「点完跳一下再跳回来」。
+                // 落盘失败时（unsavedLayout != null）同样忽略：磁盘上的旧 JSON 不能覆盖用户的新布局。
+                if (pendingSaves == 0 && unsavedLayout == null) _homeLayout.value = stored
+            }
+        }
+        // 登录 / 退出（Cookie 变化）后自动刷新首页。
+        // 首页数据只在 ViewModel 初始化时拉一次，而 Cookie 是登录后才写入的：
+        // 之前用户在设置里扫码登录完回到主页，看到的还是旧内容，只能手动下拉。
+        // drop(1) 跳过 StateFlow 的当前值，避免和 init 里的 fetchHomeData 重复请求。
+        viewModelScope.launch {
+            appPreferences.cookieStateFlow
+                .drop(1)
+                .distinctUntilChanged()
+                .collect { fetchHomeDataInternal(isRefresh = true) }
+        }
         fetchHomeData()
+    }
+
+    /**
+     * 是否已经从磁盘读到过布局。
+     *
+     * `_homeLayout` 的初值是默认布局，而 DataStore 的读取是异步的：在它到达之前
+     * 用户如果做了任何改动（比如冷启动后立刻点「自定义 → 隐藏」），
+     * 旧实现会基于**默认布局**算新值并落盘，把用户存好的顺序 / 隐藏 / 标题 / 密度 / 圆角全部覆盖掉。
+     */
+    private var layoutLoaded = false
+
+    /** 尚未落盘的本地改动数量。 */
+    private var pendingSaves = 0
+
+    /**
+     * 落盘失败时保留的本地布局。在写成功之前它是权威值：
+     * 否则之后任意一次无关的 DataStore 写入（主题 / Cookie / 搜索历史与首页布局共用同一个 store）
+     * 都会把磁盘上的旧 JSON 回流上来，界面会莫名其妙跳回旧布局。
+     */
+    private var unsavedLayout: HomeLayout? = null
+
+    fun setEditMode(enabled: Boolean) {
+        _editMode.value = enabled
+    }
+
+    fun toggleEditMode() {
+        _editMode.value = !_editMode.value
+    }
+
+    fun moveModuleUp(id: HomeModuleId) = mutate { it.moveModuleUp(id) }
+
+    fun moveModuleDown(id: HomeModuleId) = mutate { it.moveModuleDown(id) }
+
+    fun toggleModuleVisible(id: HomeModuleId) = mutate { it.toggleVisible(id) }
+
+    fun updateModuleConfig(config: HomeModuleConfig) = mutate { it.updateConfig(config) }
+
+    fun setDensity(density: HomeDensity) = mutate { it.copy(appearance = it.appearance.copy(density = density)) }
+
+    fun setRadius(radiusDp: Int) = mutate { it.copy(appearance = it.appearance.copy(radiusDp = radiusDp)) }
+
+    /**
+     * 应用预设：只改可见集合，保留外观与各模块的自定义配置。
+     * 必须传当前布局作为 base，否则会把用户调好的密度/圆角/自定义标题一起重置。
+     */
+    fun applyPreset(preset: HomePreset) = mutate { HomeLayoutDefaults.preset(preset, it) }
+
+    /** 恢复默认布局（顺序 + 全部可见 + 默认外观）。 */
+    fun resetHomeLayout() = mutate { HomeLayout() }
+
+    private fun mutate(block: (HomeLayout) -> HomeLayout) {
+        viewModelScope.launch {
+            // 布局还没从磁盘读出来时先等它（通常只有几毫秒）：
+            // 绝不能拿内存里的默认布局当基线去覆盖用户的存档。
+            if (!layoutLoaded) {
+                val stored = appPreferences.homeLayoutFlow.first()
+                layoutLoaded = true
+                if (pendingSaves == 0 && unsavedLayout == null) _homeLayout.value = stored
+            }
+            val next = block(_homeLayout.value)
+            _homeLayout.value = next
+            pendingSaves++
+            try {
+                appPreferences.saveHomeLayout(next)
+                unsavedLayout = null
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 旧实现是 try/finally 没有 catch：DataStore 写失败（磁盘满 / IO 异常）时
+                // 异常会逃出 viewModelScope（Main.immediate）→ 未捕获异常 → 整个 App 闪退。
+                // 现在只记日志并保留本地布局，下一次编辑会重新尝试落盘。
+                android.util.Log.e("HomeViewModel", "首页布局保存失败，先保留本地布局", e)
+                unsavedLayout = next
+            } finally {
+                // 落盘成功或失败都要递减，避免计数卡住导致后续回流值永远被忽略
+                pendingSaves--
+            }
+        }
+    }
+
+    private val _isRefreshing = MutableStateFlow(false)
+    val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
+
+    fun refresh() {
+        if (_isRefreshing.value) return
+        viewModelScope.launch {
+            _isRefreshing.value = true
+            try {
+                fetchHomeDataInternal(isRefresh = true)
+            } finally {
+                _isRefreshing.value = false
+            }
+        }
     }
 
     fun fetchHomeData() {
         _uiState.update { HomeUiState.Loading }
         viewModelScope.launch {
-            try {
-                // 使用 supervisorScope 避免单个请求失败导致 "Parent job is Cancelling" 连锁崩溃
-                kotlinx.coroutines.supervisorScope {
-                    val playlistsDeferred = async {
-                        playlistProtocol.getRecommendPlaylists()
-                    }
-                    val toplistsDeferred = async {
-                        playlistProtocol.getToplist()
-                    }
-                    val newSongsCnDeferred = async {
-                        playlistProtocol.getNewSongs(5)
-                    }
-                    val newSongsEnDeferred = async {
-                        playlistProtocol.getNewSongs(3)
-                    }
-                    val hotSongsDeferred = async {
-                        searchProtocol.search("热门")
-                    }
+            fetchHomeDataInternal(isRefresh = false)
+        }
+    }
 
+    private suspend fun fetchHomeDataInternal(isRefresh: Boolean) {
+        try {
+            // 使用 supervisorScope 避免单个请求失败导致 "Parent job is Cancelling" 连锁崩溃
+            kotlinx.coroutines.supervisorScope {
+                // 100% 真实 QQ 音乐 API（个性化推荐流 / 猜你喜欢电台 / 私人雷达 / 推荐新歌 / 真实新碟 / 协同过滤相似推荐 / 巅峰榜），
+                // 彻底移除关键词 "热门" 假搜索兜底。
+                val playlistsDeferred = async { safeSource("推荐歌单") { playlistProtocol.getRecommendPlaylists() } }
+                val toplistsDeferred = async { safeSource("排行榜") { playlistProtocol.getToplist() } }
+                val guessDeferred = async { safeSource("猜你喜欢电台") { playlistProtocol.getGuessYouLikeSongs(20) } }
+                val radarDeferred = async { safeSource("私人雷达") { loadRadarSongs() } }
+                val realNewSongsDeferred = async { safeSource("推荐新歌") { playlistProtocol.getRealNewSongs(5) } }
+                val realNewAlbumsDeferred = async { safeSource("真实新碟") { playlistProtocol.getRealNewAlbums(20) } }
+                val newSongsToplistDeferred = async { safeSource("新歌榜") { playlistProtocol.getNewSongs(NEW_SONG_TOPLIST_ID) } }
+                val risingToplistDeferred = async { safeSource("飙升榜") { playlistProtocol.getNewSongs(RISING_TOPLIST_ID) } }
+                val hotToplistDeferred = async { safeSource("热歌榜") { playlistProtocol.getNewSongs(HOT_SONG_TOPLIST_ID) } }
+                val similarForYouDeferred = async { safeSource("相似推荐") { loadSongsForYou() } }
+                val frequentDeferred = async { safeFrequent() }
+
+                val playlists = playlistsDeferred.await()
+                val toplists = toplistsDeferred.await()
+                val guessSongs = guessDeferred.await()
+                val radarSongs = radarDeferred.await()
+                val realNewSongs = realNewSongsDeferred.await()
+                val realNewAlbums = realNewAlbumsDeferred.await()
+                val newSongsToplist = newSongsToplistDeferred.await()
+                val risingToplist = risingToplistDeferred.await()
+                val hotToplist = hotToplistDeferred.await()
+                val similarForYou = similarForYouDeferred.await()
+                val frequent = frequentDeferred.await()
+
+                val newSongsCn = realNewSongs.ifEmpty { newSongsToplist }
+                // 逐源补位而不是 ifEmpty 二选一：只要主源返回了 1 首，ifEmpty 就永不回退，
+                // 界面会长期只显示 3~5 首（相似推荐/雷达单次返回条数本来就少）。
+                val risingSongs = mergeSongs(
+                    minCount = RADAR_MIN_COUNT,
+                    limit = FOR_YOU_LIMIT,
+                    radarSongs,
+                    risingToplist,
+                    newSongsToplist,
+                )
+                val hotSongs = mergeSongs(
+                    minCount = FOR_YOU_FALLBACK_COUNT,
+                    limit = FOR_YOU_LIMIT,
+                    guessSongs,
+                    hotToplist,
+                    newSongsCn,
+                )
+                val forYouSongs = mergeSongs(
+                    minCount = FOR_YOU_FALLBACK_COUNT,
+                    limit = FOR_YOU_LIMIT,
+                    similarForYou,
+                    guessSongs,
+                    radarSongs,
+                    hotToplist,
+                )
+                val newAlbums = realNewAlbums.ifEmpty { buildNewAlbums(newSongsCn) }
+
+                // 全部为空说明网络/接口整体不可用，此时报错才有意义
+                if (playlists.isEmpty() && toplists.isEmpty() &&
+                    newSongsCn.isEmpty() && risingSongs.isEmpty() && hotSongs.isEmpty() &&
+                    forYouSongs.isEmpty() && frequent.songs.isEmpty()
+                ) {
+                    if (!isRefresh || _uiState.value !is HomeUiState.Success) {
+                        _uiState.update { HomeUiState.Error("没有加载到任何内容，请检查网络或 Cookie") }
+                    }
+                } else {
                     _uiState.update {
                         HomeUiState.Success(
-                            playlists = playlistsDeferred.await(),
-                            toplists = toplistsDeferred.await(),
-                            newSongsCn = newSongsCnDeferred.await(),
-                            newSongsEn = newSongsEnDeferred.await(),
-                            hotSongs = hotSongsDeferred.await()
+                            playlists = playlists,
+                            toplists = toplists,
+                            newSongsCn = newSongsCn,
+                            risingSongs = risingSongs,
+                            hotSongs = hotSongs,
+                            forYouSongs = forYouSongs,
+                            newAlbums = newAlbums,
+                            frequentSongs = frequent.songs,
+                            frequentListenCounts = frequent.counts,
+                            frequentFromCloud = frequent.fromCloud,
                         )
                     }
                 }
-            } catch (e: Exception) {
+            }
+        } catch (e: Exception) {
+            if (!isRefresh || _uiState.value !is HomeUiState.Success) {
                 _uiState.update { HomeUiState.Error(message = e.message ?: "加载失败") }
             }
         }
     }
 
-    fun searchCategory(category: String) {
+    /**
+     * 多源渐进式合并：按 [sources] 顺序追加，去重（按 `Song.id`），直到攒够 [minCount] 首或源用尽。
+     *
+     * 为什么不是 `a.ifEmpty { b }`：`ifEmpty` 只看「**完全**为空」。相似推荐/雷达这类接口单次
+     * 只给 3~5 首，一旦它们返回非空，`ifEmpty` 就永不回退，模块会永远停在 5 首 —— 这正是
+     * 「雷达和推荐只显示 5 首」的根因。改成累计合并后，主源不足会自动用下一源补齐。
+     *
+     * @param minCount 达到该数量即停止合并（避免把推荐做成全是榜单）
+     * @param limit 最终展示上限
+     */
+    private fun mergeSongs(
+        minCount: Int,
+        limit: Int,
+        vararg sources: List<Song>,
+    ): List<Song> {
+        val out = LinkedHashMap<String, Song>()
+        for (source in sources) {
+            if (out.size >= minCount) break
+            for (song in source) {
+                if (song.id.isBlank()) continue
+                out.putIfAbsent(song.id, song)
+                if (out.size >= minCount) break
+            }
+        }
+        return out.values.take(limit)
+    }
+
+    /**
+     * 私人雷达：单页 `GetRadarSong` 只回 3~5 首，逐页取到够 [RADAR_MIN_COUNT] 首为止（最多 [RADAR_MAX_PAGES] 页）。
+     *
+     * 之前只取第 1 页，于是「你的雷达」永远只显示 5 首。按页累加既不改协议，也不牺牲首屏
+     * ——第一页拿到就返回，只有不足时才补第二页。
+     */
+    private suspend fun loadRadarSongs(): List<Song> {
+        val out = LinkedHashMap<String, Song>()
+        for (page in 1..RADAR_MAX_PAGES) {
+            val pageSongs = runCatching { playlistProtocol.getRadarSongs(page) }.getOrDefault(emptyList())
+            if (pageSongs.isEmpty()) break
+            var added = 0
+            for (song in pageSongs) {
+                if (song.id.isBlank()) continue
+                if (out.putIfAbsent(song.id, song) == null) added++
+            }
+            if (out.size >= RADAR_MIN_COUNT || added == 0) break
+        }
+        return out.values.toList()
+    }
+
+    /** 单个数据源失败或超时时返回空列表并记录，防止单个慢接口拖垮整个首页首屏渲染。 */
+    private suspend fun <T> safeSource(label: String, block: suspend () -> List<T>): List<T> =        try {
+            kotlinx.coroutines.withTimeoutOrNull(7_000L) { block() } ?: run {
+                android.util.Log.w("HomeViewModel", "$label 加载超时，已降级为空")
+                emptyList()
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("HomeViewModel", "$label 加载失败，已降级为空", e)
+            emptyList()
+        }
+
+    /**
+     * 「常听」数据源：
+     * 1. **账号云端真实听歌排行**（`ListenReportSvr.GetRank` 周榜 ∪ 月榜，`listenCnt` 降序）——登录后第一优先级；
+     * 2. 未登录 / 云端为空时，用本地真实播放次数（Room `songs.playCount`）倒序兜底。
+     *
+     * 两种情况都带真实次数，UI 可以显示「听过 N 次」，而不是拿热门榜冒充「我常听」。
+     */
+    private suspend fun safeFrequent(): FrequentBundle {
+        // 云端优先：一次拿到 (曲目, 真实 listenCnt)，无需再回查两个 StateFlow。
+        // 注意云端周榜通常只回 5~20 首，不足时仍要用本地真实播放次数补齐，否则「常听」会长期只有 5 首。
+        val cloudEntries = runCatching { accountRepository.fetchFrequentEntries(FREQUENT_LIMIT) }
+            .getOrDefault(emptyList())
+
+        // 本地真实计数（Room playCount：每次播放 +1，云同步时按 listenCnt 抬升），同时作为补齐源
+        val localPool = runCatching { musicRepository.recentSongsFlow.first() }.getOrDefault(emptyList()) +
+            runCatching { musicRepository.favoriteSongsFlow.first() }.getOrDefault(emptyList())
+        val localSorted = localPool
+            .filter { it.songmid.isNotBlank() && !it.songmid.startsWith("local_") }
+            .distinctBy { it.songmid }
+            .sortedByDescending { it.playCount }
+
+        if (cloudEntries.isNotEmpty()) {
+            // 先把云端常听基数以只升不降方式落盘到 Room，随后本地每次播放 +1 才能从云端基数继续往上累加
+            runCatching { musicRepository.seedCloudPlayCounts(cloudEntries) }
+            val localCounts = runCatching { musicRepository.playCountsFlow.first() }.getOrDefault(emptyMap())
+            val songs = LinkedHashMap<String, Song>()
+            val counts = LinkedHashMap<String, Int>()
+            cloudEntries.forEach { (song, count) ->
+                if (song.id.isBlank()) return@forEach
+                songs[song.id] = song
+                counts[song.id] = maxOf(count, localCounts[song.id] ?: 0)
+            }
+            // 云端不足 FREQUENT_MIN_COUNT 首时用本地计数补齐（不覆盖云端已有条目）
+            if (songs.size < FREQUENT_MIN_COUNT) {
+                for (item in localSorted) {
+                    if (songs.size >= FREQUENT_MIN_COUNT) break
+                    if (songs.containsKey(item.songmid)) continue
+                    songs[item.songmid] = Song(
+                        id = item.songmid,
+                        title = item.title,
+                        artist = item.artist,
+                        albumUrl = item.albumUrl,
+                        mediaMid = item.mediaMid.orEmpty(),
+                        artistId = item.artistId,
+                    )
+                    counts[item.songmid] = maxOf(item.playCount, localCounts[item.songmid] ?: 0)
+                }
+            }
+            return FrequentBundle(
+                songs = songs.values.take(FREQUENT_LIMIT),
+                counts = counts,
+                fromCloud = true,
+            )
+        }
+
+        val fallback = localSorted.take(FREQUENT_LIMIT)
+        return FrequentBundle(
+            songs = fallback.map { item ->
+                Song(
+                    id = item.songmid,
+                    title = item.title,
+                    artist = item.artist,
+                    albumUrl = item.albumUrl,
+                    mediaMid = item.mediaMid.orEmpty(),
+                    artistId = item.artistId,
+                )
+            },
+            counts = fallback.associate { it.songmid to it.playCount },
+            fromCloud = false,
+        )
+    }
+
+    private data class FrequentBundle(
+        val songs: List<Song>,
+        val counts: Map<String, Int>,
+        val fromCloud: Boolean,
+    )
+
+    /**
+     * 「根据你常听的歌单推荐」的真实协同过滤推荐来源（优先级从高到低）：
+     * 1. **账号云端真实听歌排行**（`music.individuation.ListenReportSvr.GetRank` 周榜 ∪ 月榜，按 `listenCnt` 降序）
+     *    —— 这是「常听」最精确的数据源，登录后必定存在；
+     * 2. 本地「最近播放 + 我喜欢」（未登录 / 云端榜单不可用时）；
+     * 对种子曲目并行调用 `music.recommend.TrackRelationServer.GetSimilarSongs` 取真实相似曲目；
+     * 最后过滤已听过/已收藏歌曲并去重，返回真正的个性化新发现。
+     */
+    private suspend fun loadSongsForYou(): List<Song> {
+        val recent = runCatching { musicRepository.recentSongsFlow.first() }.getOrDefault(emptyList())
+        val favorites = runCatching { musicRepository.favoriteSongsFlow.first() }.getOrDefault(emptyList())
+        val knownSongIds = (recent + favorites).map { it.songmid }.filter { it.isNotEmpty() }.toSet()
+
+        // 云端真实听歌排行优先（「常听」的权威数据），空则回落本地画像
+        val cloudSeeds = runCatching { accountRepository.fetchFrequentSeedSongmids(SEED_ARTIST_LIMIT) }
+            .getOrDefault(emptyList())
+        val localSeeds = (recent.take(5) + favorites.take(5))
+            .map { it.songmid }
+            .filter { it.isNotBlank() && !it.startsWith("local_") }
+
+        val seedSongmids = (cloudSeeds + localSeeds)
+            .distinct()
+            .take(SEED_ARTIST_LIMIT)
+
+        if (seedSongmids.isEmpty()) return emptyList()
+
+        return kotlinx.coroutines.coroutineScope {
+            seedSongmids.map { mid ->
+                async { runCatching { playlistProtocol.getSimilarSongs(mid) }.getOrDefault(emptyList()) }
+            }.flatMap { it.await() }
+        }
+            .filter { it.id.isNotEmpty() && it.id !in knownSongIds }
+            .distinctBy { it.id }
+            .take(FOR_YOU_LIMIT)
+    }
+
+    /**
+     * 「新碟上架」的数据：把新歌榜的曲目按专辑聚合。
+     *
+     * 腾讯已经没有可用的「新碟列表」接口了（`music.newalbum.*` / `fcg_v8_newest_album_svr` 全部下线，
+     * 实测返回 module not exist / 404），但新歌榜里每首歌都带 albummid + albumname
+     * —— 这些正是"刚上架新歌的专辑"，聚合去重后就是一份真实的新碟列表。
+     */
+    private fun buildNewAlbums(songs: List<Song>): List<AlbumPreview> =
+        songs.asSequence()
+            .filter { it.albumId.isNotEmpty() }
+            .distinctBy { it.albumId }
+            .take(NEW_ALBUM_LIMIT)
+            .map { song ->
+                AlbumPreview(
+                    id = song.albumId,
+                    name = song.albumName.ifBlank { song.title },
+                    coverUrl = song.albumUrlLarge.ifEmpty { song.albumUrl },
+                    artist = song.artist,
+                    artistId = song.artistId
+                )
+            }
+            .toList()
+
+    fun searchCategory(category: String, categoryId: Int? = null) {
         _categorySearchState.update { CategorySearchState.Loading }
         viewModelScope.launch {
             try {
-                val songs = searchProtocol.search(category)
-                _categorySearchState.update { CategorySearchState.Success(songs) }
+                kotlinx.coroutines.supervisorScope {
+                    val playlistsDef = async {
+                        if (categoryId != null && categoryId > 0) {
+                            safeSource("分类歌单") { playlistProtocol.getCategoryPlaylists(categoryId, 30) }
+                        } else emptyList()
+                    }
+                    val songsDef = async {
+                        safeSource("分类歌曲") { searchProtocol.search(category) }
+                    }
+                    val playlists = playlistsDef.await()
+                    val songs = songsDef.await()
+                    if (playlists.isEmpty() && songs.isEmpty()) {
+                        _categorySearchState.update { CategorySearchState.Success(emptyList(), emptyList()) }
+                    } else {
+                        _categorySearchState.update { CategorySearchState.Success(songs = songs, playlists = playlists) }
+                    }
+                }
             } catch (e: Exception) {
                 _categorySearchState.update { CategorySearchState.Error(e.message ?: "加载失败") }
             }
@@ -112,4 +543,74 @@ class HomeViewModel @Inject constructor(
         return playlistProtocol.getNewSongs(topId)
     }
 
+    /**
+     * 首页数据源的展示常量。
+     *
+     * 设为 `internal`（而非 `private`）是为了让单元测试能钉住这些数字：
+     * 「雷达/推荐/常听只显示 5 首」这类回归一旦发生，测试必须在 CI 里直接失败。
+     */
+    internal companion object {
+        /**
+         * 巅峰榜·新歌 的 topId。
+         *
+         * 注意 `getNewSongs(topId)` 的参数是**榜单 ID**（不是「取几首」，URL 里 song_num 固定 30）：
+         * 27=新歌榜、26=热歌榜、62=飙升榜、3=欧美榜、5=内地榜。
+         */
+        const val NEW_SONG_TOPLIST_ID = 27
+        const val HOT_SONG_TOPLIST_ID = 26
+
+        /** 巅峰榜·飙升：字面意义就是"正在往上冲"，作为「你的雷达」的回退源。 */
+        const val RISING_TOPLIST_ID = 62
+
+        /** 本地画像最多取几位歌手去搜作品（每次搜索都是一次网络请求）。 */
+        const val SEED_ARTIST_LIMIT = 3
+
+        /** 画像最多读几个自建歌单（避免首页加载被大量本地 IO 拖慢）。 */
+        const val PLAYLIST_SEED_LIMIT = 5
+
+        /** 「根据你常听」最多展示多少首（模块展示数量上限是 24）。 */
+        const val FOR_YOU_LIMIT = 24
+
+        /** 没有本地画像时退回热门内容的条数。 */
+        const val FOR_YOU_FALLBACK_COUNT = 9
+
+        /** 「你的雷达」至少凑够多少首（单源 `GetRadarSong` 只给 3~5 首，不足时用飙升榜补齐）。 */
+        const val RADAR_MIN_COUNT = 9
+
+        /** 雷达最多补拉几页（每页约 5 首，3 页足够覆盖模块最大展示量）。 */
+        const val RADAR_MAX_PAGES = 3
+
+        /** 「新碟上架」最多聚合多少张专辑（新歌榜一次给 30 首，够覆盖模块的展示数量上限）。 */
+        const val NEW_ALBUM_LIMIT = 30
+
+        /** 「常听」模块最多取多少首（模块展示上限 24，这里给足余量）。 */
+        const val FREQUENT_LIMIT = 24
+
+        /** 「常听」至少凑够多少首：云端周榜常只回 5 首，不足时用本地真实播放次数补齐。 */
+        const val FREQUENT_MIN_COUNT = 9
+    }
+
+}
+
+/**
+ * 将本地实时 Room 播放次数以只增不减 (`maxOf`) 方式合并到首页「常听」状态中，
+ * 确保每次切歌/播完首页立即 +1，且云端刷新返回的旧计数绝不倒扣本地已累加的次数。
+ */
+internal fun mergeHomePlayCounts(
+    state: HomeUiState,
+    localCounts: Map<String, Int>,
+): HomeUiState {
+    if (state !is HomeUiState.Success || localCounts.isEmpty()) return state
+    var changed = false
+    val mergedCounts = LinkedHashMap<String, Int>(state.frequentListenCounts.size)
+    for ((songmid, existing) in state.frequentListenCounts) {
+        val local = localCounts[songmid] ?: 0
+        val next = maxOf(existing, local)
+        if (next != existing) changed = true
+        mergedCounts[songmid] = next
+    }
+    if (!changed) return state
+    return state.copy(
+        frequentListenCounts = mergedCounts,
+    )
 }

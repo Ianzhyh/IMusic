@@ -76,11 +76,12 @@ fun rememberAdaptiveLuminance(): Pair<((IntSize, (DrawScope.() -> Unit)) -> Unit
 }
 
 /**
- * 根据 luminance(0-1) 返回 colorControls 的 brightness/contrast 与 blur 值,
- * 对齐参考仓库 AdaptiveLuminanceGlassContent 的映射逻辑。
+ * 根据 luminance(0-1) 返回 colorControls 的 brightness/contrast 与 blur 值。
  *
- * - l > 0(亮背景):brightness 0.1→0.5,blur 放大至 2x
- * - l < 0(暗背景):brightness 0.1→-0.2,blur 缩小至 0.25x
+ * - l > 0(亮背景)：brightness 0.1→0.5，模糊放大至 2x（亮背景更糊，压住杂色）
+ * - l < 0(暗背景)：brightness 0.1→-0.2，模糊缩小至 0.25x
+ *
+ * 注：档位的"模糊下限"由 GlassRole.minBlurFactor 控制（Sheet 不允许变弱，Panel 维持原行为）。
  */
 data class AdaptiveLuminanceParams(
     val brightness: Float,

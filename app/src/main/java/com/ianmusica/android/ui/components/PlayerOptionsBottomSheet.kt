@@ -1,48 +1,22 @@
 package com.ianmusica.android.ui.components
 
+import android.content.Intent
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
-import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Translate
-import androidx.compose.material3.AlertDialog
-import androidx.compose.ui.window.DialogProperties
-import com.ianmusica.android.ui.components.LocalGlassBackdrop
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import com.kyant.backdrop.drawBackdrop
-import com.kyant.backdrop.effects.blur
-import com.kyant.backdrop.effects.colorControls
-import com.kyant.backdrop.effects.lens
-import com.kyant.backdrop.effects.vibrancy
-import com.kyant.backdrop.highlight.Highlight
-import androidx.compose.material3.BottomSheetDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,24 +26,39 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.ianmusica.android.R
 import com.ianmusica.android.domain.AudioQuality
 import com.ianmusica.android.playback.MusicPlayerViewModel
 import com.ianmusica.android.playback.PlaybackUiState
-import com.ianmusica.android.theme.IanMusicTheme
-import com.ianmusica.android.theme.IanMusicTypography
+import com.ianmusica.android.utils.TimeUtils
+import com.kyant.capsule.ContinuousRoundedRectangle
+import io.github.neoruaa.glasmio.core.IosTypography
+import io.github.neoruaa.glasmio.core.LocalGlassColors
+import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
+import io.github.neoruaa.glasmio.icons.SfIcon
+import io.github.neoruaa.glasmio.icons.SfSymbol
+import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
+import io.github.neoruaa.glasmio.ui.GlasmioListRow
+import io.github.neoruaa.glasmio.ui.GlasmioMenu
+import io.github.neoruaa.glasmio.ui.GlasmioMenuItem
+import io.github.neoruaa.glasmio.ui.GlasmioSwitch
+import io.github.neoruaa.glasmio.ui.rememberGlasmioSheetState
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * 播放器更多选项弹窗（纯 Glasmio 分组列表，音质选择采用原地展开的液体玻璃弹出菜单 [GlasmioMenu]）。
+ */
 @Composable
 fun PlayerOptionsBottomSheet(
     uiState: PlaybackUiState,
@@ -77,383 +66,446 @@ fun PlayerOptionsBottomSheet(
     onDismiss: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onSleepTimerClick: () -> Unit,
-    onQualityChange: () -> Unit
+    onQualityChange: () -> Unit,
+    onCommentsClick: () -> Unit = {},
+    onSongInfoClick: () -> Unit = {},
+    radioMode: Boolean = false,
+    onToggleRadioMode: () -> Unit = {},
+    onDownloadClick: () -> Unit = {},
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var showQualityDialog by remember { mutableStateOf(false) }
+    val sheetState = rememberGlasmioSheetState(skipPartiallyExpanded = true)
+    var qualityMenuExpanded by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
     val appPreferences = viewModel.appPreferences
-
+    val context = LocalContext.current
+    val colors = LocalGlassColors.current
     val savedQualityStr by viewModel.audioQualityFlow.collectAsStateWithLifecycle(initialValue = "high")
-    val currentQuality = when(savedQualityStr) {
-        "lossless" -> AudioQuality.LOSSLESS
-        "high" -> AudioQuality.HIGH
-        else -> AudioQuality.STANDARD
-    }
+    val currentQuality = AudioQuality.fromPrefKey(savedQualityStr)
+    val audioOptions = remember { AudioQuality.SELECTABLE_TIERS }
+    val showTranslation by viewModel.showTranslationFlow.collectAsStateWithLifecycle(initialValue = true)
+    val coverShape = remember { ContinuousRoundedRectangle(10.dp) }
 
-    val context = androidx.compose.ui.platform.LocalContext.current
-
-    val primaryTextColor = IanMusicTheme.extendedColors.textPrimary
-    val secondaryTextColor = IanMusicTheme.extendedColors.textSecondary
-    val isLightTheme = primaryTextColor.luminance() < 0.5f
-    val sheetBgColor = IanMusicTheme.extendedColors.glassBgHeavy.copy(alpha = 0.85f)
-    val dividerColor = IanMusicTheme.extendedColors.separator
-    val dragHandleColor = if (isLightTheme) Color.Black.copy(alpha = 0.3f) else Color.White.copy(alpha = 0.3f)
-    val (recordLuminance, luminanceState) = rememberAdaptiveLuminance()
-    val contentBackdrop = rememberLayerBackdrop()
-
-    ModalBottomSheet(
+    IanBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color.Transparent,
-        contentWindowInsets = { WindowInsets(0) },
-        dragHandle = null,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        fitContent = true,
+        title = stringResource(R.string.player_options),
     ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            // 玻璃背景层:采样 contentBackdrop(内容层),应用 adaptive luminance colorControls
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .drawBackdrop(
-                        backdrop = contentBackdrop,
-                        shape = { RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp) },
-                        effects = {
-                            val params = adaptiveLuminanceParams(luminanceState.value, 8f.dp.toPx())
-                            colorControls(brightness = params.brightness, contrast = params.contrast, saturation = 1.5f)
-                            if (!isLightTheme) vibrancy()
-                            blur(params.blurPx)
-                            lens(24f.dp.toPx(), 24f.dp.toPx())
-                        },
-                        onDrawBackdrop = { drawBackdrop ->
-                            drawBackdrop()
-                            recordLuminance(IntSize(size.width.toInt(), size.height.toInt())) { drawBackdrop() }
-                        },
-                        onDrawSurface = { drawRect(sheetBgColor) }
-                    )
-            )
-
-            // 内容层:被 contentBackdrop 录制
-            Column(
+        val menuBackdrop = LocalBlurBackdrop.current
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            // 歌曲信息头部
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .layerBackdrop(contentBackdrop)
-                    .navigationBarsPadding()
-                    .padding(bottom = 16.dp)
+                    .padding(horizontal = 4.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                // Drag handle moved inside content
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 12.dp, bottom = 20.dp),
-                    contentAlignment = Alignment.Center
+                        .size(56.dp)
+                        .clip(coverShape)
+                        .background(colors.secondaryContent.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
+                        .homeArtworkBorder(coverShape),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .width(40.dp)
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(dragHandleColor)
-                    )
-                }
-
-                Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                    // Song info header
-                    Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    AsyncImage(
-                        model = uiState.currentAlbumUrl,
+                    SfIcon(
+                        symbol = SfSymbol.MusicNote,
                         contentDescription = null,
-                        modifier = Modifier
-                            .size(64.dp)
-                            .clip(RoundedCornerShape(8.dp)),
-                        contentScale = ContentScale.Crop
+                        tint = colors.secondaryContent.copy(alpha = 0.45f),
+                        size = 22.dp,
                     )
-                    Spacer(modifier = Modifier.width(16.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = uiState.currentTitle,
-                            style = IanMusicTypography.Title3,
-                            fontWeight = FontWeight.Bold,
-                            color = primaryTextColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = uiState.currentArtist,
-                            style = IanMusicTypography.Subheadline,
-                            color = secondaryTextColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                    if (uiState.currentAlbumUrl.isNotBlank()) {
+                        AsyncImage(
+                            model = uiState.currentAlbumUrl,
+                            contentDescription = null,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
                         )
                     }
                 }
+                Spacer(Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = uiState.currentTitle,
+                        style = IosTypography.headline,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.content,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = uiState.currentArtist,
+                        style = IosTypography.subheadline,
+                        color = colors.secondaryContent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
 
-                HorizontalDivider(color = dividerColor)
-                Spacer(modifier = Modifier.height(16.dp))
+            Spacer(Modifier.height(10.dp))
 
-                // Options
-                OptionItem(
-                    icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                    text = "添加到歌单",
-                    textColor = primaryTextColor,
+            // 常用操作分组（统一使用 GlasmioListRow 内置居中对称分割线，杜绝偏右与双线）
+            GlasmioGroupedList {
+                GlasmioListRow(
+                    title = stringResource(R.string.player_add_to_playlist),
+                    leading = {
+                        SfIcon("text.badge.plus", null, tint = colors.accent, size = 19.dp)
+                    },
                     onClick = {
                         onDismiss()
                         onAddToPlaylist()
-                    }
+                    },
+                    showTopSeparator = false,
+                    showDisclosure = true,
                 )
-                OptionItem(
-                    icon = Icons.Rounded.Bedtime,
-                    text = "睡眠定时",
-                    textColor = primaryTextColor,
+                GlasmioListRow(
+                    title = stringResource(R.string.player_sleep_timer),
+                    leading = {
+                        SfIcon("moon.zzz", null, tint = colors.accent, size = 19.dp)
+                    },
                     onClick = {
                         onDismiss()
                         onSleepTimerClick()
-                    }
+                    },
+                    showTopSeparator = true,
+                    showDisclosure = true,
                 )
-                OptionItem(
-                    icon = Icons.Rounded.Share,
-                    text = "分享",
-                    textColor = primaryTextColor,
+                GlasmioListRow(
+                    title = stringResource(R.string.comments_title),
+                    leading = {
+                        SfIcon("bubble.left", null, tint = colors.accent, size = 19.dp)
+                    },
                     onClick = {
                         onDismiss()
-                        val shareIntent = android.content.Intent().apply {
-                            action = android.content.Intent.ACTION_SEND
-                            putExtra(
-                                android.content.Intent.EXTRA_TEXT,
-                                "我正在使用IanMusic 听${uiState.currentTitle} - ${uiState.currentArtist}\nhttps://y.qq.com/n/ryqq/songDetail/${uiState.currentSongmid}"
-                            )
+                        onCommentsClick()
+                    },
+                    showTopSeparator = true,
+                    showDisclosure = true,
+                )
+                GlasmioListRow(
+                    title = stringResource(R.string.player_song_info),
+                    leading = {
+                        SfIcon("info.circle", null, tint = colors.accent, size = 19.dp)
+                    },
+                    onClick = {
+                        onDismiss()
+                        onSongInfoClick()
+                    },
+                    showTopSeparator = true,
+                    showDisclosure = true,
+                )
+                GlasmioListRow(
+                    title = stringResource(R.string.player_download),
+                    leading = {
+                        SfIcon("arrow.down.circle", null, tint = colors.accent, size = 19.dp)
+                    },
+                    showTopSeparator = true,
+                    showDisclosure = false,
+                    onClick = {
+                        onDismiss()
+                        onDownloadClick()
+                    },
+                )
+                GlasmioListRow(
+                    title = stringResource(R.string.action_share),
+                    leading = {
+                        SfIcon("square.and.arrow.up", null, tint = colors.accent, size = 19.dp)
+                    },
+                    showTopSeparator = true,
+                    showDisclosure = false,
+                    onClick = {
+                        onDismiss()
+                        val shareText = context.getString(
+                            R.string.share_song_text_template,
+                            uiState.currentTitle,
+                            uiState.currentArtist,
+                            "https://y.qq.com/n/ryqq/songDetail/${uiState.currentSongmid}",
+                        )
+                        val shareIntent = Intent().apply {
+                            action = Intent.ACTION_SEND
+                            putExtra(Intent.EXTRA_TEXT, shareText)
                             type = "text/plain"
                         }
-                        context.startActivity(android.content.Intent.createChooser(shareIntent, "分享歌曲"))
-                    }
+                        context.startActivity(
+                            Intent.createChooser(
+                                shareIntent,
+                                context.getString(R.string.share_song_chooser_title),
+                            ),
+                        )
+                    },
                 )
-
-                HorizontalDivider(color = dividerColor)
-                Spacer(modifier = Modifier.height(16.dp))
-
-                val showTranslation by viewModel.showTranslationFlow.collectAsStateWithLifecycle(initialValue = true)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable {
-                            coroutineScope.launch {
-                                appPreferences.saveShowTranslation(!showTranslation)
-                            }
-                        }
-                        .padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Translate,
-                        contentDescription = null,
-                        tint = secondaryTextColor,
-                        modifier = Modifier.size(28.dp)
-                    )
-                    Spacer(modifier = Modifier.width(16.dp))
-                    Text(
-                        text = "开启翻译",
-                        style = IanMusicTypography.Headline,
-                        color = primaryTextColor,
-                        modifier = Modifier.weight(1f)
-                    )
-                    val toggleBackdrop = rememberCanvasBackdrop { drawRect(sheetBgColor.copy(alpha = 1f)) }
-                    com.ianmusica.android.ui.components.LiquidToggle(
-                        selected = { showTranslation },
-                        onSelect = { checked ->
-                            coroutineScope.launch {
-                                appPreferences.saveShowTranslation(checked)
-                            }
-                        },
-                        backdrop = toggleBackdrop
-                    )
-                }
-
-                // Current Quality Display
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { showQualityDialog = true }
-                        .padding(vertical = 16.dp, horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("音质选择", style = IanMusicTypography.Body, color = primaryTextColor)
-                    Text(currentQuality.label, style = IanMusicTypography.Subheadline, color = secondaryTextColor)
-                }
-                }
             }
-        }
-    }
 
-    if (showQualityDialog) {
-        androidx.compose.ui.window.Dialog(
-            onDismissRequest = { showQualityDialog = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
-        ) {
-            val backdrop = LocalGlassBackdrop.current
-            val containerColor =
-                if (isLightTheme) Color(0xFFFAFAFA).copy(0.6f)
-                else Color(0xFF121212).copy(0.4f)
-            val textColor = primaryTextColor
+            Spacer(Modifier.height(12.dp))
 
-            Box(
-                modifier = Modifier
-                    .widthIn(max = 400.dp)
-                    .padding(horizontal = 24.dp)
-                    .then(
-                        if (backdrop != null) {
-                            Modifier.drawBackdrop(
-                                backdrop = backdrop,
-                                shape = { RoundedCornerShape(24.dp) },
-                                effects = {
-                                    colorControls(
-                                        brightness = if (isLightTheme) 0.2f else 0f,
-                                        saturation = 1.5f
+            // 播放与歌词偏好分组
+            GlasmioGroupedList {
+                GlasmioListRow(
+                    title = stringResource(R.string.player_radio_mode),
+                    leading = {
+                        SfIcon("dot.radiowaves.left.and.right", null, tint = colors.accent, size = 19.dp)
+                    },
+                    trailing = {
+                        GlasmioSwitch(
+                            checked = radioMode,
+                            onCheckedChange = { onToggleRadioMode() },
+                        )
+                    },
+                    showTopSeparator = false,
+                    showDisclosure = false,
+                    onClick = onToggleRadioMode,
+                )
+                GlasmioListRow(
+                    title = stringResource(R.string.player_enable_translation),
+                    leading = {
+                        SfIcon("character.book.closed", null, tint = colors.accent, size = 19.dp)
+                    },
+                    trailing = {
+                        GlasmioSwitch(
+                            checked = showTranslation,
+                            onCheckedChange = { checked ->
+                                coroutineScope.launch { appPreferences.saveShowTranslation(checked) }
+                            },
+                        )
+                    },
+                    showTopSeparator = true,
+                    showDisclosure = false,
+                    onClick = {
+                        coroutineScope.launch { appPreferences.saveShowTranslation(!showTranslation) }
+                    },
+                )
+                GlasmioListRow(
+                    title = stringResource(R.string.settings_quality_selection),
+                    leading = {
+                        SfIcon("waveform", null, tint = colors.accent, size = 19.dp)
+                    },
+                    showTopSeparator = true,
+                    showDisclosure = false,
+                    onClick = { qualityMenuExpanded = true },
+                    trailing = {
+                        GlasmioMenu(
+                            expanded = qualityMenuExpanded,
+                            onExpandedChange = { qualityMenuExpanded = it },
+                            itemCount = audioOptions.size,
+                            backdrop = menuBackdrop,
+                            exportChildBackdrop = true,
+                            anchor = { onOpen ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.clickable(
+                                        interactionSource = null,
+                                        indication = null,
+                                        role = Role.Button,
+                                        onClick = onOpen,
+                                    ),
+                                ) {
+                                    Text(
+                                        text = currentQuality.label,
+                                        style = IosTypography.body,
+                                        color = colors.secondaryContent,
                                     )
-                                    blur(if (isLightTheme) 16f.dp.toPx() else 8f.dp.toPx())
-                                    lens(24f.dp.toPx(), 48f.dp.toPx(), depthEffect = true)
-                                },
-                                highlight = { Highlight.Plain },
-                                onDrawSurface = { drawRect(containerColor) }
-                            )
-                        } else {
-                            Modifier.background(Color(0xFF0F1223).copy(alpha = 0.85f), RoundedCornerShape(24.dp))
-                        }
-                    )
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(24.dp)
-                ) {
-                    Text(
-                        text = "选择音质",
-                        style = IanMusicTypography.Title2.copy(fontWeight = FontWeight.Bold),
-                        color = textColor,
-                        modifier = Modifier.padding(bottom = 16.dp)
-                    )
-
-                    val audioOptions = AudioQuality.values().filter { it.level >= 0 }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(textColor.copy(alpha = 0.06f))
-                    ) {
-                        audioOptions.forEachIndexed { index, q ->
-                            val isSelected = currentQuality == q
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        val qualityStr = when(q) {
-                                            AudioQuality.LOSSLESS -> "lossless"
-                                            AudioQuality.HIGH -> "high"
-                                            else -> "standard"
-                                        }
-                                        coroutineScope.launch {
-                                            appPreferences.saveAudioQuality(qualityStr)
-                                            showQualityDialog = false
-                                            onDismiss()
-                                            onQualityChange()
-                                        }
-                                    }
-                                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = q.label,
-                                    style = IanMusicTypography.Body.copy(fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal),
-                                    color = if (isSelected) IanMusicTheme.extendedColors.accent else textColor
-                                )
-                                if (isSelected) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = "Selected",
-                                        tint = IanMusicTheme.extendedColors.accent,
-                                        modifier = Modifier.size(20.dp)
+                                    SfIcon(
+                                        systemName = "chevron.up.chevron.down",
+                                        contentDescription = null,
+                                        tint = colors.tertiaryContent,
+                                        size = 13.dp,
                                     )
                                 }
-                            }
-                            if (index < audioOptions.lastIndex) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(1.dp)
-                                        .padding(horizontal = 16.dp)
-                                        .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
+                            },
+                        ) { childBackdrop, close ->
+                            audioOptions.forEach { quality ->
+                                GlasmioMenuItem(
+                                    title = quality.label,
+                                    checked = currentQuality == quality,
+                                    backdrop = childBackdrop,
+                                    onClick = {
+                                        close()
+                                        coroutineScope.launch {
+                                            appPreferences.saveAudioQuality(quality.prefKey)
+                                            onQualityChange()
+                                        }
+                                    },
                                 )
                             }
                         }
-                    }
-
-                    Spacer(modifier = Modifier.height(24.dp))
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            Modifier
-                                .clip(androidx.compose.foundation.shape.CircleShape)
-                                .background(containerColor.copy(0.2f))
-                                .clickable { showQualityDialog = false }
-                                .height(48.dp)
-                                .weight(1f)
-                                .padding(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                "取消",
-                                style = IanMusicTypography.Body.copy(fontWeight = FontWeight.Medium),
-                                color = textColor
-                            )
-                        }
-                    }
-                }
+                    },
+                )
             }
+
+            Spacer(Modifier.height(16.dp))
         }
     }
 }
 
+/**
+ * 歌曲信息抽屉（由播放器「…」抽屉进入）：
+ * 展示歌名、歌手（可点击直达歌手页）、专辑、当前实际命中音质、时长与曲目 ID，点击任意只读行可复制。
+ */
 @Composable
-private fun OptionItem(
-    icon: ImageVector,
-    text: String,
-    textColor: Color,
-    onClick: () -> Unit
+fun SongInfoBottomSheet(
+    uiState: PlaybackUiState,
+    isDownloaded: Boolean,
+    onDismiss: () -> Unit,
+    onArtistClick: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable { onClick() }
-            .padding(vertical = 16.dp, horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
+    val sheetState = rememberGlasmioSheetState(skipPartiallyExpanded = true)
+    val colors = LocalGlassColors.current
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+    val copiedToast = stringResource(R.string.comments_copied)
+    val coverShape = remember { ContinuousRoundedRectangle(12.dp) }
+    val qualityValue = buildString {
+        append(uiState.audioQualityLabel.ifBlank { stringResource(R.string.song_info_quality_default) })
+        if (isDownloaded) {
+            append(" · ")
+            append(stringResource(R.string.song_info_downloaded))
+        }
+    }
+
+    fun copyValue(value: String) {
+        if (value.isBlank()) return
+        clipboard.setText(AnnotatedString(value))
+        AppToastManager.show(copiedToast)
+    }
+
+    IanBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        fitContent = true,
+        title = stringResource(R.string.player_song_info),
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = textColor,
-            modifier = Modifier.size(24.dp)
-        )
-        Spacer(modifier = Modifier.width(16.dp))
-        Text(
-            text = text,
-            style = IanMusicTypography.Body,
-            color = textColor
-        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(coverShape)
+                        .background(colors.secondaryContent.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
+                        .homeArtworkBorder(coverShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    SfIcon(
+                        symbol = SfSymbol.MusicNote,
+                        contentDescription = null,
+                        tint = colors.secondaryContent.copy(alpha = 0.45f),
+                        size = 24.dp,
+                    )
+                    if (uiState.currentAlbumUrl.isNotBlank()) {
+                        AsyncImage(
+                            model = uiState.currentAlbumUrl,
+                            contentDescription = null,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                        )
+                    }
+                }
+                Spacer(Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = uiState.currentTitle,
+                        style = IosTypography.headline,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.content,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (uiState.currentArtist.isNotBlank()) {
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = uiState.currentArtist,
+                            style = IosTypography.subheadline,
+                            color = colors.secondaryContent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            GlasmioGroupedList {
+                GlasmioListRow(
+                    title = stringResource(R.string.song_info_title),
+                    subtitle = uiState.currentTitle,
+                    leading = { SfIcon("music.note", null, tint = colors.accent, size = 18.dp) },
+                    showTopSeparator = false,
+                    showDisclosure = false,
+                    onClick = { copyValue(uiState.currentTitle) },
+                )
+                if (uiState.currentArtist.isNotBlank()) {
+                    GlasmioListRow(
+                        title = stringResource(R.string.song_info_artist),
+                        subtitle = uiState.currentArtist,
+                        leading = { SfIcon("person.crop.circle", null, tint = colors.accent, size = 18.dp) },
+                        showTopSeparator = true,
+                        showDisclosure = true,
+                        onClick = {
+                            onDismiss()
+                            onArtistClick()
+                        },
+                    )
+                }
+                if (uiState.currentAlbumName.isNotBlank()) {
+                    GlasmioListRow(
+                        title = stringResource(R.string.song_info_album),
+                        subtitle = uiState.currentAlbumName,
+                        leading = { SfIcon("square.stack", null, tint = colors.accent, size = 18.dp) },
+                        showTopSeparator = true,
+                        showDisclosure = false,
+                        onClick = { copyValue(uiState.currentAlbumName) },
+                    )
+                }
+                GlasmioListRow(
+                    title = stringResource(R.string.song_info_quality),
+                    subtitle = qualityValue,
+                    leading = { SfIcon("waveform", null, tint = colors.accent, size = 18.dp) },
+                    showTopSeparator = true,
+                    showDisclosure = false,
+                    onClick = { copyValue(qualityValue) },
+                )
+                if (uiState.durationMs > 0L) {
+                    val durationText = TimeUtils.formatIntervalMs(uiState.durationMs)
+                    GlasmioListRow(
+                        title = stringResource(R.string.song_info_duration),
+                        subtitle = durationText,
+                        leading = { SfIcon("clock", null, tint = colors.accent, size = 18.dp) },
+                        showTopSeparator = true,
+                        showDisclosure = false,
+                        onClick = { copyValue(durationText) },
+                    )
+                }
+                if (uiState.currentSongmid.isNotBlank()) {
+                    GlasmioListRow(
+                        title = stringResource(R.string.song_info_id),
+                        subtitle = uiState.currentSongmid,
+                        leading = { SfIcon("number", null, tint = colors.accent, size = 18.dp) },
+                        showTopSeparator = true,
+                        showDisclosure = false,
+                        onClick = { copyValue(uiState.currentSongmid) },
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+        }
     }
 }

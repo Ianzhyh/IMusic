@@ -37,7 +37,14 @@ object AppModule {
             IanMusicDatabase::class.java,
             "ianmusic_database"
         )
-        .addMigrations(IanMusicDatabase.MIGRATION_4_5, IanMusicDatabase.MIGRATION_5_6)
+        .addMigrations(
+                IanMusicDatabase.MIGRATION_4_5,
+                IanMusicDatabase.MIGRATION_5_6,
+                IanMusicDatabase.MIGRATION_6_7,
+                IanMusicDatabase.MIGRATION_7_8,
+                IanMusicDatabase.MIGRATION_8_9,
+                IanMusicDatabase.MIGRATION_9_10
+            )
         .build()
     }
 

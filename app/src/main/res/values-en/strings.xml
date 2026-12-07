@@ -1,0 +1,567 @@
+<resources>
+    <string name="app_name">IMusic</string>
+
+    <!-- Navigation -->
+    <string name="nav_listen_now">Listen Now</string>
+    <string name="nav_browse">Browse</string>
+    <string name="nav_library">Library</string>
+    <string name="nav_search">Search</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Library -->
+    <string name="lib_recent">Recent</string>
+    <string name="lib_favorites">Favorites</string>
+    <string name="lib_custom_playlists">My Playlists</string>
+    <string name="lib_new_playlist">New Playlist</string>
+    <string name="lib_enter_playlist_name">Enter playlist name</string>
+    <string name="lib_no_recent_songs">No playback history yet\nDiscover new music</string>
+    <string name="lib_no_favorites">No favorites yet\nTap ♡ to save songs</string>
+    <string name="lib_no_matching_songs">No matching songs found</string>
+    <string name="lib_import_qq_playlist">Import QQ Music Playlist</string>
+    <string name="lib_import_qq_hint">Paste a QQ Music playlist share link or playlist ID</string>
+    <string name="lib_import_qq_placeholder">https://i.y.qq.com/... or playlist ID</string>
+    <string name="lib_local_favorites">Local Favorites</string>
+    <string name="lib_my_favorites">My Favorites</string>
+    <string name="lib_import_action">Import</string>
+
+    <!-- Common Actions -->
+    <string name="action_cancel">Cancel</string>
+    <string name="action_confirm">OK</string>
+    <string name="action_back">Back</string>
+    <string name="action_clear">Clear</string>
+    <string name="action_close">Close</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_save">Save</string>
+    <string name="action_share">Share</string>
+
+    <!-- Player -->
+    <string name="player_play">Play</string>
+    <string name="player_pause">Pause</string>
+    <string name="player_previous">Previous</string>
+    <string name="player_next">Next</string>
+    <string name="player_lyrics">Lyrics</string>
+    <string name="player_no_lyrics">No lyrics available</string>
+    <string name="player_lyrics_loading">Loading…</string>
+    <string name="player_queue">Play Queue</string>
+    <string name="player_options">More Options</string>
+    <string name="player_add_to_playlist">Add to Playlist</string>
+    <string name="player_sleep_timer">Sleep Timer</string>
+    <string name="player_close">Close</string>
+    <string name="player_enable_translation">Enable Translation</string>
+    <string name="player_select_quality">Select Quality</string>
+    <string name="player_queue_title">Play Queue</string>
+
+    <!-- Home/Browse -->
+    <string name="home_recommend_playlist">Recommended Playlists</string>
+    <string name="home_hot_songs">Hot New Songs</string>
+    <string name="home_en_songs">New International Songs</string>
+    <string name="browse_for_you">For You</string>
+    <string name="browse_toplists">Top Charts</string>
+    <string name="browse_play_all">Play All</string>
+    <string name="browse_toplists_title">Charts</string>
+    <string name="browse_curated_playlists">Curated Playlists</string>
+    <string name="browse_category_language">Language</string>
+    <string name="browse_category_style">Genre</string>
+    <string name="browse_category_scene">Scene</string>
+    <string name="browse_category_mood">Mood</string>
+    <string name="browse_loading">Loading…</string>
+    <string name="browse_no_results">No results</string>
+    <string name="browse_related_songs">Songs related to %1$s</string>
+
+    <!-- Listen Now Page -->
+    <string name="listen_curated">Curated</string>
+    <string name="listen_section_recommend_playlist">Recommended Playlists</string>
+    <string name="listen_section_hot_songs">Hot Songs</string>
+    <string name="listen_section_playlist_based">Based on Your Playlists</string>
+    <string name="listen_section_toplist">Charts</string>
+    <string name="listen_section_knows_you">Songs You\'ll Love</string>
+    <string name="listen_section_editor_picks">Editor\'s Picks</string>
+    <string name="listen_section_radar">Your Radar</string>
+    <string name="listen_section_new_releases">New Releases</string>
+<string name="listen_section_frequent">On Repeat</string>
+<string name="listen_frequent_cloud_times">Played %1$d times</string>
+<string name="listen_frequent_local_times">Played %1$d times</string>
+    <string name="listen_daily_new_songs">Daily New Songs</string>
+    <string name="listen_radar_playlist">Radar Playlist</string>
+    <string name="listen_today_curated">Curated for You Today</string>
+    <string name="listen_section_more">Show more</string>
+    <string name="listen_play_count_wan_format">%1$.1f万</string>
+
+    <!-- Online Playlist Detail -->
+    <string name="online_playlist_default_subtitle">Discover more great music</string>
+    <string name="online_playlist_saved_to_library">Playlist saved to library</string>
+
+    <!-- Search -->
+    <string name="search_hint">Search songs, artists, or albums</string>
+    <string name="search_history">Search History</string>
+    <string name="search_clear_history">Clear search history</string>
+    <string name="search_failed">Search failed</string>
+    <string name="search_categories_hint">Artists, songs, playlists</string>
+    <string name="search_empty_hint">Enter a song, artist, or playlist name to start searching</string>
+    <string name="search_no_results">No songs found, try different keywords</string>
+
+    <!-- Playlist Detail -->
+    <string name="playlist_empty_hint">Playlist is empty\nAdd some songs now</string>
+    <string name="playlist_song_count_format">%1$d songs total</string>
+    <string name="playlist_song_count_short_format">%1$d songs</string>
+    <string name="playlist_song_count_simple_format">%1$d songs</string>
+    <string name="playlist_play_all">Play All</string>
+    <string name="playlist_no_songs">No songs</string>
+    <string name="playlist_search_placeholder">Search songs or artists</string>
+
+    <!-- Toast Messages -->
+    <string name="toast_playlist_deleted">Playlist deleted</string>
+    <string name="toast_cookie_saved">Cookie saved</string>
+    <string name="toast_cache_cleared">Cache cleared</string>
+    <string name="toast_search_history_cleared">Search history cleared</string>
+    <string name="toast_already_latest">IMusic is already up to date (1.0.0)</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_section_playback_quality">Playback &amp; Quality</string>
+    <string name="settings_quality_selection">Quality Selection</string>
+    <string name="settings_quality_standard">Standard</string>
+    <string name="settings_quality_high">High</string>
+    <string name="settings_quality_lossless">Lossless</string>
+    <string name="settings_gapless_playback">Gapless Playback</string>
+    <string name="settings_gapless_playback_desc">Seamless transitions between songs</string>
+    <string name="settings_lyrics_translation">Lyrics Translation</string>
+    <string name="settings_lyrics_translation_desc">Show Chinese translation of lyrics (if available)</string>
+    <string name="settings_section_appearance">Appearance</string>
+    <string name="appearance_player_background">Player Background</string>
+    <string name="appearance_player_background_desc">Choose from Fluid Mesh, Ambient Glow, Cover Blur, Aurora Ribbons, or Static Deep</string>
+    <string name="appearance_background_mesh">Fluid Mesh</string>
+    <string name="appearance_background_ambient">Ambient Glow</string>
+    <string name="appearance_background_cover_blur">Cover Blur</string>
+    <string name="appearance_background_aurora">Aurora Ribbons</string>
+    <string name="appearance_background_classic">Static Deep</string>
+    <string name="lyrics_weight_translation">Translation Weight</string>
+    <string name="settings_theme_system">Follow System</string>
+    <string name="settings_theme_light">Light Mode</string>
+    <string name="settings_theme_dark">Dark Mode</string>
+    <string name="settings_theme_on">On</string>
+    <string name="settings_theme_off">Off</string>
+    <string name="settings_bg_flow_speed">Background Flow Speed</string>
+    <string name="settings_bg_flow_speed_desc">Controls the drift speed of background color blocks on the player screen. 0=Static, 1=Default, 2=2x speed.</string>
+    <string name="settings_bg_color_intensity">Background Color Intensity</string>
+    <string name="settings_bg_color_intensity_desc">Controls the saturation of background colors. 0=Almost colorless (dark gray only), 1=Default, 1.5=Rich.</string>
+    <string name="settings_floating_orb_mode">Keep Bottom Bar Expanded</string>
+    <string name="settings_floating_orb_mode_desc">When off, scrolling smoothly collapses the tab bar into orbs with an inline mini player</string>
+    <string name="settings_section_storage">Storage</string>
+    <string name="settings_clear_image_cache">Clear Image Cache</string>
+    <string name="settings_clear_image_cache_desc">Free up space used by album covers</string>
+    <string name="settings_clear_search_history">Clear Search History</string>
+    <string name="settings_clear_search_history_desc">Delete all search history</string>
+    <string name="settings_section_account">Account &amp; Authentication</string>
+    <string name="settings_qq_cookie">QQ Music Cookie</string>
+    <string name="settings_qq_cookie_hint">Get the Cookie after logging in on y.qq.com to unlock VIP audio quality</string>
+    <string name="settings_qq_login">Open QQ Login</string>
+    <string name="settings_section_about">About</string>
+    <string name="settings_check_update">Check for Updates (v1.0.0)</string>
+    <string name="settings_about_description">A modern music player built with Jetpack Compose</string>
+    <string name="settings_section_diagnostics">Diagnostics</string>
+    <string name="settings_export_crash_logs">Export Crash Logs</string>
+    <string name="settings_export_crash_logs_desc">Share crash logs with the developer</string>
+
+    <!-- Audio Quality (UI display mapping) -->
+    <string name="audio_quality_lossless">Lossless</string>
+    <string name="audio_quality_very_high">Very High</string>
+    <string name="audio_quality_high">High</string>
+    <string name="audio_quality_standard">Standard</string>
+    <string name="audio_quality_low">Low</string>
+    <string name="audio_quality_lowest">Lowest</string>
+
+    <!-- Easter Egg Toasts -->
+    <string name="easter_egg_no_update_clicked">Told you there\'s no update!</string>
+    <string name="easter_egg_no_update_remaining">No update! Stop clicking! (%1$d)</string>
+    <string name="easter_egg_what_are_you_clicking">Why do you keep clicking?</string>
+    <string name="easter_egg_dev_mode_remaining">Tap %1$d more times to enable Developer Mode</string>
+
+    <!-- Share -->
+    <string name="share_song_text_template">I\'m listening to %1$s - %2$s on IMusic\n%3$s</string>
+    <string name="share_song_chooser_title">Share Song</string>
+    <string name="share_crash_log_subject">IMusic Crash Log</string>
+    <string name="share_crash_log_chooser_title">Share Crash Log</string>
+    <string name="share_read_failed">Read failed: %1$s</string>
+
+    <!-- QQ Login -->
+    <string name="qq_login_title">QQ Login</string>
+    <string name="qq_loading_qr">Loading QR code…</string>
+    <string name="qq_qr_code">Login QR Code</string>
+    <string name="qq_state_waiting">Waiting for scan…</string>
+    <string name="qq_state_scanned">Scanned, please confirm in QQ</string>
+    <string name="qq_state_logging_in">Logging in…</string>
+    <string name="qq_state_expired">QR code expired</string>
+    <string name="qq_state_login_failed">Login failed, please retry</string>
+    <string name="qq_state_done">Login successful!</string>
+    <string name="qq_refetch_qr">Refresh QR Code</string>
+    <string name="qq_save_to_album">Save to Album</string>
+    <string name="qq_open_qq_scan">Open QQ Scanner</string>
+    <string name="qq_save_qr_hint">After saving the QR code, select it from your album in QQ Scanner</string>
+
+    <!-- Sleep Timer -->
+    <string name="sleep_timer_title">Sleep Timer</string>
+    <string name="sleep_timer_select_time">Select Time</string>
+    <string name="sleep_timer_custom">Custom</string>
+    <string name="sleep_timer_finish_song">Finish current song before stopping</string>
+    <string name="sleep_timer_custom_time">Custom Time</string>
+    <string name="sleep_timer_minutes">minutes</string>
+
+    <!-- Side Menu -->
+    <string name="side_menu_about_title">About IMusic</string>
+    <string name="side_menu_about_description">An elegant music player featuring liquid glass design.</string>
+    <string name="side_menu_clear_cache">Clear Cache</string>
+    <string name="side_menu_cache_cleared">Cleanup complete</string>
+    <string name="side_menu_backup_restore">Backup &amp; Restore</string>
+    <string name="side_menu_feature_coming">Feature coming soon</string>
+    <string name="side_menu_about">About</string>
+    <string name="side_menu_more">More</string>
+
+    <!-- Add to Playlist Dialog -->
+    <string name="add_to_playlist_empty">No playlists yet - tap "New Playlist" above</string>
+
+    <!-- Main Screen -->
+    <string name="main_toplist_subtitle">Top Charts</string>
+
+    <!-- Queue Management -->
+    <string name="player_queue_edit">Reorder</string>
+    <string name="player_queue_edit_done">Done</string>
+    <string name="player_queue_clear">Clear</string>
+    <string name="player_queue_cleared">Playlist cleared</string>
+    <string name="player_queue_empty">Queue is empty</string>
+    <string name="player_queue_remove">Remove from queue</string>
+    <string name="player_queue_move_up">Move up</string>
+    <string name="player_queue_move_down">Move down</string>
+
+    <!-- Multi-select (SelectionBar) -->
+    <string name="selection_total_suffix">/ %1$d selected</string>
+    <string name="selection_select_all">Select all</string>
+    <string name="selection_deselect_all">Deselect all</string>
+    <string name="selection_exit">Exit multi-select</string>
+    <string name="selection_enter">Select</string>
+    <string name="selection_remove">Remove</string>
+    <string name="selection_remove_favorite">Unfavorite</string>
+
+    <!-- Album / Artist pages -->
+    <string name="album_label">Album</string>
+    <string name="artist_label">Artist</string>
+    <string name="artist_tab_songs">Songs</string>
+    <string name="artist_tab_albums">Albums (%1$d)</string>
+    <string name="artist_song_count_format">%1$d songs</string>
+    <string name="artist_album_count_format">• %1$d albums</string>
+    <string name="desc_expand">Show more</string>
+    <string name="desc_collapse">Show less</string>
+    <string name="artist_songs_loading">Loading...</string>
+    <string name="artist_songs_all_loaded">All songs loaded</string>
+    <string name="album_load_failed">Failed to load album, please retry</string>
+    <string name="artist_load_failed">Failed to load artist, please retry</string>
+    <string name="album_no_songs">This album has no songs</string>
+    <string name="search_tab_songs">Songs</string>
+    <string name="search_result_artist_songs">%1$d songs</string>
+
+    <!-- Editable home layout -->
+    <string name="home_customize">Customize</string>
+    <string name="home_done">Done</string>
+    <string name="home_all_hidden">All home modules are hidden.\nAdd some back from "Customize".</string>
+    <string name="home_open_menu">Open menu</string>
+    <string name="home_module_empty">Nothing here yet</string>
+    <string name="home_play_list_failed">Couldn\'t load the track list. Check your network or cookie.</string>
+    <string name="home_hidden_count">Hidden (%1$d)</string>
+    <string name="home_move_up">Move up</string>
+    <string name="home_move_down">Move down</string>
+    <string name="home_module_settings">Module settings</string>
+    <string name="home_hide_module">Hide module</string>
+    <string name="home_hidden_tray_title">Hidden modules</string>
+    <string name="home_hidden_tray_empty">No hidden modules</string>
+    <string name="home_show">Add</string>
+    <string name="home_preset">Presets</string>
+    <string name="home_preset_minimal">Minimal</string>
+    <string name="home_preset_discover">Discover</string>
+    <string name="home_preset_mine">Mine</string>
+    <string name="home_reset">Reset to default</string>
+    <string name="home_module_title">Title</string>
+    <string name="home_module_title_hint">Leave empty to use the default title</string>
+    <string name="home_module_count">Item count</string>
+    <string name="home_module_columns">Columns</string>
+    <string name="home_density">Density</string>
+    <string name="home_density_compact">Compact</string>
+    <string name="home_density_standard">Standard</string>
+    <string name="home_density_relaxed">Relaxed</string>
+    <string name="home_save">Save</string>
+    <string name="home_card_radius">Card radius</string>
+    <!-- Comments -->
+    <string name="comments_title">Comments</string>
+    <string name="comments_empty">No comments yet</string>
+    <string name="comments_loading">Loading...</string>
+    <string name="comments_failed">Failed to load comments</string>
+    <string name="comments_anonymous">Anonymous</string>
+    <string name="comments_count_format">%1$d comments</string>
+    <string name="comments_need_cookie">Comments require a QQ Music cookie</string>
+    <string name="comments_time_just_now">just now</string>
+    <string name="comments_time_minutes">%1$d min ago</string>
+    <string name="comments_time_hours">%1$d h ago</string>
+    <string name="comments_time_days">%1$d d ago</string>
+    <string name="comments_input_placeholder">Write a comment…</string>
+    <string name="comments_send">Post Comment</string>
+    <string name="comments_like">Like Comment</string>
+    <string name="comments_reply">Reply</string>
+    <string name="comments_reply_send">Reply</string>
+    <string name="comments_reply_placeholder">Reply to @%1$s</string>
+    <string name="comments_expand_replies">Show %1$d replies</string>
+    <string name="comments_collapse_replies">Hide replies</string>
+    <string name="comments_loading_replies">Loading replies…</string>
+    <string name="comments_load_more_replies">Load more replies</string>
+    <string name="comments_replying_to_label">Replying to @%1$s</string>
+    <string name="comments_cancel_reply">Cancel reply</string>
+    <string name="comments_emoji_fallback">[Sticker]</string>
+    <string name="comments_verify_title">Comment Verification</string>
+    <string name="comments_verify_desc">Complete QQ Music security verification to publish your comment</string>
+    <string name="comments_verify_done">Done, Resend</string>
+    <string name="player_radio_mode">Similar songs radio</string>
+    <!-- Audio effects (equalizer) -->
+    <string name="settings_section_effects">Audio effects</string>
+    <string name="effects_enable">Enable effects</string>
+    <string name="effects_enable_desc">Equalizer, bass boost and virtualizer</string>
+    <string name="effects_unsupported">This device does not support system audio effects (playback is unaffected)</string>
+    <string name="effects_preset">Presets</string>
+    <string name="effects_preset_flat">Flat</string>
+    <string name="effects_preset_pop">Pop</string>
+    <string name="effects_preset_rock">Rock</string>
+    <string name="effects_preset_classical">Classical</string>
+    <string name="effects_preset_jazz">Jazz</string>
+    <string name="effects_preset_vocal">Vocal</string>
+    <string name="effects_preset_bass">Bass boost</string>
+    <string name="effects_preset_electronic">Electronic</string>
+    <string name="effects_bands">Band gains</string>
+    <string name="effects_bass_boost">Bass boost</string>
+    <string name="effects_virtualizer">Virtualizer</string>
+    <string name="effects_loudness">Loudness enhancer</string>    <!-- Local music -->
+    <string name="lib_local">Local</string>
+    <string name="local_music_empty">No local music files found on this device</string>
+    <string name="local_music_count">%1$d songs</string>
+    <string name="local_music_permission_title">Audio access needed</string>
+    <string name="local_music_permission_desc">Grant access to play music files stored on this device</string>
+    <string name="local_music_permission_denied">Permission denied. You can enable "Music and audio" in system settings.</string>
+    <string name="local_music_grant">Grant access</string>    <!-- Downloads -->
+    <string name="downloads_title">Downloads</string>
+    <string name="downloads_empty">Nothing downloaded yet\nUse the "More" menu in the player to download the current song</string>
+    <string name="downloads_empty_title">No Downloaded Music</string>
+    <string name="downloads_empty_hint">Tap "Download" in any song or player "···" menu to listen offline.</string>
+    <string name="downloads_storage_title">Offline Storage</string>
+    <string name="downloads_storage_empty_value">0 songs · 0 B</string>
+    <string name="downloads_tip_title">How to Download</string>
+    <string name="downloads_tip_subtitle">Track or player "···" → Download</string>
+    <string name="downloads_clear_dialog_message">Delete all %1$d downloaded songs from offline storage? This cannot be undone.</string>
+    <string name="downloads_summary">%1$d songs · %2$s</string>
+    <string name="downloads_clear_all">Clear</string>
+    <string name="downloads_clear_confirm">Tap again to confirm</string>
+    <string name="downloads_downloading">Downloading %1$s</string>
+    <string name="downloads_active_count">Downloading (%1$d)</string>
+    <string name="action_shuffle">Shuffle</string>
+    <string name="player_download">Download</string>
+    <string name="drawer_downloads">Downloads</string>
+    <string name="toast_downloaded">Downloaded: %1$s</string>
+    <string name="toast_download_removed">Download removed</string>    <string name="notification_channel_playback">Playback</string>
+    <string name="notification_channel_playback_desc">Shows the current song and playback controls</string>
+    <string name="app_brand_version">IMusic v%1$s ✨</string>
+    <string name="song_count_format">%1$d songs</string>
+    <!-- Track context menu, playlist search & editorial greetings -->
+    <string name="track_play_now">Play Now</string>
+    <string name="track_play_next">Play Next</string>
+    <string name="track_add_to_queue">Add to Queue</string>
+    <string name="track_view_artist">View Artist</string>
+    <string name="track_more_actions">More Actions</string>
+    <string name="track_added_next">Added to Play Next</string>
+    <string name="track_added_to_queue">Added to Queue</string>
+    <string name="playlist_manage_batch">Select Multiple</string>
+    <string name="playlist_save_to_library">Save as Playlist</string>
+    <string name="home_greeting_morning">Good Morning</string>
+    <string name="home_greeting_afternoon">Good Afternoon</string>
+    <string name="home_greeting_evening">Good Evening</string>
+    <string name="home_greeting_night">Late Night</string>
+    <string name="browse_all_categories">All</string>
+    <string name="browse_featured_label">Featured</string>
+    <string name="lib_search_placeholder">Search Library</string>
+    <!-- Account, cloud sync, modern login, hierarchical library & similar radio -->
+    <string name="account_profile_title">Account &amp; Sync</string>
+    <string name="account_not_logged_in">Not Signed In</string>
+    <string name="account_login_benefit_desc">Sync Liked Songs, playlists, albums &amp; artists, and unlock personalized picks</string>
+    <string name="account_login_primary_cta">Sign In to QQ Music</string>
+    <string name="account_login_sync_short">Sync QQ Music</string>
+    <string name="account_last_sync_at">Last synced: %1$s</string>
+    <string name="account_sync_now">Sync Cloud Library</string>
+    <string name="account_syncing">Syncing…</string>
+    <string name="account_switch">Switch</string>
+    <string name="account_cloud_library_section">Cloud Library Summary</string>
+    <string name="account_cloud_created_playlists">Cloud Created Playlists</string>
+    <string name="account_cloud_collected_playlists">Cloud Saved Playlists</string>
+    <string name="account_sync_footer_hint">When signed in, likes and playlist changes sync automatically with QQ Music.</string>
+    <string name="account_logout">Sign Out</string>
+    <string name="account_logout_confirm_title">Sign out of QQ Music?</string>
+    <string name="account_logout_confirm_msg">Local cached items remain available, while cloud sync and personalized feeds pause.</string>
+    <string name="login_tab_phone_sms">Phone</string>
+    <string name="login_tab_qq_qr">QQ QR</string>
+    <string name="login_tab_qq_quick">QQ Music</string>
+    <string name="login_tab_wechat">WeChat</string>
+    <string name="login_qq_scan_title">Sign In with QQ QR</string>
+    <string name="login_qq_scan_subtitle">Scan with Mobile QQ, or save to gallery and jump to QQ Scanner</string>
+    <string name="login_qq_scan_status_waiting">Waiting for Mobile QQ scan…</string>
+    <string name="login_qq_scan_status_scanned">Scanned — tap Confirm in QQ</string>
+    <string name="login_qq_scan_status_done">Signed in, saving…</string>
+    <string name="login_qq_scan_save_and_open">Save &amp; Open QQ Scan</string>
+    <string name="login_qq_scan_save_qr">Save QR</string>
+    <string name="login_qqmusic_direct_title">Authorize via QQ Music App</string>
+    <string name="login_qqmusic_direct_subtitle">Jump directly to QQ Music to approve and exchange session credentials, or scan the QR</string>
+    <string name="login_qqmusic_direct_cta">Open QQ Music to Sign In</string>
+    <string name="login_qqmusic_status_waiting">Waiting for QQ Music confirmation…</string>
+    <string name="login_qqmusic_status_scanned">Opened / scanned — confirm sign-in in QQ Music</string>
+    <string name="login_qq_web_fallback">Web QQ Login</string>
+    <string name="login_phone_title">Sign In with Phone</string>
+    <string name="login_phone_subtitle">Use the phone number linked to QQ Music to sync your cloud library</string>
+    <string name="login_phone_placeholder">Phone number</string>
+    <string name="login_sms_code_placeholder">Verification code</string>
+    <string name="login_send_code">Send Code</string>
+    <string name="login_submit_now">Sign In</string>
+    <string name="login_qq_quick_title">QQ One-Tap Authorization</string>
+    <string name="login_qq_quick_subtitle">Open the modern mobile QQ authorization page to launch QQ directly on this device</string>
+    <string name="login_qq_quick_cta">Continue with QQ</string>
+    <string name="login_wechat_title">Sign In with WeChat</string>
+    <string name="login_wechat_subtitle">Save the QR code and jump straight into WeChat Scanner, or scan from another device</string>
+    <string name="login_wechat_save_and_open">Save &amp; Open WeChat Scan</string>
+    <string name="login_wechat_refresh">Refresh QR Code</string>
+    <string name="login_wechat_status_waiting">Waiting for WeChat scan…</string>
+    <string name="login_wechat_status_scanned">Scanned — confirm sign-in in WeChat</string>
+    <string name="login_wechat_status_confirming">Completing QQ Music sign-in…</string>
+    <string name="login_wechat_expired_tap">QR code expired — tap to refresh</string>
+    <string name="login_wechat_failed">WeChat sign-in failed, please retry</string>
+    <string name="login_wechat_success">Signed in with WeChat</string>
+    <string name="login_cookie_fallback_toggle">Have a Cookie? Paste manually</string>
+    <string name="login_security_verify_title">Security Verification</string>
+    <string name="login_security_verify_desc">Complete the slider verification below; once verified, this dialog closes automatically and sends the SMS code.</string>
+    <string name="login_security_verify_done">Done, Resend Code</string>
+    <string name="lib_category_favorites">Favorite Songs</string>
+    <string name="lib_category_playlists">Playlists</string>
+    <string name="lib_category_albums">Albums</string>
+    <string name="lib_category_artists">Artists</string>
+    <string name="lib_recently_added">Recently Added</string>
+    <string name="lib_song_count">%1$d songs</string>
+    <string name="lib_sync_qq_hint">Sign in to sync playlists</string>
+    <string name="lib_create_first_playlist">Create your first playlist</string>
+    <string name="lib_delete_playlist">Delete Playlist</string>
+    <string name="lib_playlists_created">Created</string>
+    <string name="lib_playlists_collected">Saved</string>
+    <string name="lib_playlists_empty">No playlists yet. Create one or import a QQ Music playlist above.</string>
+    <string name="lib_login_to_sync_albums">Sign in to QQ Music to sync your saved albums</string>
+    <string name="lib_no_collected_albums">No saved albums yet</string>
+    <string name="lib_login_to_sync_artists">Sign in to QQ Music to sync your followed artists</string>
+    <string name="lib_no_followed_artists">No followed artists yet</string>
+    <string name="browse_category_playlists">%1$s Playlists</string>
+    <string name="track_similar_radio">Similar Songs Radio</string>
+    <string name="lyrics_apply_recommended_preset">Apply Recommended Layout</string>
+    <string name="lyrics_apply_recommended_preset_desc">30sp Bold · 1.24× line height · progressive depth blur</string>
+    <!-- Comment Sort & Favorites Sort -->
+    <string name="comment_sort_recommended">Recommended</string>
+    <string name="comment_sort_hot">Top</string>
+    <string name="comment_sort_latest">Latest</string>
+    <string name="comment_sort_label">Sort</string>
+    <string name="lib_sort_title">Sort</string>
+    <string name="lib_sort_default">Default</string>
+    <string name="lib_sort_name">By Title</string>
+    <string name="lib_sort_artist">By Artist</string>
+    <string name="lib_sort_play_count">By Play Count</string>
+    <!-- Account Hero & Customizable Navigation Bar -->
+    <string name="account_metric_favorites">Liked</string>
+    <string name="account_metric_recent">Recent</string>
+    <string name="account_metric_playlists">Playlists</string>
+    <string name="account_cloud_playlists_header">Cloud Playlists (%1$d)</string>
+    <string name="account_open_settings">App Settings</string>
+    <string name="settings_show_settings_tab">Show Settings in Bottom Bar</string>
+    <string name="settings_show_settings_tab_desc">Hide Settings from the dock for a 3-tab bar; access Settings anytime from the top bar</string>
+    <!-- Round 7: Account Listen Rank, Floating Search, Artist Detail, Home Hero -->
+    <string name="account_sync_short">Sync Now</string>
+    <string name="account_total_listened_songs">%1$s songs played</string>
+    <string name="account_listen_rank_title">Listening Rank</string>
+    <string name="account_listen_rank_week">This Week</string>
+    <string name="account_listen_rank_month">This Month</string>
+    <string name="account_listen_rank_see_all">See All</string>
+    <string name="account_listen_rank_empty">No listening rank data yet. Pull down to refresh.</string>
+    <string name="account_listen_count_times">%1$d plays</string>
+    <string name="search_popular_recommendations">Popular Playlists</string>
+    <string name="search_browse_categories">Browse Categories</string>
+    <string name="artist_fans_count">%1$s Fans</string>
+    <string name="artist_follow">Follow</string>
+    <string name="artist_followed">Following</string>
+    <string name="artist_tab_wiki">About</string>
+    <string name="artist_search_songs_placeholder">Search songs by this artist</string>
+    <string name="artist_sort_hot">Popular</string>
+    <string name="artist_sort_latest">Latest</string>
+    <string name="artist_listened_progress">Listened %1$s</string>
+    <string name="artist_wiki_foreign_name">Also Known As</string>
+    <string name="artist_wiki_country">Region</string>
+    <string name="artist_wiki_birthday">Birthday</string>
+    <string name="artist_wiki_profile">Artist Profile</string>
+    <string name="artist_wiki_bio">Biography</string>
+    <string name="artist_wiki_expand">Show More</string>
+    <string name="artist_wiki_collapse">Show Less</string>
+    <string name="artist_wiki_empty">No biography available</string>
+    <string name="artist_songs_empty">No songs available</string>
+    <string name="artist_albums_empty">No albums available</string>
+    <string name="home_hero_for_you_title">For You</string>
+    <string name="home_hero_for_you_subtitle">Made For You · Mix</string>
+    <string name="home_hero_daily30_title">Daily 30</string>
+    <string name="home_hero_daily30_subtitle">Daily 30 Picks</string>
+    <string name="home_hero_radar_title">Radar</string>
+    <string name="home_hero_radar_subtitle">Personal Radar</string>
+    <string name="home_hero_new_title">New</string>
+    <string name="home_hero_new_subtitle">Fresh New Releases</string>
+    <!-- Round 13: Media Viewer, Comment Actions, Song Info & Artist Jump -->
+    <string name="player_song_info">Song Info</string>
+    <string name="song_info_title">Title</string>
+    <string name="song_info_artist">Artist</string>
+    <string name="song_info_album">Album</string>
+    <string name="song_info_quality">Audio Quality</string>
+    <string name="song_info_quality_default">Standard</string>
+    <string name="song_info_downloaded">Downloaded</string>
+    <string name="song_info_duration">Duration</string>
+    <string name="song_info_id">Song ID</string>
+    <string name="artist_not_found">Artist details not found</string>
+    <string name="comments_copy">Copy</string>
+    <string name="comments_delete">Delete</string>
+    <string name="comments_copied">Copied</string>
+    <string name="media_save_gallery">Save to Photos</string>
+    <string name="media_saved_gallery">Saved to Photos</string>
+    <string name="media_save_failed">Could not save image</string>
+    <!-- Round 14: IMusic, Glass Modes, Cascading Track Menu & Playlist Batch -->
+    <string name="action_refresh">Refresh</string>
+    <string name="settings_glass_effect_title">Global Glass Effect</string>
+    <string name="settings_glass_effect_desc">Switch overall surface material between Clear, Default, Gaussian Blur, and Solid</string>
+    <string name="settings_glass_mode_clear">Clear</string>
+    <string name="settings_glass_mode_default">Default</string>
+    <string name="settings_glass_mode_gaussian">Gaussian Blur</string>
+    <string name="settings_glass_mode_solid">Solid</string>
+    <string name="track_view_album">Go to Album</string>
+    <string name="track_favorite">Favorite Track</string>
+    <string name="track_unfavorite">Unfavorite Track</string>
+    <string name="playlist_collect">Save Playlist</string>
+    <string name="playlist_uncollect">Remove Saved Playlist</string>
+    <string name="playlist_save_cover">Save Cover</string>
+    <string name="playlist_share_system">Share</string>
+    <string name="playlist_share_text_template">Sharing playlist \"%1$s\" (%2$d songs) · IMusic</string>
+    <string name="playlist_batch_add">Add to Playlist</string>
+    <string name="playlist_batch_download">Download</string>
+    <string name="playlist_batch_download_started">Started downloading selected tracks</string>
+    <string name="playlist_batch_play_next">Play Next</string>
+    <!-- Tablet & Sidebar Adaptation -->
+    <string name="player_repeat_mode">Repeat Mode</string>
+    <string name="sidebar_show">Show Sidebar</string>
+    <string name="sidebar_hide">Hide Sidebar</string>
+    <string name="sidebar_library_section">Library</string>
+    <string name="sidebar_playlists_section">My Playlists</string>
+    <string name="sidebar_favorites">Favorites</string>
+    <string name="sidebar_recent">Recently Played</string>
+    <string name="sidebar_downloads">Downloads</string>
+    <string name="sidebar_local_music">Local Music</string>
+    <string name="tablet_player_queue">Playing Next</string>
+    <string name="tablet_player_not_playing">Not Playing</string>
+    <string name="tablet_player_close_panel">Hide Side Panel</string>
+</resources>

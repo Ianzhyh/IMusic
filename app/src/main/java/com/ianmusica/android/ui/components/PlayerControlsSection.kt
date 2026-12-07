@@ -1,50 +1,89 @@
-package com.ianmusica.android.ui.components
+﻿package com.ianmusica.android.ui.components
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.border
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Repeat
-import androidx.compose.material.icons.rounded.RepeatOne
-import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
+import com.kyant.capsule.ContinuousRoundedRectangle
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ianmusica.android.R
 import com.ianmusica.android.playback.PlaybackUiState
 import com.ianmusica.android.playback.RepeatMode
-import com.ianmusica.android.theme.IanMusicTypography
-import com.ianmusica.android.ui.components.bounceClick
 import com.ianmusica.android.utils.TimeUtils.formatIntervalMs
+import io.github.neoruaa.glasmio.icons.SfIcon
+import kotlinx.coroutines.delay
+import kotlin.math.abs
+import kotlin.math.roundToLong
 
+/**
+ * 全屏播放器主控区（对照 Apple Music / MeiloX）：
+ * 纯净 SF Symbols 控件 + 物理弹簧按压缩放 + 轻量激活圆底。
+ */
 @Composable
 fun PlayerControls(
     uiState: PlaybackUiState,
@@ -53,175 +92,466 @@ fun PlayerControls(
     onSkipPrevious: () -> Unit,
     onToggleShuffle: () -> Unit = {},
     onToggleRepeat: () -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
 ) {
     Row(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         // Shuffle
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
-                .bounceClick { onToggleShuffle() },
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Shuffle,
-                contentDescription = null,
-                modifier = Modifier.size(24.dp),
-                tint = if (uiState.shuffleMode) Color.White else Color.White.copy(alpha = 0.6f)
-            )
-        }
-        // Skip Previous — Transparent
-        LiquidIconButton(
+        PlayerModeToggleButton(
+            systemName = "shuffle",
+            contentDescription = stringResource(R.string.action_shuffle),
+            active = uiState.shuffleMode,
+            onClick = onToggleShuffle,
+        )
+
+        // Skip Previous
+        PlayerTransportButton(
             onClick = onSkipPrevious,
-            backdrop = null,
-            size = 64.dp
+            size = 56.dp,
+            contentDescription = stringResource(R.string.player_previous),
         ) {
-            Icon(
-                imageVector = Icons.Rounded.SkipPrevious,
+            SfIcon(
+                systemName = "backward.fill",
                 contentDescription = null,
-                modifier = Modifier.size(44.dp),
-                tint = Color.White
+                tint = Color.White,
+                size = 30.dp,
             )
         }
-        // Play/Pause — Surface
-        LiquidIconButton(
+
+        // Play / Pause（纯净悬浮图标，静态无灰底圆，仅按压时轻反馈）
+        PlayerTransportButton(
             onClick = onPlayPause,
-            backdrop = LocalGlassBackdrop.current,
-            surfaceColor = Color.White.copy(alpha = 0.3f),
-            size = 88.dp
+            size = 76.dp,
+            highlightCircle = false,
+            contentDescription = stringResource(
+                if (uiState.isPlaying) R.string.player_pause else R.string.player_play,
+            ),
         ) {
-            if (uiState.isBuffering) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(36.dp),
-                    strokeWidth = 3.dp,
-                    color = Color.White
-                )
-            } else {
-                AnimatedContent(
-                    targetState = uiState.isPlaying,
-                    transitionSpec = {
-                        (scaleIn(tween(200)) + fadeIn(tween(200))).togetherWith(scaleOut(tween(200)) + fadeOut(tween(200)))
-                    },
-                    label = "PlayPauseMorph"
-                ) { isPlaying ->
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+            AnimatedContent(
+                targetState = uiState.isBuffering to uiState.isPlaying,
+                transitionSpec = {
+                    (scaleIn(spring(dampingRatio = 0.72f, stiffness = 460f), initialScale = 0.78f) + fadeIn(tween(150)))
+                        .togetherWith(scaleOut(tween(120), targetScale = 0.78f) + fadeOut(tween(120)))
+                },
+                label = "PlayPauseMorph",
+            ) { (buffering, playing) ->
+                if (buffering) {
+                    IanProgressIndicator(
+                        color = Color.White,
+                        size = 32.dp,
+                    )
+                } else {
+                    SfIcon(
+                        systemName = if (playing) "pause.fill" else "play.fill",
                         contentDescription = null,
-                        modifier = Modifier.size(52.dp),
-                        tint = Color.White
+                        tint = Color.White,
+                        size = 44.dp,
+                        modifier = Modifier.offset(x = if (playing) 0.dp else 2.dp),
                     )
                 }
             }
         }
-        // Skip Next — Transparent
-        LiquidIconButton(
+
+        // Skip Next
+        PlayerTransportButton(
             onClick = onSkipNext,
-            backdrop = null,
-            size = 64.dp
+            size = 56.dp,
+            contentDescription = stringResource(R.string.player_next),
         ) {
-            Icon(
-                imageVector = Icons.Rounded.SkipNext,
+            SfIcon(
+                systemName = "forward.fill",
                 contentDescription = null,
-                modifier = Modifier.size(44.dp),
-                tint = Color.White
+                tint = Color.White,
+                size = 30.dp,
             )
         }
-        // Repeat — Transparent, RoundedCornerShape(8.dp)
-        LiquidIconButton(
+
+        // Repeat
+        PlayerModeToggleButton(
+            systemName = if (uiState.repeatMode == RepeatMode.ONE) "repeat.1" else "repeat",
+            contentDescription = null,
+            active = uiState.repeatMode != RepeatMode.OFF,
             onClick = onToggleRepeat,
-            backdrop = null,
-            shape = RoundedCornerShape(8.dp),
-            size = 48.dp
-        ) {
-            Icon(
-                imageVector = when (uiState.repeatMode) {
-                    RepeatMode.ONE -> Icons.Rounded.RepeatOne
-                    else -> Icons.Rounded.Repeat
+        )
+    }
+}
+
+@Composable
+private fun PlayerTransportButton(
+    onClick: () -> Unit,
+    size: Dp,
+    contentDescription: String?,
+    highlightCircle: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scaleState = animateFloatAsState(
+        targetValue = if (pressed) 0.86f else 1f,
+        animationSpec = SpringPresets.liquidPress(),
+        label = "PlayerTransportScale",
+    )
+    val bgAlphaState = animateFloatAsState(
+        targetValue = when {
+            pressed -> 0.24f
+            highlightCircle -> 0.14f
+            else -> 0f
+        },
+        animationSpec = tween(140),
+        label = "PlayerTransportBg",
+    )
+
+    Box(
+        modifier = Modifier
+            .size(size)
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
+            .clip(CircleShape)
+            .drawBehind {
+                val a = bgAlphaState.value
+                if (a > 0.001f) drawRect(Color.White.copy(alpha = a))
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClickLabel = contentDescription,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun PlayerModeToggleButton(
+    systemName: String,
+    contentDescription: String?,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scaleState = animateFloatAsState(
+        targetValue = if (pressed) 0.88f else 1f,
+        animationSpec = SpringPresets.liquidPress(),
+        label = "PlayerModeScale",
+    )
+    val bgColorState = animateColorAsState(
+        targetValue = if (pressed) Color.White.copy(alpha = 0.14f) else Color.Transparent,
+        animationSpec = tween(140),
+        label = "PlayerModeBg",
+    )
+    val tint by animateColorAsState(
+        targetValue = if (active) Color.White else Color.White.copy(alpha = 0.46f),
+        animationSpec = tween(180),
+        label = "PlayerModeTint",
+    )
+    val dotAlphaState = animateFloatAsState(
+        targetValue = if (active) 1f else 0f,
+        animationSpec = tween(180),
+        label = "PlayerModeDotAlpha",
+    )
+
+    Box(
+        modifier = Modifier
+            .size(44.dp)
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
+            .clip(CircleShape)
+            .drawBehind {
+                val c = bgColorState.value
+                if (c.alpha > 0.001f) drawRect(c)
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClickLabel = contentDescription,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        SfIcon(
+            systemName = systemName,
+            contentDescription = contentDescription,
+            tint = tint,
+            size = 20.dp,
+            weight = FontWeight.Medium,
+        )
+        // 激活态仅以精致纯白微圆点提示，摒弃灰底方块，保持画面通透纯净
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 3.dp)
+                .size(4.dp)
+                .graphicsLayer { alpha = dotAlphaState.value }
+                .clip(CircleShape)
+                .background(Color.White),
+        )
+    }
+}
+
+/**
+ * Apple Music 风格弹簧展开进度条（移植自 MeiloX `AppleMusicProgressSlider.kt`）：
+ * - 静态 7dp 精致胶囊轨；按住或拖动时以弹簧展开至 12dp + 轻微横向放大 + 亮度提升；
+ * - 无拇指设计，激活段在单次胶囊裁切内平口结束；
+ * - 位置读取收敛在此组件内，不连累父层每帧重组。
+ */
+@Composable
+fun ProgressSection(
+    uiState: PlaybackUiState,
+    positionState: State<Long>,
+    onSeek: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val durationMs = uiState.durationMs.coerceAtLeast(0L)
+    val durationValid = durationMs > 0L
+    val seekEnabled = durationValid
+    val onSeekUpdated by rememberUpdatedState(onSeek)
+    val layoutDirection = LocalLayoutDirection.current
+    val isRtl = layoutDirection == LayoutDirection.Rtl
+    val haptics = LocalHapticFeedback.current
+
+    var dragFraction by remember(uiState.currentSongmid) { mutableStateOf<Float?>(null) }
+    var pointerPressed by remember(uiState.currentSongmid) { mutableStateOf(false) }
+    var pendingSeekMs by remember(uiState.currentSongmid) { mutableStateOf<Long?>(null) }
+
+    LaunchedEffect(pendingSeekMs) {
+        if (pendingSeekMs != null) {
+            delay(1000L)
+            pendingSeekMs = null
+        }
+    }
+
+    val pressed = seekEnabled && (pointerPressed || dragFraction != null)
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 1.035f else 1f,
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 220f),
+        label = "ProgressRailScale",
+    )
+    val trackAlpha by animateFloatAsState(
+        targetValue = if (pressed) 0.90f else 0.66f,
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 220f),
+        label = "ProgressRailAlpha",
+    )
+    val labelAlpha by animateFloatAsState(
+        targetValue = if (pressed) 0.78f else 0.52f,
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 220f),
+        label = "ProgressLabelAlpha",
+    )
+    val thickness by animateDpAsState(
+        targetValue = if (pressed) 12.dp else 7.dp,
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 220f),
+        label = "ProgressRailThickness",
+    )
+
+    val livePos = positionState.value.coerceAtLeast(0L)
+    val waitingFraction = pendingSeekMs?.takeIf { abs(livePos - it) > 1000L }
+        ?.let { if (durationValid) it.toFloat() / durationMs else null }
+    val fraction = if (durationValid) {
+        (dragFraction ?: waitingFraction ?: (livePos.toDouble() / durationMs).toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    val displayPos = if (durationValid) {
+        ((dragFraction ?: waitingFraction)?.let { (it * durationMs.toDouble()).roundToLong() } ?: livePos)
+            .coerceIn(0L, durationMs)
+    } else 0L
+
+    fun commitSeek(targetFraction: Float) {
+        if (!durationValid) return
+        val targetMs = (targetFraction.coerceIn(0f, 1f) * durationMs.toDouble())
+            .roundToLong()
+            .coerceIn(0L, durationMs)
+        pendingSeekMs = targetMs
+        onSeekUpdated(targetMs)
+    }
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(24.dp)
+                .pointerInput(uiState.currentSongmid, seekEnabled) {
+                    if (!seekEnabled) return@pointerInput
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        pointerPressed = true
+                        try {
+                            do {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                            } while (event.changes.any { it.pressed })
+                        } finally {
+                            pointerPressed = false
+                        }
+                    }
+                }
+                .pointerInput(uiState.currentSongmid, seekEnabled, isRtl) {
+                    if (!seekEnabled) return@pointerInput
+                    detectTapGestures { offset ->
+                        val f = computeRailFraction(offset.x, size.width.toFloat(), isRtl)
+                        commitSeek(f)
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                }
+                .pointerInput(uiState.currentSongmid, seekEnabled, isRtl) {
+                    if (!seekEnabled) return@pointerInput
+                    detectHorizontalDragGestures(
+                        onDragStart = { start ->
+                            pendingSeekMs = null
+                            dragFraction = computeRailFraction(start.x, size.width.toFloat(), isRtl)
+                        },
+                        onHorizontalDrag = { change, _ ->
+                            change.consume()
+                            dragFraction = computeRailFraction(change.position.x, size.width.toFloat(), isRtl)
+                        },
+                        onDragEnd = {
+                            dragFraction?.let { finalFraction ->
+                                commitSeek(finalFraction)
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            }
+                            dragFraction = null
+                        },
+                        onDragCancel = { dragFraction = null },
+                    )
                 },
-                contentDescription = null,
-                modifier = Modifier.size(24.dp),
-                tint = if (uiState.repeatMode != RepeatMode.OFF) Color.White else Color.White.copy(alpha = 0.6f)
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(14.dp)
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        alpha = trackAlpha.coerceIn(0f, 1f)
+                    },
+            ) {
+                val trackHeight = thickness.toPx().coerceIn(1f, size.height)
+                val top = (size.height - trackHeight) / 2f
+                val radius = trackHeight / 2f
+                val activeWidth = size.width * fraction.coerceIn(0f, 1f)
+                val activeLeft = if (isRtl) size.width - activeWidth else 0f
+                val outline = Path().apply {
+                    addRoundRect(
+                        RoundRect(
+                            Rect(0f, top, size.width, top + trackHeight),
+                            CornerRadius(radius),
+                        ),
+                    )
+                }
+                clipPath(outline) {
+                    drawRect(
+                        color = Color.White.copy(alpha = 0.36f),
+                        topLeft = Offset(0f, top),
+                        size = Size(size.width, trackHeight),
+                    )
+                    if (activeWidth > 0f) {
+                        drawRect(
+                            color = Color.White,
+                            topLeft = Offset(activeLeft, top),
+                            size = Size(activeWidth, trackHeight),
+                        )
+                    }
+                }
+            }
+        }
+
+        val tightMetricStyle = remember {
+            TextStyle(
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
+                fontWeight = FontWeight.Bold,
+                platformStyle = PlatformTextStyle(includeFontPadding = false),
+                lineHeightStyle = LineHeightStyle(
+                    alignment = LineHeightStyle.Alignment.Center,
+                    trim = LineHeightStyle.Trim.Both,
+                ),
+            )
+        }
+        val qualityBadgeStyle = remember {
+            TextStyle(
+                fontSize = 10.sp,
+                lineHeight = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                platformStyle = PlatformTextStyle(includeFontPadding = false),
+                lineHeightStyle = LineHeightStyle(
+                    alignment = LineHeightStyle.Alignment.Center,
+                    trim = LineHeightStyle.Trim.Both,
+                ),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(22.dp)
+                .padding(horizontal = 1.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = formatIntervalMs(displayPos),
+                style = tightMetricStyle,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        alpha = labelAlpha.coerceIn(0f, 1f)
+                    },
+            )
+
+            if (uiState.audioQualityLabel.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .clip(ContinuousRoundedRectangle(6.dp))
+                        .background(Color(0x1EFFFFFF))
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = uiState.audioQualityLabel,
+                        style = qualityBadgeStyle,
+                        color = Color.White.copy(alpha = 0.72f),
+                        maxLines = 1,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+
+            Text(
+                text = if (durationValid) "-${formatIntervalMs((durationMs - displayPos).coerceAtLeast(0L))}" else "-:--",
+                style = tightMetricStyle,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.End,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        alpha = labelAlpha.coerceIn(0f, 1f)
+                    },
             )
         }
     }
 }
 
-@Composable
-fun ProgressSection(
-    uiState: PlaybackUiState,
-    currentPositionMs: Long,
-    onSeek: (Long) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    var sliderPosition by remember { mutableStateOf<Long?>(null) }
-    val currentPos = sliderPosition ?: currentPositionMs
-
-    // Using remember updated state for duration fallback
-    val duration = if (uiState.durationMs > 0) uiState.durationMs else 1L
-
-    val progress = if (uiState.durationMs > 0) {
-        (currentPos.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
-    } else 0f
-
-    Column(modifier = modifier.fillMaxWidth()) {
-        IanMusicSlider(
-            value = progress,
-            onValueChange = { fraction ->
-                sliderPosition = (fraction * duration).toLong()
-            },
-            onValueChangeFinished = {
-                sliderPosition?.let { pos ->
-                    onSeek(pos)
-                }
-                sliderPosition = null
-            },
-            modifier = Modifier.fillMaxWidth(),
-            enabled = uiState.durationMs > 0, // Enabled only if we have a valid duration
-            trackHeight = 6.dp,
-            thumbRadius = 0.dp,
-            activeColor = Color.White,
-            inactiveColor = Color.White.copy(alpha = 0.2f),
-            thumbColor = Color.Transparent
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp), // Reverted back to 4.dp because custom slider aligns perfectly without internal padding
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = formatIntervalMs(currentPos),
-                style = IanMusicTypography.Caption2,
-                color = Color.White.copy(alpha = 0.7f),
-                fontSize = 11.sp,
-                modifier = Modifier.weight(1f)
-            )
-
-            Box(
-                modifier = Modifier
-                    .border(1.dp, Color.White.copy(alpha = 0.5f), RoundedCornerShape(4.dp))
-                    .padding(horizontal = 4.dp, vertical = 2.dp)
-            ) {
-                Text(
-                    text = uiState.audioQualityLabel,
-                    style = IanMusicTypography.Caption2.copy(fontSize = 8.sp),
-                    color = Color.White.copy(alpha = 0.7f)
-                )
-            }
-
-            Text(
-                text = if (uiState.durationMs > 0) "-${formatIntervalMs(uiState.durationMs - currentPos)}" else "0:00",
-                style = IanMusicTypography.Caption2,
-                color = Color.White.copy(alpha = 0.7f),
-                fontSize = 11.sp,
-                textAlign = TextAlign.End,
-                modifier = Modifier.weight(1f)
-            )
-        }
-    }
+internal fun computeRailFraction(x: Float, width: Float, isRtl: Boolean): Float {
+    if (width <= 0f || !width.isFinite() || !x.isFinite()) return 0f
+    val raw = (x / width).coerceIn(0f, 1f)
+    return if (isRtl) 1f - raw else raw
 }

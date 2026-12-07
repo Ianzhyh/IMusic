@@ -2,6 +2,9 @@ package com.ianmusica.android.widget
 
 import android.content.Context
 import android.content.Intent
+import android.content.res.Resources
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Log
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
@@ -44,7 +47,7 @@ class MusicWidget : GlanceAppWidget() {
         provideContent {
             val prefs = currentState<Preferences>()
             val title = prefs[WidgetSync.titleKey] ?: "Not Playing"
-            val artist = prefs[WidgetSync.artistKey] ?: "Melodix"
+            val artist = prefs[WidgetSync.artistKey] ?: "IMusic"
             val isPlaying = prefs[WidgetSync.isPlayingKey] ?: false
             val albumArtPath = prefs[WidgetSync.coverPathKey]
 
@@ -59,9 +62,11 @@ class MusicWidget : GlanceAppWidget() {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     // Album Art —— 直接在组件刷新时解码本地文件为 Bitmap
+                    // 使用 inSampleSize 降采样，避免大图导致 Widget 进程 OOM
+                    val reqSize = (48 * Resources.getSystem().displayMetrics.density).toInt()
                     val bitmap = if (!albumArtPath.isNullOrEmpty()) {
                         try {
-                            android.graphics.BitmapFactory.decodeFile(albumArtPath)
+                            decodeSampledBitmapFromFile(albumArtPath, reqSize, reqSize)
                         } catch (e: Exception) {
                             Log.w("MusicWidget", "Bitmap解码失败", e)
                             null
@@ -142,6 +147,34 @@ class MusicWidget : GlanceAppWidget() {
                 }
             }
         }
+    }
+
+    private fun decodeSampledBitmapFromFile(path: String, reqWidth: Int, reqHeight: Int): Bitmap? {
+        // 第一步：仅解码尺寸
+        val options = BitmapFactory.Options().apply {
+            inJustDecodeBounds = true
+        }
+        BitmapFactory.decodeFile(path, options)
+
+        // 第二步：计算 inSampleSize
+        options.inSampleSize = calculateInSampleSize(options, reqWidth, reqHeight)
+
+        // 第三步：实际解码
+        options.inJustDecodeBounds = false
+        return BitmapFactory.decodeFile(path, options)
+    }
+
+    private fun calculateInSampleSize(options: BitmapFactory.Options, reqWidth: Int, reqHeight: Int): Int {
+        val (height, width) = options.outHeight to options.outWidth
+        var inSampleSize = 1
+        if (height > reqHeight || width > reqWidth) {
+            val halfHeight = height / 2
+            val halfWidth = width / 2
+            while (halfHeight / inSampleSize >= reqHeight && halfWidth / inSampleSize >= reqWidth) {
+                inSampleSize *= 2
+            }
+        }
+        return inSampleSize
     }
 }
 

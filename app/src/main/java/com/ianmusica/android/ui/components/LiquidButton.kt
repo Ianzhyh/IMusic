@@ -2,6 +2,7 @@ package com.ianmusica.android.ui.components
 
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Arrangement
@@ -15,24 +16,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.util.fastCoerceAtMost
 import androidx.compose.ui.util.lerp
-import com.kyant.backdrop.Backdrop
+import io.github.neoruaa.glasmio.glass.render.Backdrop
 import com.ianmusica.android.ui.components.utils.InteractiveHighlight
-import com.kyant.backdrop.drawBackdrop
-import com.kyant.backdrop.effects.blur
-import com.kyant.backdrop.effects.lens
-import com.kyant.backdrop.effects.vibrancy
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.draw.clip
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -45,32 +41,39 @@ fun LiquidButton(
     backdrop: Backdrop?,
     modifier: Modifier = Modifier,
     isInteractive: Boolean = true,
+    /**
+     * 真正的禁用态：不再触发 onClick，按压动效与边缘光一并关掉，内容整体降透明度。
+     * 以前没有这个参数，调用方只能拿 [isInteractive] 当"禁用"用 —— 那样按钮照样能点、
+     * 外观也看不出不可用（LibraryDialogs 就不得不在 onClick 里再判一次）。
+     */
+    enabled: Boolean = true,
     tint: Color = Color.Unspecified,
     surfaceColor: Color = Color.Unspecified,
     shape: Shape = CircleShape,
+    edgeLight: Boolean = true,
     content: @Composable RowScope.() -> Unit
 ) {
     val animationScope = rememberCoroutineScope()
+    val interactionSource = remember { MutableInteractionSource() }
 
     val interactiveHighlight = remember(animationScope) {
         InteractiveHighlight(
-            animationScope = animationScope
+            animationScope = animationScope,
+            interactionSource = interactionSource
         )
     }
 
     Row(
         modifier
-            .then(
-                if (backdrop != null) {
-                    Modifier.drawBackdrop(
-                        backdrop = backdrop,
-                        shape = { shape },
-                        effects = {
-                            vibrancy()
-                            blur(2f.dp.toPx())
-                            lens(12f.dp.toPx(), 24f.dp.toPx())
-                        },
-                        layerBlock = if (isInteractive) {
+            .glassSurface(
+                backdrop = backdrop,
+                shape = shape,
+                role = GlassRole.Control,
+                pressProgress = { interactiveHighlight.pressProgress },
+                pressPosition = { interactiveHighlight.pressPosition },
+                tint = surfaceColor.takeIf { it.isSpecified },
+                edgeLight = edgeLight,
+                layerBlock = if (isInteractive && enabled) {
                             {
                                 val width = size.width
                                 val height = size.height
@@ -98,46 +101,22 @@ fun LiquidButton(
                                 }
                             }
                         } else null,
-                        onDrawSurface = {
-                            if (tint.isSpecified) {
-                                drawRect(tint, blendMode = BlendMode.Hue)
-                                drawRect(tint.copy(alpha = 0.75f))
-                            }
-                            if (surfaceColor.isSpecified) {
-                                drawRect(surfaceColor)
-                            }
-                        }
-                    )
-                } else {
-                    Modifier
-                        .clip(shape)
-                        .drawWithContent {
-                            if (tint.isSpecified) {
-                                drawRect(tint, blendMode = BlendMode.Hue)
-                                drawRect(tint.copy(alpha = 0.75f))
-                            }
-                            if (surfaceColor.isSpecified) {
-                                drawRect(surfaceColor)
-                            }
-                            drawContent()
-                        }
-                }
+                onDrawSurfaceExtra = if (tint.isSpecified) {
+                    {
+                        drawRect(tint, blendMode = BlendMode.Hue)
+                        drawRect(tint.copy(alpha = 0.75f))
+                    }
+                } else null
             )
             .clickable(
-                interactionSource = null,
-                indication = if (isInteractive) null else LocalIndication.current,
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = if (isInteractive && enabled) null else LocalIndication.current,
                 role = Role.Button,
                 onClick = onClick
             )
-            .then(
-                if (isInteractive) {
-                    Modifier
-                        .then(interactiveHighlight.modifier)
-                        .then(interactiveHighlight.gestureModifier)
-                } else {
-                    Modifier
-                }
-            )
+            .then(if (isInteractive && enabled) interactiveHighlight.gestureModifier else Modifier)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
             .height(48f.dp)
             .padding(horizontal = 16f.dp),
         horizontalArrangement = Arrangement.spacedBy(8f.dp, Alignment.CenterHorizontally),
@@ -152,30 +131,35 @@ fun LiquidIconButton(
     backdrop: Backdrop?,
     modifier: Modifier = Modifier,
     isInteractive: Boolean = true,
+    /** 真正的禁用态，见 [LiquidButton]。 */
+    enabled: Boolean = true,
     tint: Color = Color.Unspecified,
     surfaceColor: Color = Color.Unspecified,
     shape: Shape = CircleShape,
     size: Dp = 40.dp,
+    edgeLight: Boolean = true,
     content: @Composable BoxScope.() -> Unit
 ) {
     val animationScope = rememberCoroutineScope()
+    val interactionSource = remember { MutableInteractionSource() }
     val interactiveHighlight = remember(animationScope) {
-        InteractiveHighlight(animationScope = animationScope)
+        InteractiveHighlight(
+            animationScope = animationScope,
+            interactionSource = interactionSource
+        )
     }
 
     Box(
         modifier
-            .then(
-                if (backdrop != null) {
-                    Modifier.drawBackdrop(
-                        backdrop = backdrop,
-                        shape = { shape },
-                        effects = {
-                            vibrancy()
-                            blur(2f.dp.toPx())
-                            lens(12f.dp.toPx(), 24f.dp.toPx())
-                        },
-                        layerBlock = if (isInteractive) {
+            .glassSurface(
+                backdrop = backdrop,
+                shape = shape,
+                role = GlassRole.Control,
+                pressProgress = { interactiveHighlight.pressProgress },
+                pressPosition = { interactiveHighlight.pressPosition },
+                tint = surfaceColor.takeIf { it.isSpecified },
+                edgeLight = edgeLight,
+                layerBlock = if (isInteractive && enabled) {
                             {
                                 val w = this.size.width
                                 val h = this.size.height
@@ -195,42 +179,22 @@ fun LiquidIconButton(
                                 }
                             }
                         } else null,
-                        onDrawSurface = {
-                            if (tint.isSpecified) {
-                                drawRect(tint, blendMode = BlendMode.Hue)
-                                drawRect(tint.copy(alpha = 0.75f))
-                            }
-                            if (surfaceColor.isSpecified) {
-                                drawRect(surfaceColor)
-                            }
-                        }
-                    )
-                } else {
-                    Modifier
-                        .clip(shape)
-                        .drawWithContent {
-                            if (tint.isSpecified) {
-                                drawRect(tint, blendMode = BlendMode.Hue)
-                                drawRect(tint.copy(alpha = 0.75f))
-                            }
-                            if (surfaceColor.isSpecified) {
-                                drawRect(surfaceColor)
-                            }
-                            drawContent()
-                        }
-                }
+                onDrawSurfaceExtra = if (tint.isSpecified) {
+                    {
+                        drawRect(tint, blendMode = BlendMode.Hue)
+                        drawRect(tint.copy(alpha = 0.75f))
+                    }
+                } else null
             )
             .clickable(
-                interactionSource = null,
-                indication = if (isInteractive) null else LocalIndication.current,
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = if (isInteractive && enabled) null else LocalIndication.current,
                 role = Role.Button,
                 onClick = onClick
             )
-            .then(
-                if (isInteractive) {
-                    Modifier.then(interactiveHighlight.modifier).then(interactiveHighlight.gestureModifier)
-                } else Modifier
-            )
+            .then(if (isInteractive && enabled) interactiveHighlight.gestureModifier else Modifier)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
             .size(size),
         contentAlignment = Alignment.Center,
         content = content

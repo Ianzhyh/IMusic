@@ -1,180 +1,371 @@
 package com.ianmusica.android.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.ianmusica.android.R
 import com.ianmusica.android.domain.PlaylistItem
-import com.ianmusica.android.theme.IanMusicTheme
-import com.ianmusica.android.theme.IanMusicTypography
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import com.kyant.backdrop.drawBackdrop
-import com.kyant.backdrop.effects.blur
-import com.kyant.backdrop.effects.colorControls
-import com.kyant.backdrop.effects.lens
-import com.kyant.backdrop.effects.vibrancy
+import com.kyant.capsule.ContinuousRoundedRectangle
+import io.github.neoruaa.glasmio.core.IosTypography
+import io.github.neoruaa.glasmio.core.LocalGlassColors
+import io.github.neoruaa.glasmio.icons.SfIcon
+import io.github.neoruaa.glasmio.icons.SfSymbol
+import io.github.neoruaa.glasmio.scaffold.rememberGlasmioHeaderScrollEdgeState
+import io.github.neoruaa.glasmio.ui.LocalGlasmioSheetContentPadding
+import io.github.neoruaa.glasmio.ui.rememberGlasmioSheetState
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * 待播清单弹窗（基于 [GlasmioBottomSheet] 原生 topBar + [LocalGlasmioSheetContentPadding]）：
+ * - 顶部抓柄与标题栏由 Glasmio 独立承载并随滚动渐进毛玻璃模糊，不再挤压裁切首曲；
+ * - 列表撑满抽屉完整高度并自动避让底部手势条，彻底修复底部截断问题。
+ */
 @Composable
 fun QueueBottomSheet(
     queue: List<PlaylistItem>,
     currentIndex: Int,
     onDismiss: () -> Unit,
-    onPlayNext: (Int) -> Unit
+    onPlayNext: (Int) -> Unit,
+    onRemove: (Int) -> Unit = {},
+    onMove: (Int, Int) -> Unit = { _, _ -> },
+    onClear: () -> Unit = {},
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+    val sheetState = rememberGlasmioSheetState(skipPartiallyExpanded = false)
     val listState = rememberLazyListState()
+    val scrollEdge = rememberGlasmioHeaderScrollEdgeState(listState)
+    var editMode by rememberSaveable { mutableStateOf(false) }
+    val colors = LocalGlassColors.current
+    val titleText = stringResource(R.string.player_queue_title)
 
-    LaunchedEffect(currentIndex) {
-        if (currentIndex in queue.indices) {
-            listState.animateScrollToItem(currentIndex)
+    LaunchedEffect(currentIndex, queue.size) {
+        if (!editMode && currentIndex in 1 until queue.size) {
+            listState.scrollToItem(currentIndex)
         }
     }
 
-    val primaryTextColor = IanMusicTheme.extendedColors.textPrimary
-    val secondaryTextColor = IanMusicTheme.extendedColors.textSecondary
-    val isLightTheme = primaryTextColor.luminance() < 0.5f
-    val sheetBgColor = IanMusicTheme.extendedColors.glassBgHeavy.copy(alpha = 0.85f)
-    val dragHandleColor = if (isLightTheme) Color.Black.copy(alpha = 0.3f) else Color.White.copy(alpha = 0.3f)
-    val (recordLuminance, luminanceState) = rememberAdaptiveLuminance()
-    val contentBackdrop = rememberLayerBackdrop()
-
-    ModalBottomSheet(
+    IanBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color.Transparent,
-        contentWindowInsets = { WindowInsets(0) },
-        dragHandle = null,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-    ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            // 玻璃背景层:采样 contentBackdrop(内容层),应用 adaptive luminance colorControls
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .drawBackdrop(
-                        backdrop = contentBackdrop,
-                        shape = { RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp) },
-                        effects = {
-                            val params = adaptiveLuminanceParams(luminanceState.value, 8f.dp.toPx())
-                            colorControls(brightness = params.brightness, contrast = params.contrast, saturation = 1.5f)
-                            if (!isLightTheme) vibrancy()
-                            blur(params.blurPx)
-                            lens(24f.dp.toPx(), 24f.dp.toPx())
-                        },
-                        onDrawBackdrop = { drawBackdrop ->
-                            drawBackdrop()
-                            recordLuminance(IntSize(size.width.toInt(), size.height.toInt())) { drawBackdrop() }
-                        },
-                        onDrawSurface = { drawRect(sheetBgColor) }
-                    )
-            )
-
-            // 内容层:被 contentBackdrop 录制
-            Column(
+        skipPartiallyExpanded = false,
+        title = titleText,
+        topBarBlurProgress = scrollEdge.value,
+        topBar = {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .layerBackdrop(contentBackdrop)
-                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                // Drag handle moved inside content
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 12.dp, bottom = 20.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(40.dp)
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(dragHandleColor)
+                Text(
+                    text = titleText,
+                    style = IosTypography.title3,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.content,
+                    modifier = Modifier.weight(1f),
+                )
+                if (queue.isNotEmpty()) {
+                    QueueHeaderAction(
+                        text = stringResource(
+                            if (editMode) R.string.player_queue_edit_done
+                            else R.string.player_queue_edit,
+                        ),
+                        active = editMode,
+                        onClick = { editMode = !editMode },
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    QueueHeaderAction(
+                        text = stringResource(R.string.player_queue_clear),
+                        active = false,
+                        destructive = true,
+                        onClick = {
+                            onClear()
+                            editMode = false
+                        },
                     )
                 }
-
-                Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                    Text(
-                    text = "待播清单",
-                    style = IanMusicTypography.Title2,
-                    fontWeight = FontWeight.Bold,
-                    color = primaryTextColor,
-                    modifier = Modifier.padding(bottom = 16.dp)
+            }
+        },
+    ) {
+        val sheetPadding = LocalGlasmioSheetContentPadding.current
+        if (queue.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(sheetPadding)
+                    .padding(horizontal = 24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = stringResource(R.string.player_queue_empty),
+                    style = IosTypography.subheadline,
+                    color = colors.secondaryContent,
+                    textAlign = TextAlign.Center,
                 )
-
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f, fill = false),
-                    contentPadding = PaddingValues(bottom = 24.dp)
-                ) {
-                    itemsIndexed(
-                        queue,
-                        key = { _, item -> item.songmid }
-                    ) { index, item ->
-                        val isPlaying = index == currentIndex
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (isPlaying) primaryTextColor.copy(alpha = 0.08f) else Color.Transparent)
-                                .clickable {
-                                    onPlayNext(index)
-                                    onDismiss()
-                                }
-                                .padding(horizontal = 8.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            AsyncImage(
-                                model = item.albumUrl,
-                                contentDescription = null,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(RoundedCornerShape(8.dp)),
-                                contentScale = ContentScale.Crop
-                            )
-                            Spacer(modifier = Modifier.width(16.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = item.title,
-                                    style = IanMusicTypography.Body,
-                                    color = if (isPlaying) IanMusicTheme.extendedColors.accent else primaryTextColor,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    fontWeight = if (isPlaying) FontWeight.Bold else FontWeight.Normal
-                                )
-                                Text(
-                                    text = item.artist,
-                                    style = IanMusicTypography.Caption1,
-                                    color = secondaryTextColor,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
+            }
+        } else {
+            val stableQueueKeys = remember(queue) {
+                val seen = HashMap<String, Int>(queue.size)
+                queue.map { item ->
+                    val base = item.songmid.ifBlank { "${item.title}_${item.artist}" }
+                    val count = seen.getOrDefault(base, 0)
+                    seen[base] = count + 1
+                    "${base}#$count"
                 }
+            }
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    top = sheetPadding.calculateTopPadding() + 4.dp,
+                    bottom = sheetPadding.calculateBottomPadding() + 24.dp,
+                ),
+            ) {
+                itemsIndexed(
+                    items = queue,
+                    key = { idx, _ -> stableQueueKeys[idx] },
+                ) { index, item ->
+                    QueueRow(
+                        modifier = Modifier.animateItem(
+                            placementSpec = SpringPresets.liquidSheet(),
+                        ),
+                        item = item,
+                        isPlaying = index == currentIndex,
+                        isFirst = index == 0,
+                        isLast = index == queue.lastIndex,
+                        editMode = editMode,
+                        showDivider = index < queue.lastIndex,
+                        onClick = {
+                            onPlayNext(index)
+                            onDismiss()
+                        },
+                        onMoveUp = { onMove(index, index - 1) },
+                        onMoveDown = { onMove(index, index + 1) },
+                        onRemove = { onRemove(index) },
+                    )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun QueueHeaderAction(
+    text: String,
+    active: Boolean,
+    destructive: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val colors = LocalGlassColors.current
+    val tint = when {
+        active -> colors.accent
+        destructive -> colors.destructive
+        else -> colors.secondaryContent
+    }
+    Text(
+        text = text,
+        style = IosTypography.subheadline,
+        color = tint,
+        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+        modifier = Modifier
+            .clip(ContinuousRoundedRectangle(8.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+    )
+}
+
+@Composable
+private fun QueueRow(
+    item: PlaylistItem,
+    isPlaying: Boolean,
+    isFirst: Boolean,
+    isLast: Boolean,
+    editMode: Boolean,
+    showDivider: Boolean,
+    onClick: () -> Unit,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
+    onRemove: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalGlassColors.current
+    val coverShape = remember { ContinuousRoundedRectangle(6.dp) }
+    val bgColorState = animateColorAsState(
+        targetValue = if (isPlaying) colors.accent.copy(alpha = 0.10f) else Color.Transparent,
+        animationSpec = tween(220),
+        label = "QueueRowBg",
+    )
+    val titleColor = if (isPlaying) colors.accent else colors.content
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .drawBehind {
+                    val c = bgColorState.value
+                    if (c.alpha > 0.001f) drawRect(c)
+                }
+                .clickable(enabled = !editMode, role = Role.Button, onClick = onClick)
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(coverShape)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .homeArtworkBorder(coverShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                SfIcon(
+                    symbol = SfSymbol.MusicNote,
+                    contentDescription = null,
+                    tint = colors.secondaryContent.copy(alpha = 0.45f),
+                    size = 18.dp,
+                )
+                if (item.albumUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = item.albumUrl,
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                }
+            }
+
+            Spacer(Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.title,
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                    color = titleColor,
+                    fontWeight = if (isPlaying) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = item.artist,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    color = colors.secondaryContent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            AnimatedVisibility(
+                visible = editMode,
+                enter = fadeIn(tween(180)) + expandHorizontally(),
+                exit = fadeOut(tween(140)) + shrinkHorizontally(),
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Spacer(Modifier.width(6.dp))
+                    QueueEditIconButton(
+                        systemName = "chevron.up",
+                        contentDescription = stringResource(R.string.player_queue_move_up),
+                        enabled = !isFirst,
+                        tint = colors.secondaryContent,
+                        onClick = onMoveUp,
+                    )
+                    QueueEditIconButton(
+                        systemName = "chevron.down",
+                        contentDescription = stringResource(R.string.player_queue_move_down),
+                        enabled = !isLast,
+                        tint = colors.secondaryContent,
+                        onClick = onMoveDown,
+                    )
+                    QueueEditIconButton(
+                        systemName = "xmark.circle.fill",
+                        contentDescription = stringResource(R.string.player_queue_remove),
+                        enabled = true,
+                        tint = colors.destructive,
+                        onClick = onRemove,
+                    )
+                }
+            }
+        }
+
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 20.dp + 48.dp + 12.dp, end = 20.dp),
+                thickness = 0.5.dp,
+                color = songListDividerColor(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun QueueEditIconButton(
+    systemName: String,
+    contentDescription: String,
+    enabled: Boolean,
+    tint: Color,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(34.dp)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        SfIcon(
+            systemName = systemName,
+            contentDescription = contentDescription,
+            tint = if (enabled) tint else tint.copy(alpha = 0.28f),
+            size = 16.dp,
+            weight = FontWeight.SemiBold,
+        )
     }
 }

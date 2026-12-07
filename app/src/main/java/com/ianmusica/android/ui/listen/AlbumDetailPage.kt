@@ -1,0 +1,106 @@
+package com.ianmusica.android.ui.listen
+
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.ianmusica.android.R
+import com.ianmusica.android.domain.Song
+import com.ianmusica.android.ui.components.PlaylistDetailTemplate
+
+/**
+ * 专辑详情页：复用 [PlaylistDetailTemplate] 的封面取色背景与 MeiloX 英雄布局。
+ */
+@Composable
+fun AlbumDetailPage(
+    albummid: String,
+    albumName: String,
+    viewModel: AlbumArtistViewModel,
+    onBack: () -> Unit,
+    onSongClick: (Song) -> Unit,
+    onPlayAll: (List<Song>, Int) -> Unit,
+    onShuffleAll: (List<Song>) -> Unit,
+    onAddAllToPlaylist: (List<Song>) -> Unit,
+    onAddToPlaylist: (Song) -> Unit,
+    /** 点击曲目行内的歌手名 → 跳转歌手页。 */
+    onOpenArtist: (String, String) -> Unit = { _, _ -> },
+    bottomPadding: Dp = 0.dp,
+    modifier: Modifier = Modifier,
+) {
+    LaunchedEffect(albummid) { viewModel.loadAlbum(albummid) }
+    val state by viewModel.albumState.collectAsStateWithLifecycle()
+
+    val retryFailedText = stringResource(R.string.album_load_failed)
+    val albumLabel = stringResource(R.string.album_label)
+
+    when (val s = state) {
+        is AlbumUiState.Loading -> PlaylistDetailTemplate(
+            title = albumName,
+            subtitle = albumLabel,
+            coverUrl = null,
+            songs = emptyList(),
+            isLoading = true,
+            onBack = onBack,
+            onPlayAll = {},
+            onShuffleAll = {},
+            onAddAllToPlaylist = {},
+            onSongClick = {},
+            onAddToPlaylist = {},
+            contentPadding = PaddingValues(bottom = bottomPadding),
+            modifier = modifier,
+        )
+
+        is AlbumUiState.Error -> PlaylistDetailTemplate(
+            title = albumName,
+            subtitle = albumLabel,
+            coverUrl = null,
+            songs = emptyList(),
+            isLoading = false,
+            errorMessage = s.message.ifEmpty { retryFailedText },
+            onRetry = { viewModel.loadAlbum(albummid) },
+            onBack = onBack,
+            onPlayAll = {},
+            onShuffleAll = {},
+            onAddAllToPlaylist = {},
+            onSongClick = {},
+            onAddToPlaylist = {},
+            contentPadding = PaddingValues(bottom = bottomPadding),
+            modifier = modifier,
+        )
+
+        is AlbumUiState.Success -> {
+            val detail = s.detail
+            val subtitle = buildString {
+                append(detail.artist.ifEmpty { albumLabel })
+                if (detail.date.isNotEmpty()) append(" · ").append(detail.date)
+                if (detail.company.isNotEmpty()) append(" · ").append(detail.company)
+            }
+            PlaylistDetailTemplate(
+                title = detail.name.ifEmpty { albumName },
+                subtitle = subtitle,
+                coverUrl = detail.coverUrl,
+                songs = detail.songs,
+                isLoading = false,
+                onBack = onBack,
+                onPlayAll = { onPlayAll(detail.songs, 0) },
+                onShuffleAll = { onShuffleAll(detail.songs.shuffled()) },
+                onAddAllToPlaylist = { onAddAllToPlaylist(detail.songs) },
+                onSongClick = onSongClick,
+                onAddToPlaylist = onAddToPlaylist,
+                onArtistClick = { song ->
+                    val artistId = song.artistId.ifEmpty { detail.artistId }
+                    if (artistId.isNotEmpty()) {
+                        onOpenArtist(artistId, song.artist.ifEmpty { detail.artist })
+                    }
+                },
+                contentPadding = PaddingValues(bottom = bottomPadding),
+                modifier = modifier,
+            )
+        }
+    }
+}

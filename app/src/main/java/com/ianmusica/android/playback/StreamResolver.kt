@@ -19,4 +19,13 @@ class StreamResolver @Inject constructor(
     fun extractSongmid(uri: String): String {
         return uri.substringAfterLast("/").substringBefore("?")
     }
+
+    /** 从占位 URI 的 query 中取出 mediaMid；没有则返回 null。 */
+    fun extractMediaMid(uri: String): String? {
+        return uri.substringAfter("?", "")
+            .split("&")
+            .firstOrNull { it.startsWith("${PlaybackConstants.MEDIA_MID_QUERY}=") }
+            ?.substringAfter("=")
+            ?.takeIf { it.isNotEmpty() }
+    }
 }

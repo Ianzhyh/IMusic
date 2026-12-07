@@ -39,6 +39,15 @@ class SleepTimerManager @Inject constructor(
     private val _activeFlow = MutableStateFlow(0L)
     val activeFlow: StateFlow<Long> = _activeFlow.asStateFlow()
 
+    /**
+     * 「播完整首歌再停止播放」是否已武装。
+     *
+     * 对应桌面端睡眠定时的 `songEnd` 模式（`播完当前歌曲`）。
+     * 与分钟定时**互斥**：设置任一方都会取消另一方。
+     */
+    private val _playUntilEndFlow = MutableStateFlow(false)
+    val playUntilEndFlow: StateFlow<Boolean> = _playUntilEndFlow.asStateFlow()
+
     val sleepTimerEndMsFlow = dataStore.data.map { it[SLEEP_TIMER_END_MS] ?: 0L }
 
     private var timerJob: Job? = null
@@ -53,6 +62,8 @@ class SleepTimerManager @Inject constructor(
         timerJob?.cancel()
         timerJob = null
         if (minutes <= 0) return
+        // 与「播完整首歌」互斥
+        _playUntilEndFlow.value = false
         val endMs = System.currentTimeMillis() + minutesToMs(minutes)
         _activeFlow.value = endMs
         scope.launch { saveSleepTimerEndMs(endMs) }
@@ -62,6 +73,32 @@ class SleepTimerManager @Inject constructor(
             saveSleepTimerEndMs(0L)
             onPause()
         }
+    }
+
+    /**
+     * 武装「播完整首歌再停止播放」。会取消分钟定时。
+     *
+     * 不落盘：与桌面端一致（睡眠定时重启后不保留），且「本曲结束」在重启后语义已不成立。
+     */
+    fun setPlayUntilEnd() {
+        cancel()
+        _playUntilEndFlow.value = true
+    }
+
+    fun cancelPlayUntilEnd() {
+        _playUntilEndFlow.value = false
+    }
+
+    /**
+     * 曲目自然播放结束时调用。
+     *
+     * @return true 表示本次结束已被「播完整首歌」接管（调用方应保持暂停、不要自动续播），
+     *         并且该标志已被一次性消费。
+     */
+    fun consumePlayUntilEnd(): Boolean {
+        if (!_playUntilEndFlow.value) return false
+        _playUntilEndFlow.value = false
+        return true
     }
 
     fun cancel() {

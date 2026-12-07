@@ -3,318 +3,238 @@ package com.ianmusica.android.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.RadioButtonUnchecked
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
-import com.ianmusica.android.theme.IanMusicTheme
-import com.ianmusica.android.theme.IanMusicTypography
-import com.kyant.backdrop.Backdrop
-import com.kyant.backdrop.drawBackdrop
-import com.kyant.backdrop.effects.blur
-import com.kyant.backdrop.effects.colorControls
+import com.ianmusica.android.R
+import io.github.neoruaa.glasmio.core.IosTypography
+import io.github.neoruaa.glasmio.core.LocalGlassColors
+import io.github.neoruaa.glasmio.glass.render.Backdrop
+import io.github.neoruaa.glasmio.icons.SfIcon
+import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonRole
+import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonSpec
+import io.github.neoruaa.glasmio.ui.GlasmioAlertDialog
+import io.github.neoruaa.glasmio.ui.GlasmioAlertFieldGroup
+import io.github.neoruaa.glasmio.ui.GlasmioAlertTextField
+import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
+import io.github.neoruaa.glasmio.ui.GlasmioListRow
+import io.github.neoruaa.glasmio.ui.GlasmioSwitch
+import io.github.neoruaa.glasmio.ui.rememberGlasmioSheetState
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * 睡眠定时弹窗（基于 [GlasmioBottomSheet] + [GlasmioGroupedList] + [GlasmioAlertDialog]）。
+ */
 @Composable
 fun SleepTimerDialog(
     onDismiss: () -> Unit,
     onTimerSet: (Int) -> Unit,
-    backdrop: Backdrop? = null
+    playUntilEndActive: Boolean = false,
+    onPlayUntilEndChange: (Boolean) -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") backdrop: Backdrop? = null,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    
-    var timerEnabled by remember { mutableStateOf(false) }
-    var smartEnabled by remember { mutableStateOf(false) }
-    var playUntilEnd by remember { mutableStateOf(false) }
-    
-    val options = listOf(10, 20, 30, 45, 60, 90)
-    var selectedOption by remember { mutableStateOf(30) }
-    
-    var showCustomTimeDialog by remember { mutableStateOf(false) }
-    var customTimeInput by remember { mutableStateOf("") }
+    val sheetState = rememberGlasmioSheetState(skipPartiallyExpanded = true)
+    val colors = LocalGlassColors.current
 
-    ModalBottomSheet(
+    var timerEnabled by remember { mutableStateOf(false) }
+    val options = remember { listOf(10, 20, 30, 45, 60, 90) }
+    var selectedOption by remember { mutableIntStateOf(30) }
+
+    var showCustomTimeDialog by remember { mutableStateOf(false) }
+    var customTimeInput by remember { mutableStateOf(TextFieldValue("")) }
+
+    val titleText = stringResource(R.string.sleep_timer_title)
+    val selectTimeText = stringResource(R.string.sleep_timer_select_time)
+    val customText = stringResource(R.string.sleep_timer_custom)
+    val finishSongText = stringResource(R.string.sleep_timer_finish_song)
+    val customTimeText = stringResource(R.string.sleep_timer_custom_time)
+    val minutesText = stringResource(R.string.sleep_timer_minutes)
+    val confirmText = stringResource(R.string.action_confirm)
+    val cancelText = stringResource(R.string.action_cancel)
+
+    IanBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color.Transparent,
-        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
-        dragHandle = null // We will draw our own drag handle over the glass
+        fitContent = true,
+        title = titleText,
     ) {
-        val isLightTheme = MaterialTheme.colorScheme.background.luminance() > 0.5f
-        val containerColor = if (isLightTheme) Color.White.copy(alpha = 0.75f) else Color.Black.copy(alpha = 0.65f)
-        val textColor = if (isLightTheme) Color.Black else Color.White
-        val cardColor = if (isLightTheme) Color.Black.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.08f)
-        val circleColor = if (isLightTheme) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.12f)
-        
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(
-                    if (backdrop != null) {
-                        Modifier.drawBackdrop(
-                            backdrop = backdrop,
-                            shape = { RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp) },
-                            effects = {
-                                colorControls(
-                                    brightness = if (isLightTheme) 0.3f else -0.1f,
-                                    saturation = 1.3f
-                                )
-                                blur(if (isLightTheme) 32f.dp.toPx() else 48f.dp.toPx())
-                            },
-                            onDrawSurface = { drawRect(containerColor) }
-                        )
-                    } else {
-                        Modifier.background(containerColor, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                    }
-                )
+                .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp)
-                    .navigationBarsPadding()
-            ) {
-                // Drag Handle
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(36.dp)
-                            .height(4.dp)
-                            .clip(CircleShape)
-                            .background(textColor.copy(alpha = 0.2f))
-                    )
-                }
+            Text(
+                text = titleText,
+                style = IosTypography.title3,
+                fontWeight = FontWeight.Bold,
+                color = colors.content,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+            )
 
-                Text(
-                    text = "定时关闭",
-                    style = IanMusicTypography.Title2.copy(fontWeight = FontWeight.Bold),
-                    color = textColor,
-                    modifier = Modifier.padding(bottom = 16.dp)
+            GlasmioGroupedList {
+                GlasmioListRow(
+                    title = selectTimeText,
+                    showTopSeparator = false,
+                    leading = {
+                        SfIcon("moon.zzz", null, tint = colors.accent, size = 19.dp)
+                    },
+                    trailing = {
+                        GlasmioSwitch(
+                            checked = timerEnabled,
+                            onCheckedChange = { enabled ->
+                                timerEnabled = enabled
+                                if (enabled) onTimerSet(selectedOption) else onTimerSet(0)
+                            },
+                        )
+                    },
                 )
 
-                // Select Time Card
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(cardColor)
-                        .padding(20.dp)
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("选择时间", style = IanMusicTypography.Headline.copy(fontWeight = FontWeight.Bold), color = textColor)
-                            if (backdrop != null) {
-                                com.ianmusica.android.ui.components.LiquidToggle(
-                                    selected = { timerEnabled },
-                                    onSelect = { 
-                                        timerEnabled = it 
-                                        if (it) onTimerSet(selectedOption) else onTimerSet(0)
-                                    },
-                                    backdrop = backdrop
-                                )
-                            } else {
-                                Switch(
-                                    checked = timerEnabled,
-                                    onCheckedChange = { 
-                                        timerEnabled = it 
-                                        if (it) onTimerSet(selectedOption) else onTimerSet(0)
-                                    },
-                                    colors = SwitchDefaults.colors(
-                                        checkedThumbColor = Color.White,
-                                        checkedTrackColor = IanMusicTheme.extendedColors.accent,
-                                        uncheckedThumbColor = textColor.copy(alpha = 0.5f),
-                                        uncheckedTrackColor = cardColor,
-                                        uncheckedBorderColor = Color.Transparent
-                                    )
-                                )
-                            }
-                        }
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    thickness = 0.5.dp,
+                    color = colors.separator,
+                )
 
-                        Spacer(modifier = Modifier.height(20.dp))
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            options.forEach { min ->
-                                val isSelected = selectedOption == min && timerEnabled
-                                Box(
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(CircleShape)
-                                        .background(if (isSelected) IanMusicTheme.extendedColors.accent else circleColor)
-                                        .clickable { 
-                                            selectedOption = min
-                                            timerEnabled = true
-                                            onTimerSet(min)
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = min.toString(),
-                                        style = IanMusicTypography.Headline.copy(fontWeight = FontWeight.Medium),
-                                        color = if (isSelected) Color.White else textColor
-                                    )
-                                }
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(20.dp))
-
-                        Text(
-                            text = "自定义",
-                            style = IanMusicTypography.Body.copy(fontWeight = FontWeight.Medium),
-                            color = textColor.copy(alpha = 0.6f),
-                            modifier = Modifier
-                                .align(Alignment.CenterHorizontally)
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                    onClick = { showCustomTimeDialog = true }
-                                )
-                                .padding(8.dp)
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                // Smart Close Card
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(cardColor)
-                        .padding(20.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text("智能关闭", style = IanMusicTypography.Headline.copy(fontWeight = FontWeight.Bold), color = textColor)
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text("根据睡眠状况动态调整定时", style = IanMusicTypography.Footnote, color = textColor.copy(alpha = 0.5f))
-                        }
-                        if (backdrop != null) {
-                            com.ianmusica.android.ui.components.LiquidToggle(
-                                selected = { smartEnabled },
-                                onSelect = { smartEnabled = it },
-                                backdrop = backdrop
-                            )
-                        } else {
-                            Switch(
-                                checked = smartEnabled,
-                                onCheckedChange = { smartEnabled = it },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = IanMusicTheme.extendedColors.accent,
-                                    uncheckedThumbColor = textColor.copy(alpha = 0.5f),
-                                    uncheckedTrackColor = cardColor,
-                                    uncheckedBorderColor = Color.Transparent
-                                )
-                            )
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(24.dp))
-
-                // Play Until End
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = { playUntilEnd = !playUntilEnd }
-                        )
-                        .padding(vertical = 8.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(
-                        imageVector = if (playUntilEnd) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                        contentDescription = "Play until end",
-                        tint = if (playUntilEnd) IanMusicTheme.extendedColors.accent else textColor.copy(alpha = 0.3f),
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "播完整首歌再停止播放",
-                        style = IanMusicTypography.Body,
-                        color = textColor.copy(alpha = 0.6f)
-                    )
+                    options.forEach { min ->
+                        val isSelected = selectedOption == min && timerEnabled
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isSelected) colors.accent
+                                    else colors.content.copy(alpha = if (colors.isDark) 0.12f else 0.08f),
+                                )
+                                .clickable(role = Role.Button) {
+                                    selectedOption = min
+                                    timerEnabled = true
+                                    onTimerSet(min)
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = min.toString(),
+                                style = IosTypography.headline,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (isSelected) androidx.compose.material3.MaterialTheme.colorScheme.onPrimary else colors.content,
+                            )
+                        }
+                    }
                 }
-                
-                Spacer(modifier = Modifier.height(24.dp))
+
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    thickness = 0.5.dp,
+                    color = colors.separator,
+                )
+
+                GlasmioListRow(
+                    title = customText,
+                    showTopSeparator = false,
+                    leading = {
+                        SfIcon("clock", null, tint = colors.accent, size = 19.dp)
+                    },
+                    showDisclosure = true,
+                    onClick = {
+                        customTimeInput = TextFieldValue("")
+                        showCustomTimeDialog = true
+                    },
+                )
             }
-        }
-        
-        if (showCustomTimeDialog) {
-            AlertDialog(
-                onDismissRequest = { showCustomTimeDialog = false },
-                title = { Text("自定义时间", color = textColor) },
-                text = {
-                    OutlinedTextField(
-                        value = customTimeInput,
-                        onValueChange = { if (it.isEmpty() || it.all { char -> char.isDigit() }) customTimeInput = it },
-                        label = { Text("分钟", color = textColor.copy(alpha = 0.5f)) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = textColor,
-                            unfocusedTextColor = textColor,
-                            focusedBorderColor = IanMusicTheme.extendedColors.accent,
-                            unfocusedBorderColor = textColor.copy(alpha = 0.3f),
-                            focusedContainerColor = Color.Transparent,
-                            unfocusedContainerColor = Color.Transparent
+
+            Spacer(Modifier.height(12.dp))
+
+            GlasmioGroupedList {
+                GlasmioListRow(
+                    title = finishSongText,
+                    showTopSeparator = false,
+                    leading = {
+                        SfIcon("music.note", null, tint = colors.accent, size = 19.dp)
+                    },
+                    trailing = {
+                        GlasmioSwitch(
+                            checked = playUntilEndActive,
+                            onCheckedChange = onPlayUntilEndChange,
                         )
-                    )
-                },
-                confirmButton = {
-                    TextButton(onClick = { 
-                        val min = customTimeInput.toIntOrNull()
-                        if (min != null && min > 0) {
-                            selectedOption = min
+                    },
+                    onClick = { onPlayUntilEndChange(!playUntilEndActive) },
+                )
+            }
+
+            Spacer(Modifier.height(18.dp))
+        }
+    }
+
+    if (showCustomTimeDialog) {
+        val parsedMinutes = customTimeInput.text.toIntOrNull()
+        GlasmioAlertDialog(
+            onDismissRequest = { showCustomTimeDialog = false },
+            title = customTimeText,
+            visible = true,
+            buttons = listOf(
+                GlasmioAlertButtonSpec(
+                    label = cancelText,
+                    onClick = { showCustomTimeDialog = false },
+                    role = GlasmioAlertButtonRole.Cancel,
+                ),
+                GlasmioAlertButtonSpec(
+                    label = confirmText,
+                    enabled = parsedMinutes != null && parsedMinutes > 0,
+                    onClick = {
+                        if (parsedMinutes != null && parsedMinutes > 0) {
+                            selectedOption = parsedMinutes
                             timerEnabled = true
-                            onTimerSet(min)
+                            onTimerSet(parsedMinutes)
                         }
                         showCustomTimeDialog = false
-                    }) { Text("确定", color = IanMusicTheme.extendedColors.accent) }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showCustomTimeDialog = false }) { Text("取消", color = textColor.copy(alpha = 0.6f)) }
-                },
-                containerColor = if (isLightTheme) Color(0xFFFAFAFA) else Color(0xFF1E1E1E)
-            )
+                    },
+                ),
+            ),
+        ) {
+            GlasmioAlertFieldGroup {
+                GlasmioAlertTextField(
+                    value = customTimeInput,
+                    onValueChange = { next ->
+                        if (next.text.isEmpty() || next.text.all { it.isDigit() }) {
+                            customTimeInput = next
+                        }
+                    },
+                    placeholder = minutesText,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+            }
         }
     }
 }

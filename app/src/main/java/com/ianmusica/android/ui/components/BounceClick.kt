@@ -18,10 +18,14 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 
+@OptIn(ExperimentalFoundationApi::class)
 fun Modifier.bounceClick(
     scaleDown: Float = 0.95f,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ) = composed {
     val interactionSource = remember { MutableInteractionSource() }
@@ -36,21 +40,31 @@ fun Modifier.bounceClick(
     )
     val haptic = LocalHapticFeedback.current
 
-    if (isPressed) {
-        androidx.compose.runtime.LaunchedEffect(isPressed) {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        }
-    }
-
     this
         .graphicsLayer {
             scaleX = scale
             scaleY = scale
             clip = false
         }
-        .clickable(
-            interactionSource = interactionSource,
-            indication = null,
-            onClick = onClick
+        .then(
+            if (onLongClick != null) {
+                Modifier.combinedClickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onLongClick = {
+                        // 震动反馈放在「真的触发了动作」的时刻。
+                        // 以前它挂在 isPressed 上：手指按下就震，包括那些其实是想滑动的按压。
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onLongClick()
+                    },
+                    onClick = onClick
+                )
+            } else {
+                Modifier.clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = onClick
+                )
+            }
         )
 }
