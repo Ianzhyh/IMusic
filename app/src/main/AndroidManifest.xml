@@ -9,6 +9,8 @@
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- 小米焦点通知要求通过 specialUse 前台服务发送，普通 notify() 不会被识别为焦点通知 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <!-- Android 13+ 播放通知必须申请该权限，否则媒体通知完全不显示 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
@@ -53,6 +55,16 @@
             <intent-filter>
                 <action android:name="com.vivo.musicwidgetmix.support.service" />
             </intent-filter>
+        </service>
+
+        <service
+            android:name=".playback.vendor.XiaomiFocusService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            tools:targetApi="34">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="music_focus_notification" />
         </service>
 
         <receiver

@@ -26,6 +26,8 @@ palette = "1.0.0"
 materialColorUtilities = "1.5.0"
 # Liquid Glass UI framework (iOS 27 style) — replaces the vendored com.kyant.backdrop sources
 glasmio = "0.1.5"
+# 小米 HyperOS 焦点通知 V2 / 超级岛 V3 的类型安全构建库（MeloX / NeriPlayer 在用）
+xzakotaFocus = "1.4"
 
 [libraries]
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "androidxCore" }
@@ -50,6 +52,7 @@ androidx-media3-exoplayer = { module = "androidx.media3:media3-exoplayer", versi
 androidx-media3-session = { module = "androidx.media3:media3-session", version.ref = "media3" }
 androidx-media3-ui = { module = "androidx.media3:media3-ui", version.ref = "media3" }
 androidx-media3-cast = { module = "androidx.media3:media3-cast", version.ref = "media3" }
+xzakota-focus-api = { module = "com.xzakota.hyper.notification:focus-api", version.ref = "xzakotaFocus" }
 androidx-glance-appwidget = { module = "androidx.glance:glance-appwidget", version.ref = "glance" }
 androidx-glance-material3 = { module = "androidx.glance:glance-material3", version.ref = "glance" }
 androidx-mediarouter = { module = "androidx.mediarouter:mediarouter", version.ref = "mediarouter" }

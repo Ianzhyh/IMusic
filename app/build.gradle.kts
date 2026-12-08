@@ -137,6 +137,9 @@ dependencies {
   implementation(libs.androidx.media3.session)
   implementation(libs.androidx.media3.ui)
 
+  // 小米 HyperOS 焦点通知 / 超级岛（类型安全构建库，非小米设备上自动降级）
+  implementation(libs.xzakota.focus.api)
+
   // Networking (Retrofit + OkHttp)
   implementation(libs.retrofit)
   implementation(libs.retrofit.converter.gson)
