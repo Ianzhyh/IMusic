@@ -250,7 +250,10 @@ class VendorIslandCoordinator @Inject constructor(
             val manager = context.getSystemService(android.app.NotificationManager::class.java)
             if (manager != null) adapters += LiveUpdateAdapter(context, manager)
         }
-        // 魅族 adapter 在后续阶段注册
+        if (VendorId.MEIZU in detected) {
+            val manager = context.getSystemService(android.app.NotificationManager::class.java)
+            if (manager != null) adapters += MeizuLiveAdapter(context, manager)
+        }
     }
 
     companion object {
