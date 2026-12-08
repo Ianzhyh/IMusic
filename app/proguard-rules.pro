@@ -56,6 +56,21 @@
     @com.google.gson.annotations.SerializedName <fields>;
 }
 
+# ── 例外（不是全量 keep）：ColorOS 锁屏歌词需要反射拿到平台 MediaSession ──
+# media3-session 1.6.0 的 AAR 内不带 consumer proguard 规则，R8 full mode 会重命名这些方法，
+# 反射按方法名取会抛 NoSuchMethodException。只保留反射链上的这几个方法，体积影响可忽略。
+# 反射调用点见 playback/vendor/PlatformSessionBridge.kt。
+-keepclassmembers class androidx.media3.session.MediaSession {
+    androidx.media3.session.legacy.MediaSessionCompat getSessionCompat();
+    androidx.media3.session.MediaSessionImpl getImpl();
+}
+-keepclassmembers class * implements androidx.media3.session.MediaSessionImpl {
+    androidx.media3.session.legacy.MediaSessionCompat getSessionCompat();
+}
+-keepclassmembers class androidx.media3.session.legacy.MediaSessionCompat {
+    public java.lang.Object getMediaSession();
+}
+
 # WebView @JavascriptInterface（防止 R8 混淆安全滑块回调桥接方法）
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;

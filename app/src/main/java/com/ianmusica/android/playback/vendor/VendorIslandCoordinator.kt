@@ -233,7 +233,12 @@ class VendorIslandCoordinator @Inject constructor(
             session?.let(adapter::attach)
             adapters += adapter
         }
-        // 其余厂商 adapter 在后续阶段注册（SuperX / 小米 / ColorOS / 魅族 / Live Updates）
+        if (VendorId.OPLUS_LOCK_SCREEN_LYRICS in detected) {
+            val adapter = ColorOsLockScreenLyricsAdapter(context.packageName)
+            session?.let(adapter::attach)
+            adapters += adapter
+        }
+        // 其余厂商 adapter 在后续阶段注册（SuperX / 小米 / 魅族 / Live Updates）
     }
 
     companion object {
