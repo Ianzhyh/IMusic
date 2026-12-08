@@ -2,6 +2,7 @@ package com.ianmusica.android.ui.settings
 
 import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -62,9 +63,11 @@ import com.ianmusica.android.domain.LyricSettings
 import com.ianmusica.android.domain.PlayerBackgroundStyle
 import com.ianmusica.android.ui.components.AppToastManager
 import com.ianmusica.android.ui.components.IanPinnedListPage
+import com.ianmusica.android.ui.components.IanRouteTransitionKind
 import com.ianmusica.android.ui.components.IanSettingsSectionTitle
 import com.ianmusica.android.ui.components.IosPushAnimatedContent
 import com.ianmusica.android.ui.components.homeArtworkBorder
+import com.ianmusica.android.ui.components.ianRouteTransform
 import com.ianmusica.android.ui.components.iosSwipeBack
 import com.ianmusica.android.ui.components.shouldUseDualPaneDetail
 import com.ianmusica.android.util.CrashLogger
@@ -74,6 +77,10 @@ import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.glass.GlassEmphasis
 import io.github.neoruaa.glasmio.icons.SfIcon
+import io.github.neoruaa.glasmio.scaffold.GlasmioNavigationLayout
+import io.github.neoruaa.glasmio.scaffold.GlasmioPinnedPage
+import io.github.neoruaa.glasmio.scaffold.LocalGlasmioNavigationLayout
+import io.github.neoruaa.glasmio.scaffold.LocalGlasmioSidebarExpanded
 import io.github.neoruaa.glasmio.ui.GlasmioButton
 import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
 import io.github.neoruaa.glasmio.ui.GlasmioGroupedTableFooter
@@ -125,6 +132,7 @@ fun SettingsPage(
     val lyricsTranslationTitle = stringResource(R.string.settings_lyrics_translation)
     val lyricsTranslationDesc = stringResource(R.string.settings_lyrics_translation_desc)
     val sectionAppearance = stringResource(R.string.settings_section_appearance)
+    val sectionIsland = stringResource(R.string.settings_section_island)
     val themeSystem = stringResource(R.string.settings_theme_system)
     val themeLight = stringResource(R.string.settings_theme_light)
     val themeDark = stringResource(R.string.settings_theme_dark)
@@ -179,6 +187,9 @@ fun SettingsPage(
     val effectBands by viewModel.effectBands.collectAsStateWithLifecycle(initialValue = emptyList())
     val effectsAvailable by viewModel.effectsAvailable.collectAsStateWithLifecycle(initialValue = false)
     val lyricSettings by viewModel.lyricSettings.collectAsStateWithLifecycle(initialValue = LyricSettings())
+    val vendorIslandSettings by viewModel.vendorIslandSettings.collectAsStateWithLifecycle(
+        initialValue = com.ianmusica.android.domain.VendorIslandSettings(),
+    )
 
     var cookieInput by remember { mutableStateOf("") }
     var showQQLogin by rememberSaveable { mutableStateOf(false) }
@@ -274,6 +285,90 @@ fun SettingsPage(
             backdrop = null,
             onSave = { viewModel.saveLyricSettings(it) },
         )
+    }
+
+    val islandSection: @Composable () -> Unit = {
+        val settings = vendorIslandSettings
+        val save: (com.ianmusica.android.domain.VendorIslandSettings) -> Unit = {
+            viewModel.saveVendorIslandSettings(it)
+        }
+        Column(modifier = Modifier.fillMaxWidth()) {
+            GlasmioGroupedList {
+                GlasmioListRow(
+                    title = stringResource(R.string.settings_island_enabled),
+                    subtitle = stringResource(R.string.settings_island_enabled_desc),
+                    systemName = "sparkles",
+                    showTopSeparator = false,
+                    trailing = {
+                        GlasmioSwitch(
+                            checked = settings.enabled,
+                            onCheckedChange = { save(settings.copy(enabled = it)) },
+                        )
+                    },
+                )
+                GlasmioListRow(
+                    title = stringResource(R.string.settings_island_xiaomi),
+                    systemName = "circle.hexagongrid.fill",
+                    trailing = {
+                        GlasmioSwitch(
+                            checked = settings.xiaomi,
+                            onCheckedChange = { save(settings.copy(xiaomi = it)) },
+                        )
+                    },
+                )
+                GlasmioListRow(
+                    title = stringResource(R.string.settings_island_vivo_superx),
+                    systemName = "waveform",
+                    trailing = {
+                        GlasmioSwitch(
+                            checked = settings.vivoSuperX,
+                            onCheckedChange = { save(settings.copy(vivoSuperX = it)) },
+                        )
+                    },
+                )
+                GlasmioListRow(
+                    title = stringResource(R.string.settings_island_vivo_card),
+                    systemName = "music.note",
+                    trailing = {
+                        GlasmioSwitch(
+                            checked = settings.vivoMusicCard,
+                            onCheckedChange = { save(settings.copy(vivoMusicCard = it)) },
+                        )
+                    },
+                )
+                GlasmioListRow(
+                    title = stringResource(R.string.settings_island_oplus),
+                    systemName = "text.alignleft",
+                    trailing = {
+                        GlasmioSwitch(
+                            checked = settings.oplusLyrics,
+                            onCheckedChange = { save(settings.copy(oplusLyrics = it)) },
+                        )
+                    },
+                )
+                GlasmioListRow(
+                    title = stringResource(R.string.settings_island_meizu),
+                    systemName = "bolt.fill",
+                    trailing = {
+                        GlasmioSwitch(
+                            checked = settings.meizu,
+                            onCheckedChange = { save(settings.copy(meizu = it)) },
+                        )
+                    },
+                )
+                GlasmioListRow(
+                    title = stringResource(R.string.settings_island_live_update),
+                    subtitle = stringResource(R.string.settings_island_live_update_desc),
+                    systemName = "rectangle.expand.vertical",
+                    trailing = {
+                        GlasmioSwitch(
+                            checked = settings.liveUpdate,
+                            onCheckedChange = { save(settings.copy(liveUpdate = it)) },
+                        )
+                    },
+                )
+            }
+        }
     }
 
     val appearanceSection: @Composable () -> Unit = {
@@ -601,6 +696,7 @@ fun SettingsPage(
         SettingsNavEntry(sectionEffects, "slider.horizontal.3", effectsSection),
         SettingsNavEntry(lyricsSettingsTitle, "quote.bubble", lyricsSection),
         SettingsNavEntry(sectionAppearance, "paintbrush", appearanceSection),
+        SettingsNavEntry(sectionIsland, "sparkles", islandSection),
         SettingsNavEntry(sectionStorage, "internaldrive.fill", storageSection),
         SettingsNavEntry(sectionAccount, "person.crop.circle", accountSection),
         SettingsNavEntry(sectionAbout, "info.circle", aboutSection),
@@ -611,35 +707,64 @@ fun SettingsPage(
     val safeSelectedIndex = selectedSectionIndex.coerceIn(0, sections.lastIndex)
 
     if (useDualPane) {
-        Row(
-            modifier = Modifier.fillMaxSize().padding(top = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            LazyColumn(
-                modifier = Modifier.weight(0.34f).fillMaxHeight(),
-                contentPadding = PaddingValues(start = 16.dp, top = 16.dp, bottom = 32.dp + bottomPadding),
+        // 平板双栏必须走 GlasmioPinnedPage：其内部 GlasmioPageBody 用
+        // windowInsetsPadding(glasmioPageHorizontalInsets(includeSidebar = true)) 消费侧栏宽度，
+        // 并以 statusBars + 62dp 工具条高度为顶部 TabBar 让位。
+        // 裸 Row / LazyColumn 会让侧栏与顶部 TabBar 直接盖住设置内容（已实测）。
+        // 标题隐藏规则与 IanPinnedListPage 保持一致：TopTabs 根页且侧栏收起时让位给 TabBar。
+        val isTopTabsRoot = LocalGlasmioNavigationLayout.current == GlasmioNavigationLayout.TopTabs &&
+            !showBackButton
+        val sidebarExpanded = LocalGlasmioSidebarExpanded.current
+        GlasmioPinnedPage(
+            title = if (isTopTabsRoot && !sidebarExpanded) "" else settingsTitle,
+            scrollBarState = null,
+            bottomPadding = bottomPadding,
+            modifier = if (showBackButton) Modifier.iosSwipeBack(enabled = true, onBack = onBack) else Modifier,
+            onNavigateBack = if (showBackButton) onBack else null,
+            navigateBackContentDescription = backText,
+            backgroundColor = if (colors.isDark) colors.groupedBackground else Color.White,
+        ) { pageContentPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = pageContentPadding.calculateTopPadding()),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                item(key = "exp_list") {
-                    GlasmioGroupedList {
-                        sections.forEachIndexed { index, entry ->
-                            GlasmioListRow(
-                                title = entry.title,
-                                systemName = entry.sfSymbol,
-                                showTopSeparator = index > 0,
-                                showDisclosure = false,
-                                titleColor = if (index == safeSelectedIndex) colors.accent else Color.Unspecified,
-                                onClick = { selectedSectionIndex = index },
-                            )
+                LazyColumn(
+                    modifier = Modifier.weight(0.34f).fillMaxHeight(),
+                    contentPadding = PaddingValues(start = 16.dp, top = 16.dp, bottom = 32.dp + bottomPadding),
+                ) {
+                    item(key = "exp_list") {
+                        GlasmioGroupedList {
+                            sections.forEachIndexed { index, entry ->
+                                GlasmioListRow(
+                                    title = entry.title,
+                                    systemName = entry.sfSymbol,
+                                    showTopSeparator = index > 0,
+                                    showDisclosure = false,
+                                    titleColor = if (index == safeSelectedIndex) colors.accent else Color.Unspecified,
+                                    onClick = { selectedSectionIndex = index },
+                                )
+                            }
                         }
                     }
                 }
-            }
-            LazyColumn(
-                modifier = Modifier.weight(0.66f).fillMaxHeight().widthIn(max = 720.dp),
-                contentPadding = PaddingValues(end = 20.dp, top = 16.dp, bottom = 32.dp + bottomPadding),
-            ) {
-                item(key = "exp_detail_$safeSelectedIndex") {
-                    sections[safeSelectedIndex].content()
+                // 右栏内容切换：与全应用转场同源（IanRouteTransitionDefaults），
+                // 之前是 item key 变化直接硬切 —— 平板下表现为"跳来跳去"。
+                AnimatedContent(
+                    targetState = safeSelectedIndex,
+                    modifier = Modifier.weight(0.66f).fillMaxHeight(),
+                    transitionSpec = { ianRouteTransform(IanRouteTransitionKind.SEARCH) },
+                    label = "SettingsDualPaneDetailTransition",
+                ) { sectionIndex ->
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize().widthIn(max = 720.dp),
+                        contentPadding = PaddingValues(end = 20.dp, top = 16.dp, bottom = 32.dp + bottomPadding),
+                    ) {
+                        item(key = "exp_detail_$sectionIndex") {
+                            sections[sectionIndex].content()
+                        }
+                    }
                 }
             }
         }

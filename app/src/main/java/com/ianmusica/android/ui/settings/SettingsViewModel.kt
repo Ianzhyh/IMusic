@@ -61,6 +61,14 @@ class SettingsViewModel @Inject constructor(
     val glassEffectMode: StateFlow<com.ianmusica.android.domain.GlassEffectMode> =
         appPreferences.glassEffectModeStateFlow
 
+    /** 各厂商灵动岛 / 实况通知的开关与调试选项。 */
+    val vendorIslandSettings: StateFlow<com.ianmusica.android.domain.VendorIslandSettings> =
+        appPreferences.vendorIslandSettingsStateFlow
+
+    fun saveVendorIslandSettings(settings: com.ianmusica.android.domain.VendorIslandSettings) {
+        viewModelScope.launch { appPreferences.saveVendorIslandSettings(settings) }
+    }
+
     fun saveLyricSettings(settings: com.ianmusica.android.domain.LyricSettings) {
         viewModelScope.launch { appPreferences.saveLyricSettings(settings) }
     }

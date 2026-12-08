@@ -420,6 +420,18 @@
     <string name="notification_channel_vendor_xiaomi">小米超级岛</string>
     <string name="notification_channel_vendor_meizu">魅族实况通知</string>
     <string name="notification_channel_vendor_live_update">实时播放动态</string>
+
+    <!-- 厂商灵动岛 / 实况通知设置 -->
+    <string name="settings_section_island">灵动岛与实况通知</string>
+    <string name="settings_island_enabled">总开关</string>
+    <string name="settings_island_enabled_desc">关闭后不再向任何厂商的灵动岛 / 实况通知推送歌词与进度</string>
+    <string name="settings_island_xiaomi">小米焦点通知 / 超级岛</string>
+    <string name="settings_island_vivo_superx">vivo 原子岛</string>
+    <string name="settings_island_vivo_card">vivo 锁屏音乐卡片</string>
+    <string name="settings_island_oplus">OPPO / 一加 / realme 锁屏歌词</string>
+    <string name="settings_island_meizu">魅族实况通知</string>
+    <string name="settings_island_live_update">Android 16 实时更新</string>
+    <string name="settings_island_live_update_desc">在状态栏与锁屏显示播放进度，部分机型会额外显示一条通知</string>
     <string name="app_brand_version">IMusic v%1$s ✨</string>
     <string name="song_count_format">%1$d 首歌曲</string>
     <!-- Track context menu, playlist search & editorial greetings -->

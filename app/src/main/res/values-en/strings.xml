@@ -363,6 +363,21 @@
     <string name="toast_downloaded">Downloaded: %1$s</string>
     <string name="toast_download_removed">Download removed</string>    <string name="notification_channel_playback">Playback</string>
     <string name="notification_channel_playback_desc">Shows the current song and playback controls</string>
+    <string name="notification_channel_vendor_vivo">vivo Atomic Island</string>
+    <string name="notification_channel_vendor_xiaomi">Xiaomi Super Island</string>
+    <string name="notification_channel_vendor_meizu">Meizu Live Notification</string>
+    <string name="notification_channel_vendor_live_update">Now Playing</string>
+
+    <string name="settings_section_island">Dynamic Island &amp; Live Notifications</string>
+    <string name="settings_island_enabled">Enabled</string>
+    <string name="settings_island_enabled_desc">Turn off to stop pushing lyrics and progress to any vendor island or live notification</string>
+    <string name="settings_island_xiaomi">Xiaomi Focus Notification / Super Island</string>
+    <string name="settings_island_vivo_superx">vivo Atomic Island</string>
+    <string name="settings_island_vivo_card">vivo Lock Screen Music Card</string>
+    <string name="settings_island_oplus">OPPO / OnePlus / realme Lock Screen Lyrics</string>
+    <string name="settings_island_meizu">Meizu Live Notification</string>
+    <string name="settings_island_live_update">Android 16 Live Updates</string>
+    <string name="settings_island_live_update_desc">Shows playback progress in the status bar and lock screen; some devices may show an extra notification</string>
     <string name="app_brand_version">IMusic v%1$s ✨</string>
     <string name="song_count_format">%1$d songs</string>
     <!-- Track context menu, playlist search & editorial greetings -->
