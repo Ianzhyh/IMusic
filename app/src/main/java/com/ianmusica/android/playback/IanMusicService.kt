@@ -46,6 +46,7 @@ class IanMusicService : MediaSessionService() {
     @Inject lateinit var audioEffectsController: AudioEffectsController
     @Inject lateinit var musicRepository: MusicRepository
     @Inject lateinit var qqAccountRepository: QQAccountRepository
+    @Inject lateinit var vendorCoordinator: com.ianmusica.android.playback.vendor.VendorIslandCoordinator
 
     private var mediaSession: MediaSession? = null
     private var exoPlayer: ExoPlayer? = null
@@ -153,6 +154,14 @@ class IanMusicService : MediaSessionService() {
             )
             .build()
 
+        // 各厂商岛统一交给调度器：它每秒采一帧快照，按各家节流发布独立通知。
+        // 媒体通知与它完全解耦，Media3 的默认 provider 保持不变。
+        vendorCoordinator.attach(
+            forwardingPlayer!!,
+            mediaSession!!,
+            favoriteProvider = { favoriteSongmids },
+        )
+
         // 通知渠道与图标：默认 provider 用的是 Media3 自带的通用渠道名与图标，
         // 在系统通知栏里会显得跟 App 无关。这里改成自己的渠道 + 单色小图标。
         setMediaNotificationProvider(
@@ -172,15 +181,26 @@ class IanMusicService : MediaSessionService() {
             override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
                 syncWidget()
                 updateSessionLikeButton()
+                vendorCoordinator.onTrackChanged()
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 syncWidget()
                 // 频谱平滑循环只在真正播放时跑（暂停 / 未播放时无人消费，纯浪费唤醒）
                 visualizerProcessor.setActive(isPlaying)
+                vendorCoordinator.onPlayStateChanged(isPlaying)
             }
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 // 音效必须绑定到实际播放的 audio session，session 变化时重建效果链
                 audioEffectsController.attach(audioSessionId)
+            }
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int,
+            ) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    vendorCoordinator.onSeeked()
+                }
             }
         })
 
@@ -208,6 +228,10 @@ class IanMusicService : MediaSessionService() {
                 updateSessionLikeButton()
             }
         }
+
+        // 各厂商岛的统一推送循环（1 秒一帧，节流在 coordinator 内部按厂商区分）。
+        // 原 4 秒 vivo 歌词循环已并入其中，vivo 卡片仍保持 4 秒最小间隔。
+        vendorCoordinator.start()
     }
 
     private fun isCurrentTrackFavorite(): Boolean {
@@ -219,6 +243,7 @@ class IanMusicService : MediaSessionService() {
         val session = mediaSession ?: return
         val button = MediaSessionCallback.buildLikeButton(isCurrentTrackFavorite())
         session.setCustomLayout(ImmutableList.of(button))
+        vendorCoordinator.onFavoriteChanged()
     }
 
     private fun toggleCurrentTrackLike() {
@@ -281,11 +306,14 @@ class IanMusicService : MediaSessionService() {
         super.onTaskRemoved(rootIntent)
         val player = mediaSession?.player
         if (player == null || !player.playWhenReady || player.mediaItemCount == 0 || player.playbackState == Player.STATE_ENDED) {
+            vendorCoordinator.stop()
             stopSelf()
         }
     }
 
     override fun onDestroy() {
+        // 先撤厂商通知再释放 session：adapter 清歌词要写 session extras
+        vendorCoordinator.stop()
         serviceScope.cancel()
         audioEffectsController.release()
         castPlayerManager.release()

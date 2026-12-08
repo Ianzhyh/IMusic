@@ -56,6 +56,7 @@ class PlaybackStateRestorer @Inject constructor(
                 .setTitle(title)
                 .setArtist(artist)
                 .setArtworkUri(android.net.Uri.parse(albumUrl))
+                .setExtras(VivoMusicCardProtocol.metadataExtras())
                 .build()
         )
         .build()

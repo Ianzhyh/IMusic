@@ -35,7 +35,6 @@ class AppPreferences @Inject constructor(
         val AUDIO_QUALITY = stringPreferencesKey("audio_quality")
         val GAPLESS_PLAYBACK = androidx.datastore.preferences.core.booleanPreferencesKey("gapless_playback")
 
-        val SHOW_TRANSLATION = androidx.datastore.preferences.core.booleanPreferencesKey("show_translation")
         val BG_DRIFT_SPEED = androidx.datastore.preferences.core.floatPreferencesKey("bg_drift_speed")
         val BG_COLOR_INTENSITY = androidx.datastore.preferences.core.floatPreferencesKey("bg_color_intensity")
         val FLOATING_ORB_ENABLED = androidx.datastore.preferences.core.booleanPreferencesKey("floating_orb_enabled")
@@ -46,6 +45,7 @@ class AppPreferences @Inject constructor(
         val PLAYER_BACKGROUND_STYLE = stringPreferencesKey("player_background_style")
         val GLASS_EFFECT_MODE = stringPreferencesKey("glass_effect_mode")
         val SHOW_SETTINGS_TAB = androidx.datastore.preferences.core.booleanPreferencesKey("show_settings_tab")
+        val VENDOR_ISLAND_SETTINGS = stringPreferencesKey("vendor_island_settings")
 
         /** 搜索历史反序列化用的泛型 Type，提前解析避免 R8 剥掉匿名 TypeToken 的泛型签名。 */
         private val SEARCH_HISTORY_TYPE: java.lang.reflect.Type =
@@ -104,13 +104,6 @@ class AppPreferences @Inject constructor(
     }
     suspend fun saveGaplessPlayback(enabled: Boolean) {
         dataStore.edit { preferences -> preferences[GAPLESS_PLAYBACK] = enabled }
-    }
-
-    val showTranslationFlow: Flow<Boolean> = safeData.map { preferences ->
-        preferences[SHOW_TRANSLATION] ?: true
-    }
-    suspend fun saveShowTranslation(enabled: Boolean) {
-        dataStore.edit { preferences -> preferences[SHOW_TRANSLATION] = enabled }
     }
 
     /**
@@ -256,6 +249,22 @@ class AppPreferences @Inject constructor(
         }
     }
 
+    /**
+     * 歌词翻译开关。与 [LyricSettings.showTranslation] 是同一份数据，
+     * 播放器快捷开关和歌词外观设置里的开关必须读写这里，否则渲染链读到的值不会变。
+     */
+    val showTranslationFlow: Flow<Boolean> = safeData.map { preferences ->
+        com.ianmusica.android.domain.LyricSettings.parse(preferences[LYRIC_SETTINGS]).showTranslation
+    }
+
+    suspend fun saveShowTranslation(enabled: Boolean) {
+        dataStore.edit { preferences ->
+            val current = com.ianmusica.android.domain.LyricSettings.parse(preferences[LYRIC_SETTINGS])
+            preferences[LYRIC_SETTINGS] =
+                current.copy(showTranslation = enabled).sanitized().toJson()
+        }
+    }
+
     // 播放器背景样式（默认 MeiloX 流光网格 MESH，用户可随时切回经典氛围 CLASSIC）
     val playerBackgroundStyleFlow: Flow<com.ianmusica.android.domain.PlayerBackgroundStyle> =
         safeData.map { preferences ->
@@ -295,6 +304,25 @@ class AppPreferences @Inject constructor(
     suspend fun saveGlassEffectMode(mode: com.ianmusica.android.domain.GlassEffectMode) {
         dataStore.edit { preferences ->
             preferences[GLASS_EFFECT_MODE] = mode.key
+        }
+    }
+
+    // 各厂商岛适配（小米 / vivo / ColorOS / 魅族 / Android 16 Live Updates），JSON 存储
+    val vendorIslandSettingsFlow: Flow<com.ianmusica.android.domain.VendorIslandSettings> =
+        safeData.map { preferences ->
+            com.ianmusica.android.domain.VendorIslandSettings.parse(preferences[VENDOR_ISLAND_SETTINGS])
+        }
+
+    val vendorIslandSettingsStateFlow: StateFlow<com.ianmusica.android.domain.VendorIslandSettings> =
+        vendorIslandSettingsFlow.stateIn(
+            scope,
+            SharingStarted.Eagerly,
+            com.ianmusica.android.domain.VendorIslandSettings()
+        )
+
+    suspend fun saveVendorIslandSettings(settings: com.ianmusica.android.domain.VendorIslandSettings) {
+        dataStore.edit { preferences ->
+            preferences[VENDOR_ISLAND_SETTINGS] = settings.toJson()
         }
     }
 }

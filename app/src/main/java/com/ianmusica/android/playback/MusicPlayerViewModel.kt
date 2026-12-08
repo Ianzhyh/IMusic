@@ -504,7 +504,7 @@ class MusicPlayerViewModel @Inject constructor(
 
         viewModelScope.launch {
             val url = streamUrlCacheRepository.getStreamUrl(songmid, mediaMid) ?: run {
-                playWithError(title, artist, albumUrl, "无法获取播放链接，请检查Cookie是否正确设置")
+                playWithError(title, artist, albumUrl, "暂时无法获取播放地址，请稍后重试或登录")
                 return@launch
             }
             val playlistItem = PlaylistItem(
@@ -522,6 +522,8 @@ class MusicPlayerViewModel @Inject constructor(
                 .setTitle(title)
                 .setArtist(artist)
                 .setArtworkUri(android.net.Uri.parse(albumUrl))
+                // vivo 原子岛：卡片只认声明了能力位的会话，缺这个键会把功能全禁用
+                .setExtras(VivoMusicCardProtocol.metadataExtras())
                 .build()
             val mediaItem = MediaItem.Builder()
                 .setMediaId(songmid)
@@ -595,6 +597,7 @@ class MusicPlayerViewModel @Inject constructor(
                     .setTitle(item.title)
                     .setArtist(item.artist)
                     .setArtworkUri(android.net.Uri.parse(item.albumUrl))
+                    .setExtras(VivoMusicCardProtocol.metadataExtras())
                     .build()
                 MediaItem.Builder()
                     .setMediaId(item.songmid)

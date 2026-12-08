@@ -49,6 +49,10 @@
             <intent-filter>
                 <action android:name="androidx.media3.session.MediaSessionService" />
             </intent-filter>
+            <!-- vivo 原子岛 / 锁屏音乐卡片开机时按这个动作扫描支持协议的音乐 App -->
+            <intent-filter>
+                <action android:name="com.vivo.musicwidgetmix.support.service" />
+            </intent-filter>
         </service>
 
         <receiver
