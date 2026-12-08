@@ -416,6 +416,10 @@
     <string name="toast_downloaded">已下载：%1$s</string>
     <string name="toast_download_removed">已删除下载</string>    <string name="notification_channel_playback">播放控制</string>
     <string name="notification_channel_playback_desc">显示当前播放的歌曲与播放控制</string>
+    <string name="notification_channel_vendor_vivo">vivo 原子岛</string>
+    <string name="notification_channel_vendor_xiaomi">小米超级岛</string>
+    <string name="notification_channel_vendor_meizu">魅族实况通知</string>
+    <string name="notification_channel_vendor_live_update">实时播放动态</string>
     <string name="app_brand_version">IMusic v%1$s ✨</string>
     <string name="song_count_format">%1$d 首歌曲</string>
     <!-- Track context menu, playlist search & editorial greetings -->

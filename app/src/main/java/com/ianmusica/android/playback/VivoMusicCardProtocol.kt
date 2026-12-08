@@ -4,6 +4,26 @@ import android.os.Bundle
 import com.ianmusica.android.domain.LyricLine
 
 /**
+ * vivo 锁屏卡片能力位。
+ *
+ * 位定义来自 LastWave `OriginOsMusicCard`（真机验证）：bit5 是自定义配色，
+ * bit6 红心、bit7 循环模式、bit8~10 三类列表（需要 MediaBrowser，本项目未实现）。
+ */
+enum class VivoCapability(val bit: Long) {
+    PLAY_CONTROL(1L),
+    MUSIC_INFO(1L shl 1),
+    MUSIC_IMAGE(1L shl 2),
+    MUSIC_LRC(1L shl 3),
+    SEEK_POSITION(1L shl 4),
+    CUSTOM_COLOR(1L shl 5),
+    FAVORITE(1L shl 6),
+    LOOP_MODE(1L shl 7),
+    LIST_CURRENT(1L shl 8),
+    LIST_FAVORITE(1L shl 9),
+    LIST_LOCAL(1L shl 10),
+}
+
+/**
  * vivo 原子岛 / 锁屏音乐卡片（系统应用 `com.vivo.musicwidgetmix`）的私有协议。
  *
  * vivo 只对自己名单里的音乐 App 开放完整卡片能力；名单外的 App 要上岛，需要两条：
@@ -11,8 +31,8 @@ import com.ianmusica.android.domain.LyricLine
  * 2. 会话元数据里带 [KEY_SUPPORT_EVENT] 能力位，否则卡片会把所有功能关掉。
  * 歌词不走元数据，走会话 extras，且 key 里 vivo 自己把 media 拼成了 `meida`，必须照抄。
  *
- * 红心、循环模式、三类列表（待播/收藏/下载）暂未声明：Media3 没有直接改平台元数据的接口，
- * 这几项需要额外重建当前 MediaItem，等岛确认能亮之后再单独做。
+ * 红心、循环模式、三类列表暂未声明：声明了但点击无响应比不声明更糟，
+ * 等这些能力真正实现后再逐位加进 [IMPLEMENTED]。
  */
 object VivoMusicCardProtocol {
 
@@ -22,16 +42,23 @@ object VivoMusicCardProtocol {
     /** 能力位掩码，卡片不带它就会禁用一切功能。 */
     const val KEY_SUPPORT_EVENT = "vivomusicmix.media.metadata.support_event"
 
-    private const val EVENT_PLAY_CONTROL = 1L
-    private const val EVENT_MUSIC_INFO = 1L shl 1
-    private const val EVENT_MUSIC_IMAGE = 1L shl 2
-    private const val EVENT_MUSIC_LRC = 1L shl 3
-    private const val EVENT_SEEK_POSITION = 1L shl 4
+    /**
+     * 真正实现了的能力集合。规则：**宁可少声明，不可多声明**——
+     * 多声明会让卡片出现点了没反应的按钮或空白列表。
+     */
+    private val IMPLEMENTED: Set<VivoCapability> = setOf(
+        VivoCapability.PLAY_CONTROL,
+        VivoCapability.MUSIC_INFO,
+        VivoCapability.MUSIC_IMAGE,
+        VivoCapability.MUSIC_LRC,
+        VivoCapability.SEEK_POSITION,
+    )
 
     /** 当前声明支持的能力：播放控制、歌曲信息、封面、歌词、进度拖动。 */
-    const val SUPPORT_EVENT: Long =
-        EVENT_PLAY_CONTROL or EVENT_MUSIC_INFO or EVENT_MUSIC_IMAGE or
-            EVENT_MUSIC_LRC or EVENT_SEEK_POSITION
+    const val SUPPORT_EVENT: Long = 31L
+
+    /** 供单测校验 [SUPPORT_EVENT] 与 [IMPLEMENTED] 保持一致。 */
+    fun computedSupportEvent(): Long = IMPLEMENTED.fold(0L) { acc, capability -> acc or capability.bit }
 
     // 卡片读取歌词的会话 extras，拼写沿用卡片本身（meida / meidia）。
     private const val EXTRA_ACTION = "vivomusicmix.meida.extra.key.action"

@@ -51,4 +51,28 @@ class VivoMusicCardProtocolTest {
         assertEquals("com.vivo.musicwidgetmix.support.service", VivoMusicCardProtocol.SERVICE_ACTION)
         assertEquals("vivomusicmix.media.metadata.support_event", VivoMusicCardProtocol.KEY_SUPPORT_EVENT)
     }
+
+    @Test
+    fun `SUPPORT_EVENT 与已实现能力集合保持一致`() {
+        assertEquals(VivoMusicCardProtocol.computedSupportEvent(), VivoMusicCardProtocol.SUPPORT_EVENT)
+    }
+
+    @Test
+    fun `未实现的能力位不得声明`() {
+        val forbidden = VivoCapability.CUSTOM_COLOR.bit or
+            VivoCapability.FAVORITE.bit or
+            VivoCapability.LOOP_MODE.bit or
+            VivoCapability.LIST_CURRENT.bit or
+            VivoCapability.LIST_FAVORITE.bit or
+            VivoCapability.LIST_LOCAL.bit
+        assertEquals(0L, VivoMusicCardProtocol.SUPPORT_EVENT and forbidden)
+    }
+
+    @Test
+    fun `能力位与 LastWave 逆向定义一致`() {
+        assertEquals(1L shl 5, VivoCapability.CUSTOM_COLOR.bit)
+        assertEquals(1L shl 6, VivoCapability.FAVORITE.bit)
+        assertEquals(1L shl 7, VivoCapability.LOOP_MODE.bit)
+        assertEquals(1L shl 10, VivoCapability.LIST_LOCAL.bit)
+    }
 }
