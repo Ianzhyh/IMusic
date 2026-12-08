@@ -246,7 +246,11 @@ class VendorIslandCoordinator @Inject constructor(
             val manager = context.getSystemService(android.app.NotificationManager::class.java)
             if (manager != null) adapters += XiaomiFocusAdapter(context, manager)
         }
-        // 其余厂商 adapter 在后续阶段注册（魅族 / Live Updates）
+        if (VendorId.AOSP_LIVE_UPDATE in detected) {
+            val manager = context.getSystemService(android.app.NotificationManager::class.java)
+            if (manager != null) adapters += LiveUpdateAdapter(context, manager)
+        }
+        // 魅族 adapter 在后续阶段注册
     }
 
     companion object {
