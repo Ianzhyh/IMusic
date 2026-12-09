@@ -1,0 +1,9 @@
+{
+  "versionCode": 2,
+  "versionName": "1.0.1",
+  "downloadUrl": "https://gitee.com/Ianzhyh/IMusic/releases/download/v1.0/IMusic-1.0.apk",
+  "sha256": "02708e5b5d3fe6a0f08392a48f6e513562402621c34349ca9c5ca5dff3939c05",
+  "size": 10523100,
+  "force": false,
+  "changelog": "首个公开版本。\n\n• QQ 音乐扫码 / 短信 / 微信登录\n• 搜索歌曲、歌手、专辑，含联想与热搜\n• 首页个性化推荐、私人雷达、每日 30 首\n• 逐字歌词、播放队列、定时停止\n• 歌曲评论（翻页、排序、点赞、回复）\n• Apple Music 风格全屏播放器与液态玻璃动效\n• 平板 / 折叠屏自适应布局\n• 离线下载、桌面小组件、灵动岛歌词\n• 应用内检查更新"
+}

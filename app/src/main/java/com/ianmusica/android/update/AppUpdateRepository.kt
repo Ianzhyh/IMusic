@@ -53,15 +53,17 @@ class AppUpdateRepository @Inject constructor(
         private const val TAG = "AppUpdateRepository"
 
         /**
-         * 更新清单地址。**发版前改成你自己的 Gitee 仓库 raw 直链**：
-         * `https://gitee.com/{owner}/{repo}/raw/{branch}/update.json`
+         * 更新清单地址：Gitee 仓库根目录 `update.json` 的 raw 直链（公开仓库免鉴权）。
+         *
+         * 发版流程：把新 APK 传到 Gitee Release → 改仓库根目录 `update.json` 的
+         * versionCode / versionName / downloadUrl / sha256 → 推送即可，无需改代码重新打包。
          */
         const val UPDATE_MANIFEST_URL =
-            "https://gitee.com/OWNER/REPO/raw/master/update.json"
+            "https://gitee.com/Ianzhyh/IMusic/raw/master/update.json"
 
         /** Gitee Release 附件直链模板（填清单里的 downloadUrl 时用）。 */
         const val RELEASE_DOWNLOAD_TEMPLATE =
-            "https://gitee.com/OWNER/REPO/releases/download/%1\$s/%2\$s"
+            "https://gitee.com/Ianzhyh/IMusic/releases/download/%1\$s/%2\$s"
 
         private const val DOWNLOAD_DIR = "update"
         private const val APK_FILE_NAME = "IMusic-update.apk"
