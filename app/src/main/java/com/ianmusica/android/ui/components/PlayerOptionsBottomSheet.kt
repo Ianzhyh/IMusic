@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -37,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.ianmusica.android.ui.components.IanAsyncImage
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.AudioQuality
 import com.ianmusica.android.playback.MusicPlayerViewModel
@@ -45,7 +47,6 @@ import com.ianmusica.android.utils.TimeUtils
 import com.kyant.capsule.ContinuousRoundedRectangle
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassColors
-import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.icons.SfSymbol
 import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
@@ -69,6 +70,7 @@ fun PlayerOptionsBottomSheet(
     onQualityChange: () -> Unit,
     onCommentsClick: () -> Unit = {},
     onSongInfoClick: () -> Unit = {},
+    onRelationsClick: () -> Unit = {},
     radioMode: Boolean = false,
     onToggleRadioMode: () -> Unit = {},
     onDownloadClick: () -> Unit = {},
@@ -91,10 +93,13 @@ fun PlayerOptionsBottomSheet(
         fitContent = true,
         title = stringResource(R.string.player_options),
     ) {
-        val menuBackdrop = LocalBlurBackdrop.current
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                // 与 AddToPlaylistDialog 同款高度上限：不设上限时 verticalScroll 会把内容高度吃满
+                // 抽屉容器，Glasmio 便判定为"内容撑满"→ 走不透明分支（glassFraction = 0 / vibrancy = 0），
+                // 而"定时关闭"没有滚动容器 → 走玻璃分支，于是两张抽屉材质不一致。
+                .heightIn(max = 520.dp)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
@@ -120,7 +125,7 @@ fun PlayerOptionsBottomSheet(
                         size = 22.dp,
                     )
                     if (uiState.currentAlbumUrl.isNotBlank()) {
-                        AsyncImage(
+                        IanAsyncImage(
                             model = uiState.currentAlbumUrl,
                             contentDescription = null,
                             modifier = Modifier.fillMaxSize(),
@@ -202,6 +207,18 @@ fun PlayerOptionsBottomSheet(
                     showDisclosure = true,
                 )
                 GlasmioListRow(
+                    title = stringResource(R.string.player_relations),
+                    leading = {
+                        SfIcon("point.3.connected.trianglepath.dotted", null, tint = colors.accent, size = 19.dp)
+                    },
+                    onClick = {
+                        onDismiss()
+                        onRelationsClick()
+                    },
+                    showTopSeparator = true,
+                    showDisclosure = true,
+                )
+                GlasmioListRow(
                     title = stringResource(R.string.player_download),
                     leading = {
                         SfIcon("arrow.down.circle", null, tint = colors.accent, size = 19.dp)
@@ -265,7 +282,7 @@ fun PlayerOptionsBottomSheet(
                 GlasmioListRow(
                     title = stringResource(R.string.player_enable_translation),
                     leading = {
-                        SfIcon("character.book.closed", null, tint = colors.accent, size = 19.dp)
+                        SfIcon("translate", null, tint = colors.accent, size = 19.dp)
                     },
                     trailing = {
                         GlasmioSwitch(
@@ -294,8 +311,9 @@ fun PlayerOptionsBottomSheet(
                             expanded = qualityMenuExpanded,
                             onExpandedChange = { qualityMenuExpanded = it },
                             itemCount = audioOptions.size,
-                            backdrop = menuBackdrop,
-                            exportChildBackdrop = true,
+                            // 菜单材质由 IanBottomSheet 的 LocalBlurBackdrop 决定（= presenter +
+                            // 抽屉内容录制层，即折射「抽屉」本身）；这里不额外导出菜单自身材质面。
+                            exportChildBackdrop = false,
                             anchor = { onOpen ->
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -320,12 +338,11 @@ fun PlayerOptionsBottomSheet(
                                     )
                                 }
                             },
-                        ) { childBackdrop, close ->
+                        ) { _, close ->
                             audioOptions.forEach { quality ->
                                 GlasmioMenuItem(
                                     title = quality.label,
                                     checked = currentQuality == quality,
-                                    backdrop = childBackdrop,
                                     onClick = {
                                         close()
                                         coroutineScope.launch {
@@ -355,6 +372,8 @@ fun SongInfoBottomSheet(
     isDownloaded: Boolean,
     onDismiss: () -> Unit,
     onArtistClick: () -> Unit,
+    /** 扩展资料：收藏数 / 制作人 / 标签，未加载完时为空。 */
+    insight: com.ianmusica.android.domain.SongInsight? = null,
 ) {
     val sheetState = rememberGlasmioSheetState(skipPartiallyExpanded = true)
     val colors = LocalGlassColors.current
@@ -385,6 +404,8 @@ fun SongInfoBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                // 同 PlayerOptionsBottomSheet：限制高度上限，保持与"定时关闭"同一 Glasmio 材质分支。
+                .heightIn(max = 520.dp)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
@@ -409,7 +430,7 @@ fun SongInfoBottomSheet(
                         size = 24.dp,
                     )
                     if (uiState.currentAlbumUrl.isNotBlank()) {
-                        AsyncImage(
+                        IanAsyncImage(
                             model = uiState.currentAlbumUrl,
                             contentDescription = null,
                             modifier = Modifier.fillMaxSize(),
@@ -474,6 +495,38 @@ fun SongInfoBottomSheet(
                         onClick = { copyValue(uiState.currentAlbumName) },
                     )
                 }
+                // 收藏数 / 制作人 / 标签：来自 QQ 音乐单曲详情接口，加载完才出现
+                if (!insight?.favCountText.isNullOrBlank()) {
+                    GlasmioListRow(
+                        title = stringResource(R.string.song_info_fav_count),
+                        subtitle = insight?.favCountText.orEmpty(),
+                        leading = { SfIcon("heart", null, tint = colors.accent, size = 18.dp) },
+                        showTopSeparator = true,
+                        showDisclosure = false,
+                        onClick = { copyValue(insight?.favCountText.orEmpty()) },
+                    )
+                }
+                insight?.producers.orEmpty().take(6).forEach { credit ->
+                    GlasmioListRow(
+                        title = credit.role,
+                        subtitle = credit.names,
+                        leading = { SfIcon("person.2", null, tint = colors.accent, size = 18.dp) },
+                        showTopSeparator = true,
+                        showDisclosure = false,
+                        onClick = { copyValue("${credit.role}：${credit.names}") },
+                    )
+                }
+                if (!insight?.labels.isNullOrEmpty()) {
+                    val labelText = insight?.labels.orEmpty().joinToString(" · ")
+                    GlasmioListRow(
+                        title = stringResource(R.string.song_info_labels),
+                        subtitle = labelText,
+                        leading = { SfIcon("tag", null, tint = colors.accent, size = 18.dp) },
+                        showTopSeparator = true,
+                        showDisclosure = false,
+                        onClick = { copyValue(labelText) },
+                    )
+                }
                 GlasmioListRow(
                     title = stringResource(R.string.song_info_quality),
                     subtitle = qualityValue,
@@ -508,4 +561,131 @@ fun SongInfoBottomSheet(
             Spacer(Modifier.height(16.dp))
         }
     }
+}
+
+/**
+ * 「相似与相关」抽屉：相似歌曲 / 其他版本 / 相关歌单，数据来自 [com.ianmusica.android.domain.SongInsight]。
+ *
+ * 三块都可能为空（新歌、纯音乐），空态直接说明，不显示空白列表。
+ */
+@Composable
+fun SongRelationsBottomSheet(
+    insight: com.ianmusica.android.domain.SongInsight?,
+    isLoading: Boolean,
+    onDismiss: () -> Unit,
+    onSongClick: (com.ianmusica.android.domain.Song) -> Unit,
+    onPlaylistClick: (com.ianmusica.android.domain.PlaylistPreview) -> Unit,
+) {
+    val sheetState = rememberGlasmioSheetState(skipPartiallyExpanded = true)
+    val colors = LocalGlassColors.current
+    val similar = insight?.similar.orEmpty()
+    val otherVersions = insight?.otherVersions.orEmpty()
+    val relatedPlaylists = insight?.relatedPlaylists.orEmpty()
+    val isEmpty = similar.isEmpty() && otherVersions.isEmpty() && relatedPlaylists.isEmpty()
+
+    IanBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        fitContent = true,
+        title = stringResource(R.string.player_relations),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 520.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            if (isLoading && isEmpty) {
+                Text(
+                    text = stringResource(R.string.song_relations_loading),
+                    style = IosTypography.subheadline,
+                    color = colors.secondaryContent,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 24.dp),
+                )
+                return@Column
+            }
+
+            if (isEmpty) {
+                Text(
+                    text = stringResource(R.string.song_relations_empty),
+                    style = IosTypography.subheadline,
+                    color = colors.secondaryContent,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 24.dp),
+                )
+                return@Column
+            }
+
+            if (similar.isNotEmpty()) {
+                RelationsSectionTitle(stringResource(R.string.song_relations_similar))
+                GlasmioGroupedList {
+                    similar.take(10).forEachIndexed { index, song ->
+                        GlasmioListRow(
+                            title = song.title,
+                            subtitle = song.artist,
+                            leading = { SfIcon("music.note", null, tint = colors.accent, size = 18.dp) },
+                            showTopSeparator = index > 0,
+                            showDisclosure = false,
+                            onClick = {
+                                onDismiss()
+                                onSongClick(song)
+                            },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+            }
+
+            if (otherVersions.isNotEmpty()) {
+                RelationsSectionTitle(stringResource(R.string.song_relations_other_versions))
+                GlasmioGroupedList {
+                    otherVersions.take(10).forEachIndexed { index, song ->
+                        GlasmioListRow(
+                            title = song.title,
+                            subtitle = song.artist,
+                            leading = { SfIcon("arrow.triangle.2.circlepath", null, tint = colors.accent, size = 18.dp) },
+                            showTopSeparator = index > 0,
+                            showDisclosure = false,
+                            onClick = {
+                                onDismiss()
+                                onSongClick(song)
+                            },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+            }
+
+            if (relatedPlaylists.isNotEmpty()) {
+                RelationsSectionTitle(stringResource(R.string.song_relations_playlists))
+                GlasmioGroupedList {
+                    relatedPlaylists.take(10).forEachIndexed { index, playlist ->
+                        GlasmioListRow(
+                            title = playlist.title,
+                            leading = { SfIcon("music.note.list", null, tint = colors.accent, size = 18.dp) },
+                            showTopSeparator = index > 0,
+                            showDisclosure = true,
+                            onClick = {
+                                onDismiss()
+                                onPlaylistClick(playlist)
+                            },
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun RelationsSectionTitle(text: String) {
+    Text(
+        text = text,
+        style = IosTypography.subheadline,
+        fontWeight = FontWeight.SemiBold,
+        color = LocalGlassColors.current.secondaryContent,
+        modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+    )
 }

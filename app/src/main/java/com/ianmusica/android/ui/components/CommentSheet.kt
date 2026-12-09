@@ -80,6 +80,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -106,6 +107,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.compose.SubcomposeAsyncImage
+import com.ianmusica.android.ui.components.IanAsyncImage
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.Comment
 import com.ianmusica.android.domain.CommentSortType
@@ -318,6 +320,8 @@ fun CommentSheet(
         val restBottomPadding = sheetPadding.calculateBottomPadding() + 10.dp
         var composerAreaHeight by remember { mutableStateOf(56.dp) }
         val listBottomInset = composerAreaHeight + restBottomPadding + 14.dp
+        // IME 抬升上界：键盘占满（分屏 / 悬浮窗）时回复栏也必须留在屏幕内
+        val screenHeightPx = with(density) { LocalConfiguration.current.screenHeightDp.dp.roundToPx() }
 
         val statePhase = when (val s = state) {
             is CommentUiState.Loading -> 0
@@ -408,8 +412,13 @@ fun CommentSheet(
                     .padding(horizontal = 16.dp)
                     .padding(bottom = restBottomPadding)
                     .offset {
+                        // 净抬升 = 键盘遮挡高度 - 已施加的抽屉底部安全区；
+                        // 按屏幕高度钳位，杜绝分屏 / 悬浮窗下键盘占满时回复栏被顶出屏幕顶部。
                         val imePx = imeInsets.getBottom(this)
-                        val liftPx = (imePx - sheetPadding.calculateBottomPadding().roundToPx()).coerceAtLeast(0)
+                        val restPx = sheetPadding.calculateBottomPadding().roundToPx()
+                        val maxLiftPx = (screenHeightPx - composerAreaHeight.roundToPx())
+                            .coerceAtLeast(0)
+                        val liftPx = (imePx - restPx).coerceIn(0, maxLiftPx)
                         IntOffset(0, -liftPx)
                     }
                     .onSizeChanged { composerAreaHeight = with(density) { it.height.toDp() } },
@@ -1189,7 +1198,7 @@ private fun CommentAvatar(
             )
         }
         if (avatarUrl.isNotBlank()) {
-            AsyncImage(
+            IanAsyncImage(
                 model = avatarUrl,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),

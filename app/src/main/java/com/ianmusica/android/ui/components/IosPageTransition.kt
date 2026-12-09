@@ -3,11 +3,14 @@ package com.ianmusica.android.ui.components
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -26,15 +29,126 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+
+/**
+ * 全应用唯一的层级导航转场规格（所有 Push / Pop / Tab 切换都必须引用这里，勿再手写）。
+ *
+ * 历史问题：曾存在三套互不相同的转场 —— `MainScreen` 内联手写一套、
+ * [IosPushAnimatedContent] 一套、设置页平板双栏完全没有转场（硬切），
+ * 参数（fade 时长、起始 alpha、视差比例）各不相同，切页时表现为"跳来跳去"。
+ * 现统一为本规格：
+ * - 位移一律 [SpringPresets.pageParallax]（ζ 0.80 / k 340）；
+ * - 底层页视差恒为 `-28%`，且 Push / Pop 对称；
+ * - 底层页 alpha 恒为 [ParallaxUnderAlpha]，Push / Pop 对称；
+ * - 淡入淡出时长见 [PUSH_FADE_IN_MS] / [PUSH_FADE_OUT_MS] 等常量。
+ */
+object IanRouteTransitionDefaults {
+    /** 底层页的视差位移比例（占自身宽度）。 */
+    const val PARALLAX_FRACTION = 0.28f
+
+    /** 底层页被压暗到的 alpha（Push 时淡出到此值，Pop 时从此值淡入）。 */
+    const val ParallaxUnderAlpha = 0.82f
+
+    /** 顶层页推入时的淡入时长。 */
+    const val PUSH_FADE_IN_MS = 150
+
+    /** 底层页被压暗时的淡出时长。 */
+    const val PUSH_FADE_OUT_MS = 160
+
+    /** 底层页复位时的淡入时长。 */
+    const val POP_FADE_IN_MS = 160
+
+    /** 顶层页退出时的淡出时长。 */
+    const val POP_FADE_OUT_MS = 140
+
+    /** 主 Tab 之间互切的交叉淡化时长（不位移，避免与 Push 混淆）。 */
+    const val TAB_FADE_IN_MS = 150
+    const val TAB_FADE_OUT_MS = 110
+
+    /** 主 Tab 互切时新页的起始缩放（极轻微，仅用于"换页"暗示）。 */
+    const val TAB_SCALE = 0.99f
+
+    /** 搜索页进出的交叉淡化时长。 */
+    const val SEARCH_FADE_IN_MS = 135
+    const val SEARCH_FADE_OUT_MS = 100
+}
+
+/** 层级转场类型：决定用哪一套 [ContentTransform]。 */
+enum class IanRouteTransitionKind {
+    /** 新页从右侧推入，底层页左移 28% 并压暗。 */
+    PUSH,
+
+    /** 顶页向右滑出，底层页从 -28% 复位并恢复不透明度。 */
+    POP,
+
+    /** 主 Tab 之间互切：纯交叉淡化 + 极轻微缩放，无位移。 */
+    TAB,
+
+    /** 搜索页进出：纯交叉淡化。 */
+    SEARCH,
+}
+
+/**
+ * 按 [kind] 生成层级转场。所有导航容器（`MainScreen` 路由、`IosPushAnimatedContent`）
+ * 都必须走这里，保证全应用切页手感一致。
+ */
+fun ianRouteTransform(kind: IanRouteTransitionKind): ContentTransform {
+    val slideSpec = SpringPresets.pageParallax<IntOffset>()
+    val underOffset: (Int) -> Int = { fullWidth ->
+        (-fullWidth * IanRouteTransitionDefaults.PARALLAX_FRACTION).roundToInt()
+    }
+    return when (kind) {
+        IanRouteTransitionKind.PUSH -> {
+            (slideInHorizontally(animationSpec = slideSpec) { it } +
+                fadeIn(tween(IanRouteTransitionDefaults.PUSH_FADE_IN_MS, easing = FastOutSlowInEasing)))
+                .togetherWith(
+                    slideOutHorizontally(animationSpec = slideSpec, targetOffsetX = underOffset) +
+                        fadeOut(
+                            tween(IanRouteTransitionDefaults.PUSH_FADE_OUT_MS, easing = FastOutSlowInEasing),
+                            targetAlpha = IanRouteTransitionDefaults.ParallaxUnderAlpha,
+                        ),
+                ).apply { targetContentZIndex = 1f }
+        }
+
+        IanRouteTransitionKind.POP -> {
+            (slideInHorizontally(animationSpec = slideSpec, initialOffsetX = underOffset) +
+                fadeIn(
+                    tween(IanRouteTransitionDefaults.POP_FADE_IN_MS, easing = FastOutSlowInEasing),
+                    initialAlpha = IanRouteTransitionDefaults.ParallaxUnderAlpha,
+                ))
+                .togetherWith(
+                    slideOutHorizontally(animationSpec = slideSpec) { it } +
+                        fadeOut(tween(IanRouteTransitionDefaults.POP_FADE_OUT_MS, easing = FastOutSlowInEasing)),
+                ).apply { targetContentZIndex = 0f }
+        }
+
+        IanRouteTransitionKind.TAB -> {
+            (fadeIn(tween(IanRouteTransitionDefaults.TAB_FADE_IN_MS, easing = FastOutSlowInEasing)) +
+                scaleIn(
+                    initialScale = IanRouteTransitionDefaults.TAB_SCALE,
+                    animationSpec = tween(IanRouteTransitionDefaults.TAB_FADE_IN_MS, easing = FastOutSlowInEasing),
+                ))
+                .togetherWith(fadeOut(tween(IanRouteTransitionDefaults.TAB_FADE_OUT_MS, easing = FastOutLinearInEasing)))
+        }
+
+        IanRouteTransitionKind.SEARCH -> {
+            fadeIn(tween(IanRouteTransitionDefaults.SEARCH_FADE_IN_MS, easing = LinearOutSlowInEasing))
+                .togetherWith(fadeOut(tween(IanRouteTransitionDefaults.SEARCH_FADE_OUT_MS, easing = FastOutLinearInEasing)))
+        }
+    }
+}
 
 /**
  * iOS 原生层级页面推入 / 返回转场容器：
  * - Push（前进）：新页从右侧 100% 滑入，旧页向左 28% 视差位移并轻柔压暗（alpha 0.82）；
  * - Pop（返回）：顶页向右 100% 滑出，底层旧页从左侧 -28% 视差复位并恢复不透明度；
  * - 通过 `targetContentZIndex` 确保 Push 时新页在上层、Pop 时退场页在上层，避免视觉穿插。
+ *
+ * 手感由 [ianRouteTransform] 统一提供，与 `MainScreen` 路由转场完全同源。
  */
 @Composable
 fun <T> IosPushAnimatedContent(
@@ -42,33 +156,24 @@ fun <T> IosPushAnimatedContent(
     isForward: (initial: T, target: T) -> Boolean,
     modifier: Modifier = Modifier,
     label: String = "IosPushAnimatedContent",
+    /** 侧边栏等平级导航用交叉淡化，避免横向推入的“切页跳动”。 */
+    fadeTransition: Boolean = false,
     content: @Composable (T) -> Unit,
 ) {
     val routeTransition = updateTransition(targetState = targetState, label = label)
     routeTransition.AnimatedContent(
         modifier = modifier,
         transitionSpec = {
-            val forward = isForward(initialState, targetState)
-            val slideSpec = SpringPresets.pageParallax<androidx.compose.ui.unit.IntOffset>()
-            val fadeSpec = tween<Float>(durationMillis = 220, easing = FastOutSlowInEasing)
-
-            val transform: ContentTransform = if (forward) {
-                (slideInHorizontally(animationSpec = slideSpec) { fullWidth -> fullWidth } +
-                    fadeIn(tween(180, easing = FastOutSlowInEasing)))
-                    .togetherWith(
-                        slideOutHorizontally(animationSpec = slideSpec) { fullWidth -> (-fullWidth * 0.28f).roundToInt() } +
-                            fadeOut(fadeSpec, targetAlpha = 0.82f),
-                    )
+            if (fadeTransition) {
+                ianRouteTransform(IanRouteTransitionKind.TAB)
             } else {
-                (slideInHorizontally(animationSpec = slideSpec) { fullWidth -> (-fullWidth * 0.28f).roundToInt() } +
-                    fadeIn(fadeSpec, initialAlpha = 0.82f))
-                    .togetherWith(
-                        slideOutHorizontally(animationSpec = slideSpec) { fullWidth -> fullWidth } +
-                            fadeOut(tween(200, easing = FastOutSlowInEasing)),
-                    )
-            }
-            transform.apply {
-                targetContentZIndex = if (forward) 1f else 0f
+                ianRouteTransform(
+                    if (isForward(initialState, targetState)) {
+                        IanRouteTransitionKind.PUSH
+                    } else {
+                        IanRouteTransitionKind.POP
+                    },
+                )
             }
         },
     ) { state ->

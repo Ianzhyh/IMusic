@@ -1,6 +1,7 @@
 package com.ianmusica.android.playback
 
 import android.os.Bundle
+import androidx.media3.common.HeartRating
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.CommandButton
@@ -23,6 +24,10 @@ import com.ianmusica.android.R
 class MediaSessionCallback(
     private val isCurrentFavorite: () -> Boolean = { false },
     private val onToggleLike: () -> Unit = {},
+    /** vivo 卡片红心：true 收藏、false 取消收藏（幂等）。 */
+    private val onSetLiked: (Boolean) -> Unit = {},
+    /** vivo 卡片循环模式切换，参数是卡片枚举值。 */
+    private val onLoopModeChange: (Int) -> Unit = {},
 ) : MediaSession.Callback {
 
     override fun onConnect(
@@ -32,6 +37,8 @@ class MediaSessionCallback(
         val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
             .add(SessionCommand(COMMAND_REFRESH, Bundle.EMPTY))
             .add(SessionCommand(COMMAND_LIKE, Bundle.EMPTY))
+            // 卡片切循环模式发的自定义动作；不登记的话车机之外的控制器会被直接拒绝
+            .add(SessionCommand(VivoMusicCardProtocol.ACTION_PLAY_MODE, Bundle.EMPTY))
             .build()
         val playerCommands = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
             .add(Player.COMMAND_SEEK_TO_NEXT)
@@ -54,8 +61,27 @@ class MediaSessionCallback(
         customCommand: SessionCommand,
         args: Bundle
     ): ListenableFuture<SessionResult> {
-        if (customCommand.customAction == COMMAND_LIKE) {
-            onToggleLike()
+        when (customCommand.customAction) {
+            COMMAND_LIKE -> onToggleLike()
+            VivoMusicCardProtocol.ACTION_PLAY_MODE -> {
+                val loopMode = args.getInt(VivoMusicCardProtocol.KEY_LOOP_MODE)
+                if (loopMode != 0) onLoopModeChange(loopMode)
+            }
+        }
+        return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+    }
+
+    /**
+     * vivo 卡片用平台 `setRating(Rating.newHeartRating(...))` 表达红心。
+     * 只处理「已评分的心形」；其它评分（星标 / 百分比）不是本 App 的概念，原样忽略。
+     */
+    override fun onSetRating(
+        session: MediaSession,
+        controller: MediaSession.ControllerInfo,
+        rating: androidx.media3.common.Rating
+    ): ListenableFuture<SessionResult> {
+        if (rating is HeartRating) {
+            onSetLiked(rating.isHeart)
         }
         return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
     }

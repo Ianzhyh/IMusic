@@ -32,7 +32,13 @@ data class SearchUiState(
     val albums: List<AlbumPreview> = emptyList(),
     val searchType: SearchType = SearchType.SONG,
     val error: String? = null,
-    val searchHistory: List<String> = emptyList()
+    val searchHistory: List<String> = emptyList(),
+    /** 热搜词：空搜索页展示，来自 QQ 音乐热搜接口。 */
+    val hotWords: List<String> = emptyList(),
+    /** 输入联想：用户还在输入、尚未提交搜索时展示。 */
+    val suggestions: List<String> = emptyList(),
+    /** 是否已经提交过搜索（提交后不再显示联想，改显示结果）。 */
+    val submitted: Boolean = false
 )
 
 @HiltViewModel
@@ -42,12 +48,14 @@ class SearchViewModel @Inject constructor(
 ) : ViewModel() {
     companion object {
         private const val SEARCH_DEBOUNCE_MS = 500L
+        private const val SUGGEST_DEBOUNCE_MS = 220L
     }
 
     private val _uiState = MutableStateFlow(SearchUiState())
     val uiState: StateFlow<SearchUiState> = _uiState.asStateFlow()
 
     private var searchJob: Job? = null
+    private var suggestionJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -55,10 +63,54 @@ class SearchViewModel @Inject constructor(
                 _uiState.update { it.copy(searchHistory = history) }
             }
         }
+        loadHotWords()
+    }
+
+    /** 热搜词只在进入搜索页时拉一次；失败就保持空列表，不阻塞搜索。 */
+    private fun loadHotWords() {
+        viewModelScope.launch {
+            val words = try {
+                searchProtocol.hotSearchWords()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("SearchViewModel", "hotSearchWords failed", e)
+                emptyList()
+            }
+            _uiState.update { it.copy(hotWords = words) }
+        }
     }
 
     fun updateQuery(query: String) {
-        _uiState.update { it.copy(query = query) }
+        _uiState.update { it.copy(query = query, submitted = false) }
+        scheduleSuggestions(query)
+    }
+
+    /**
+     * 输入联想：停止输入 220ms 后才请求，避免每个按键打一次接口；
+     * 词太短（1 个字符）也照样请求，QQ 音乐同样会给结果。
+     */
+    private fun scheduleSuggestions(query: String) {
+        suggestionJob?.cancel()
+        if (query.isBlank()) {
+            _uiState.update { it.copy(suggestions = emptyList()) }
+            return
+        }
+        suggestionJob = viewModelScope.launch {
+            delay(SUGGEST_DEBOUNCE_MS)
+            val result = try {
+                searchProtocol.suggestions(query)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("SearchViewModel", "suggestions failed: $query", e)
+                emptyList()
+            }
+            // 请求返回时用户可能已经继续输入或已提交搜索
+            if (_uiState.value.query == query && !_uiState.value.submitted) {
+                _uiState.update { it.copy(suggestions = result) }
+            }
+        }
     }
 
     /** 切换搜索类型；若已有查询词则立即按新类型重搜。 */
@@ -82,7 +134,8 @@ class SearchViewModel @Inject constructor(
     }
 
     fun search(query: String) {
-        _uiState.update { it.copy(query = query) }
+        _uiState.update { it.copy(query = query, submitted = true, suggestions = emptyList()) }
+        suggestionJob?.cancel()
         searchJob?.cancel()
         if (query.isBlank()) {
             clearResults()

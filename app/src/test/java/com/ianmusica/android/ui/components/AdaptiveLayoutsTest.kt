@@ -85,4 +85,27 @@ class AdaptiveLayoutsTest {
         assertEquals(20, expanded)
         assertEquals(580, TabletModalSheetMaxWidthDp)
     }
+
+    @Test
+    fun `tabletGridColumns 按内容可用宽度分级且不会让卡片无限拉大`() {
+        assertEquals(2, tabletGridColumns(320))
+        assertEquals(3, tabletGridColumns(600))
+        assertEquals(3, tabletGridColumns(899))
+        assertEquals(4, tabletGridColumns(900))
+        assertEquals(4, tabletGridColumns(1199))
+        assertEquals(5, tabletGridColumns(1200))
+        assertEquals(5, tabletGridColumns(1600))
+        // 卡片宽度上限必须远小于大屏单列自然宽度，否则等于没封顶（纯拉伸）
+        assertTrue(TabletGridCardMaxWidthDp <= 260)
+    }
+
+    @Test
+    fun `tabletGridColumns 对宽度单调不减`() {
+        var previous = tabletGridColumns(320)
+        for (width in 320..2000 step 40) {
+            val current = tabletGridColumns(width)
+            assertTrue("width=$width 时列数从 $previous 降到 $current", current >= previous)
+            previous = current
+        }
+    }
 }

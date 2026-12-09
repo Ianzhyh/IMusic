@@ -5,6 +5,7 @@ import com.ianmusica.android.domain.AlbumArtistRepository
 import com.ianmusica.android.domain.AlbumDetail
 import com.ianmusica.android.domain.AlbumPreview
 import com.ianmusica.android.domain.ArtistDetail
+import com.ianmusica.android.domain.ArtistPreview
 import com.ianmusica.android.domain.ArtistWikiFact
 import com.ianmusica.android.domain.ArtistWikiSection
 import com.ianmusica.android.domain.Song
@@ -150,6 +151,52 @@ class AlbumArtistProtocol @Inject constructor(
     }
 
     // ------------------------------------------------------------ musics.fcg
+
+    /**
+     * 相似歌手（`music.SimilarSingerSvr.GetSimilarSingerList`）。
+     *
+     * 歌手页底部推荐用；接口按 singer mid 返回头像与名字，头像取 `singerPic`，
+     * 没有时按 mid 拼官方图床地址。
+     */
+    override suspend fun getSimilarArtists(singermid: String, limit: Int): List<ArtistPreview> =
+        withContext(Dispatchers.IO) {
+            if (singermid.isEmpty()) return@withContext emptyList()
+            runCatching {
+                val payload = JSONObject().apply {
+                    put("comm", jsonParser.buildCommJson(ct = 24, cv = 4747474))
+                    put("similar", JSONObject().apply {
+                        put("module", "music.SimilarSingerSvr")
+                        put("method", "GetSimilarSingerList")
+                        put("param", JSONObject().apply {
+                            put("singerMid", singermid)
+                            put("number", limit.coerceIn(1, 30))
+                        })
+                    })
+                }
+                val data = transport.postSignedMusicu(payload)
+                    .optJSONObject("similar")?.optJSONObject("data")
+                val list = data?.optJSONArray("singerlist") ?: return@runCatching emptyList()
+                (0 until list.length()).mapNotNull { index ->
+                    val item = list.optJSONObject(index) ?: return@mapNotNull null
+                    val mid = item.optString("singerMid")
+                    if (mid.isBlank() || mid == singermid) return@mapNotNull null
+                    val name = item.optString("singerName").ifBlank {
+                        item.optString("singer_name")
+                    }
+                    if (name.isBlank()) return@mapNotNull null
+                    ArtistPreview(
+                        id = mid,
+                        name = name,
+                        coverUrl = QqCoverUrlUtils.upgradeCoverUrl(
+                            item.optString("singerPic").ifBlank { item.optString("singer_pic") },
+                            500,
+                        ).ifBlank { AlbumArtistJson.artistArtUrl(mid) },
+                    )
+                }.distinctBy { it.id }
+            }.onFailure {
+                Log.w(TAG, "getSimilarArtists 失败: $singermid", it)
+            }.getOrDefault(emptyList())
+        }
 
     private suspend fun fetchArtistDetailMusicu(singermid: String, fallbackName: String): ArtistDetail? {
         val payload = JSONObject().apply {

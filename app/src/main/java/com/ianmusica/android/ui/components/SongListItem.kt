@@ -1,4 +1,4 @@
-﻿package com.ianmusica.android.ui.components
+package com.ianmusica.android.ui.components
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -36,6 +36,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.ianmusica.android.ui.components.IanAsyncImage
+import com.ianmusica.android.ui.components.IanSmallArtworkLoadingSize
 import com.ianmusica.android.domain.Song
 import com.kyant.capsule.ContinuousRoundedRectangle
 import io.github.neoruaa.glasmio.core.LocalGlassColors
@@ -133,7 +135,8 @@ fun SongListItem(
                         size = 20.dp,
                     )
                     if (song.albumUrl.isNotBlank()) {
-                        AsyncImage(
+                        IanAsyncImage(
+                            loadingSize = IanSmallArtworkLoadingSize,
                             model = song.albumUrl,
                             contentDescription = null,
                             modifier = Modifier.fillMaxSize(),

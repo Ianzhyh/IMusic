@@ -1,4 +1,4 @@
-﻿package com.ianmusica.android.ui.library
+package com.ianmusica.android.ui.library
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.spring
@@ -42,6 +42,8 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.PlaylistItem
+import com.ianmusica.android.ui.components.IanAsyncImage
+import com.ianmusica.android.ui.components.IanSmallArtworkLoadingSize
 import com.ianmusica.android.ui.components.IanHomeRowHorizontalPadding
 import com.ianmusica.android.ui.components.SelectionBar
 import com.ianmusica.android.ui.components.SelectionBarButton
@@ -266,7 +268,8 @@ internal fun LibrarySongItem(
                     size = 20.dp,
                 )
                 if (item.albumUrl.isNotBlank()) {
-                    AsyncImage(
+                    IanAsyncImage(
+                        loadingSize = IanSmallArtworkLoadingSize,
                         model = item.albumUrl,
                         contentDescription = null,
                         modifier = Modifier.fillMaxSize(),

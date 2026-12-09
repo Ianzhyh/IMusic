@@ -69,6 +69,7 @@ import com.ianmusica.android.domain.CloudPlaylist
 import com.ianmusica.android.domain.PlaylistCard
 import com.ianmusica.android.domain.PlaylistItem
 import com.ianmusica.android.domain.Song
+import com.ianmusica.android.ui.components.IanAsyncImage
 import com.ianmusica.android.ui.components.AppToastManager
 import com.ianmusica.android.ui.components.ExpandableTopSearchOverlay
 import com.ianmusica.android.ui.components.expandableSearchSource
@@ -187,8 +188,11 @@ fun LibraryPage(
     onNavigateToDownloads: () -> Unit = {},
     onSleepTimerClick: () -> Unit = {},
     onClearCache: () -> Unit = {},
-    requestedSection: LibrarySection? = null,
-    requestedSectionNonce: Int = 0,
+    /** 当前打开的资料库子页（null=资料库首页）。由外层持有，侧边栏据此高亮对应项。 */
+    openedSection: LibrarySection? = null,
+    onOpenedSectionChange: (LibrarySection?) -> Unit = {},
+    /** 侧边栏直接切换子页时用交叉淡化，避免横向推入的切页动画。 */
+    fadeSectionTransition: Boolean = false,
     bottomPadding: Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
@@ -206,7 +210,6 @@ fun LibraryPage(
     val localLoading by localMusicViewModel.loading.collectAsStateWithLifecycle()
     val localPermissionGranted by localMusicViewModel.permissionGranted.collectAsStateWithLifecycle()
 
-    var openedSection by rememberSaveable { mutableStateOf<LibrarySection?>(null) }
     var subSearchQuery by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
     var subSearchActive by rememberSaveable { mutableStateOf(false) }
     var playlistFilterTab by rememberSaveable { mutableIntStateOf(0) } // 0=全部 1=自建 2=收藏
@@ -222,6 +225,22 @@ fun LibraryPage(
 
     val recentSelection = rememberSelectionState()
     val favoriteSelection = rememberSelectionState()
+
+    fun openSection(section: LibrarySection) {
+        subSearchQuery = TextFieldValue()
+        subSearchActive = false
+        recentSelection.exit()
+        favoriteSelection.exit()
+        onOpenedSectionChange(section)
+    }
+
+    fun closeSection() {
+        onOpenedSectionChange(null)
+        subSearchQuery = TextFieldValue()
+        subSearchActive = false
+        recentSelection.exit()
+        favoriteSelection.exit()
+    }
     val rootListState = rememberLazyListState()
     val collapseTopActions = rememberTopBarActionsCollapsed(rootListState)
     val focusManager = LocalFocusManager.current
@@ -235,21 +254,15 @@ fun LibraryPage(
     val surfaceBackground = if (colors.isDark) colors.groupedBackground else Color.White
 
     BackHandler(enabled = openedSection != null) {
-        openedSection = null
+        closeSection()
+    }
+
+    // 子页可能由侧边栏直接切换：每次切换都清掉子页搜索与多选，避免把上一页的状态带过来
+    LaunchedEffect(openedSection) {
         subSearchQuery = TextFieldValue()
         subSearchActive = false
         recentSelection.exit()
         favoriteSelection.exit()
-    }
-
-    LaunchedEffect(requestedSectionNonce) {
-        if (requestedSectionNonce > 0) {
-            subSearchQuery = TextFieldValue()
-            subSearchActive = false
-            recentSelection.exit()
-            favoriteSelection.exit()
-            openedSection = requestedSection
-        }
     }
 
     // 本地音乐权限状态监听
@@ -283,26 +296,11 @@ fun LibraryPage(
 
     val totalPlaylistsCount = customPlaylists.size + cloudCreatedPlaylists.size + cloudCollectedPlaylists.size
 
-    fun openSection(section: LibrarySection) {
-        subSearchQuery = TextFieldValue()
-        subSearchActive = false
-        recentSelection.exit()
-        favoriteSelection.exit()
-        openedSection = section
-    }
-
-    fun closeSection() {
-        openedSection = null
-        subSearchQuery = TextFieldValue()
-        subSearchActive = false
-        recentSelection.exit()
-        favoriteSelection.exit()
-    }
-
     IosPushAnimatedContent(
         targetState = openedSection,
         isForward = { initial, target -> initial == null && target != null },
         label = "LibraryHierarchyTransition",
+        fadeTransition = fadeSectionTransition,
         modifier = modifier,
     ) { activeSection ->
         if (activeSection == null) {
@@ -576,6 +574,10 @@ fun LibraryPage(
                                 },
                                 modifier = Modifier.weight(1f),
                             )
+                            // 平板：按画廊列数补齐空槽，避免两张引导卡被拉成全屏巨幅方块
+                            repeat((gridColumns - 2).coerceAtLeast(0)) {
+                                Spacer(Modifier.weight(1f))
+                            }
                         }
                     }
                 } else {
@@ -1166,7 +1168,7 @@ private fun LibraryArtworkTile(
                 .homeArtworkBorder(shape),
         ) {
             if (tile.coverUrl.isNotBlank()) {
-                AsyncImage(
+                IanAsyncImage(
                     model = tile.coverUrl,
                     contentDescription = null,
                     modifier = Modifier.fillMaxSize(),
@@ -1502,7 +1504,7 @@ private fun LazyListScope.cloudArtistsItems(
                     contentAlignment = Alignment.Center,
                 ) {
                     if (artist.avatarUrl.isNotBlank()) {
-                        AsyncImage(
+                        IanAsyncImage(
                             model = artist.avatarUrl,
                             contentDescription = null,
                             modifier = Modifier.fillMaxSize(),

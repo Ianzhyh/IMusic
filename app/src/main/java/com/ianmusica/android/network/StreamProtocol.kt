@@ -19,79 +19,105 @@ data class StreamResult(
 /**
  * 流媒体 URL 协议：构造多音质 filename（支持从 臻品母带 AI00 / 臻品全景声 Q001 / Hi-Res RS01 /
  * 无损 F000 / 极高 M800 / 较高 M500 / 标准 C400 自动降级瀑布流）并调用 vkey 接口取播放地址。
+ * 官方 vkey 拿不到地址时（未登录 / VIP 歌）交由 [QqMusicLinkResolver] 走 QQ 第三方解析兜底。
  * songmid→songId 缓存写入 [QQMusicJsonParser]，供歌词和云端收藏复用。
  */
 @Singleton
 class StreamProtocol @Inject constructor(
     private val transport: HttpTransport,
     private val appPreferences: AppPreferences,
-    private val jsonParser: QQMusicJsonParser
+    private val jsonParser: QQMusicJsonParser,
+    private val linkResolver: QqMusicLinkResolver
 ) {
     suspend fun getStreamUrl(songmid: String, mediaMid: String? = null): StreamResult = withContext(Dispatchers.IO) {
+        val targetQuality = AudioQuality.fromPrefKey(appPreferences.audioQualityStateFlow.value)
         try {
-            val uin = jsonParser.extractUin()
-            val authst = jsonParser.extractAuthst()
-            val guid = (System.currentTimeMillis() % 10000000000).toString()
-
-            val targetQualityStr = appPreferences.audioQualityStateFlow.value
-            val targetQuality = AudioQuality.fromPrefKey(targetQualityStr)
-
-            val detailResponse = transport.apiService.getPlaySingleSong(songmid)
-            val songData = detailResponse.data?.firstOrNull() ?: return@withContext StreamResult(null, targetQuality)
-            val resolvedMediaMid = songData.file?.mediaMid?.takeIf { it.isNotEmpty() } ?: mediaMid ?: songmid
-            songData.id?.let { jsonParser.cacheSongId(songmid, it) }
-            val songType = songData.type ?: 0
-
-            val allQualities = AudioQuality.ALL_QUALITIES_DESC
-            val qualityList = allQualities.filter { it.level <= targetQuality.level }
-
-            val songmidArr = JSONArray()
-            val filenameArr = JSONArray()
-            val songtypeArr = JSONArray()
-            for (quality in qualityList) {
-                songmidArr.put(songmid)
-                filenameArr.put("${quality.prefix}${resolvedMediaMid}.${quality.ext}")
-                songtypeArr.put(songType)
+            val loggedIn = jsonParser.isLoggedIn()
+            // 未登录：官方 vkey 必然拿不到 VIP 地址，先走第三方解析，减少一次无效请求
+            if (!loggedIn) {
+                linkResolver.resolve(songmid, targetQuality)?.let { return@withContext it }
             }
 
-            // 优先使用高阶音质兼容的 music.vkey.GetVkey.UrlGetVkey（需要登录态），无登录或失败回落 vkey.GetVkeyServer
-            val useHighTierModule = targetQuality.level > AudioQuality.LOSSLESS.level && authst.isNotEmpty()
-            val moduleName = if (useHighTierModule) "music.vkey.GetVkey" else "vkey.GetVkeyServer"
-            val methodName = if (useHighTierModule) "UrlGetVkey" else "CgiGetVkey"
+            val official = try {
+                officialStreamUrl(songmid, mediaMid, targetQuality)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("StreamProtocol", "official stream url failed", e)
+                null
+            }
+            if (official?.url != null) return@withContext official
+            if (!loggedIn) return@withContext official ?: StreamResult(null, targetQuality)
 
-            val result = requestVkey(
-                moduleName = moduleName,
-                methodName = methodName,
-                guid = guid,
-                uin = uin,
-                authst = authst,
-                songmidArr = songmidArr,
-                filenameArr = filenameArr,
-                songtypeArr = songtypeArr,
-                allQualities = allQualities,
-                targetQuality = targetQuality,
-            )
-            if (result.url != null || !useHighTierModule) return@withContext result
-
-            // 高阶模块未返回可用地址时自动回落经典 vkey.GetVkeyServer 通道，确保永不播不出
-            requestVkey(
-                moduleName = "vkey.GetVkeyServer",
-                methodName = "CgiGetVkey",
-                guid = guid,
-                uin = uin,
-                authst = authst,
-                songmidArr = songmidArr,
-                filenameArr = filenameArr,
-                songtypeArr = songtypeArr,
-                allQualities = allQualities,
-                targetQuality = targetQuality,
-            )
+            // 已登录但官方仍拿不到（例如非会员的 VIP 歌或官方接口异常）：兜底解析
+            linkResolver.resolve(songmid, targetQuality) ?: official ?: StreamResult(null, targetQuality)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e("StreamProtocol", "getStreamUrl error", e)
-            StreamResult(null, AudioQuality.LOSSLESS)
+            StreamResult(null, targetQuality)
         }
+    }
+
+    private suspend fun officialStreamUrl(
+        songmid: String,
+        mediaMid: String?,
+        targetQuality: AudioQuality,
+    ): StreamResult {
+        val uin = jsonParser.extractUin()
+        val authst = jsonParser.extractAuthst()
+        val guid = (System.currentTimeMillis() % 10000000000).toString()
+
+        val detailResponse = transport.apiService.getPlaySingleSong(songmid)
+        val songData = detailResponse.data?.firstOrNull() ?: return StreamResult(null, targetQuality)
+        val resolvedMediaMid = songData.file?.mediaMid?.takeIf { it.isNotEmpty() } ?: mediaMid ?: songmid
+        songData.id?.let { jsonParser.cacheSongId(songmid, it) }
+        val songType = songData.type ?: 0
+
+        val allQualities = AudioQuality.ALL_QUALITIES_DESC
+        val qualityList = allQualities.filter { it.level <= targetQuality.level }
+
+        val songmidArr = JSONArray()
+        val filenameArr = JSONArray()
+        val songtypeArr = JSONArray()
+        for (quality in qualityList) {
+            songmidArr.put(songmid)
+            filenameArr.put("${quality.prefix}${resolvedMediaMid}.${quality.ext}")
+            songtypeArr.put(songType)
+        }
+
+        // 优先使用高阶音质兼容的 music.vkey.GetVkey.UrlGetVkey（需要登录态），无登录或失败回落 vkey.GetVkeyServer
+        val useHighTierModule = targetQuality.level > AudioQuality.LOSSLESS.level && authst.isNotEmpty()
+        val moduleName = if (useHighTierModule) "music.vkey.GetVkey" else "vkey.GetVkeyServer"
+        val methodName = if (useHighTierModule) "UrlGetVkey" else "CgiGetVkey"
+
+        val result = requestVkey(
+            moduleName = moduleName,
+            methodName = methodName,
+            guid = guid,
+            uin = uin,
+            authst = authst,
+            songmidArr = songmidArr,
+            filenameArr = filenameArr,
+            songtypeArr = songtypeArr,
+            allQualities = allQualities,
+            targetQuality = targetQuality,
+        )
+        if (result.url != null || !useHighTierModule) return result
+
+        // 高阶模块未返回可用地址时自动回落经典 vkey.GetVkeyServer 通道，确保永不播不出
+        return requestVkey(
+            moduleName = "vkey.GetVkeyServer",
+            methodName = "CgiGetVkey",
+            guid = guid,
+            uin = uin,
+            authst = authst,
+            songmidArr = songmidArr,
+            filenameArr = filenameArr,
+            songtypeArr = songtypeArr,
+            allQualities = allQualities,
+            targetQuality = targetQuality,
+        )
     }
 
     private suspend fun requestVkey(

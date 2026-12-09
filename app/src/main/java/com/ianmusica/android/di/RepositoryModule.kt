@@ -4,10 +4,12 @@ import com.ianmusica.android.domain.AlbumArtistRepository
 import com.ianmusica.android.domain.PlaylistRepository
 import com.ianmusica.android.domain.QqLoginDataSource
 import com.ianmusica.android.domain.SearchRepository
+import com.ianmusica.android.domain.SongInsightRepository
 import com.ianmusica.android.network.AlbumArtistProtocol
 import com.ianmusica.android.network.PlaylistProtocol
 import com.ianmusica.android.network.QqLoginDataSourceImpl
 import com.ianmusica.android.network.SearchProtocol
+import com.ianmusica.android.network.SongInsightProtocol
 import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
@@ -36,4 +38,8 @@ abstract class RepositoryModule {
     @Binds
     @Singleton
     abstract fun bindCommentRepository(impl: com.ianmusica.android.network.CommentProtocol): com.ianmusica.android.domain.CommentRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindSongInsightRepository(impl: SongInsightProtocol): SongInsightRepository
 }

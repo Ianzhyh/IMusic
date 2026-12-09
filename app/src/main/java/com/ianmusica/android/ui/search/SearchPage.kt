@@ -1,10 +1,7 @@
 package com.ianmusica.android.ui.search
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.SnapPosition
@@ -19,18 +16,19 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -48,7 +46,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -61,12 +58,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -80,7 +74,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -89,6 +82,7 @@ import com.ianmusica.android.domain.AlbumPreview
 import com.ianmusica.android.domain.ArtistPreview
 import com.ianmusica.android.domain.PlaylistPreview
 import com.ianmusica.android.domain.Song
+import com.ianmusica.android.ui.components.IanAsyncImage
 import com.ianmusica.android.ui.components.IanHomeCardSpacing
 import com.ianmusica.android.ui.components.IanHomeRowHorizontalPadding
 import com.ianmusica.android.ui.components.IanMiniPlayerHeight
@@ -115,12 +109,14 @@ import io.github.neoruaa.glasmio.glass.GlassSurfaceStyle
 import io.github.neoruaa.glasmio.glass.LocalGlassSurfaceStyle
 import io.github.neoruaa.glasmio.glass.LocalIosToolbarActionGroup
 import io.github.neoruaa.glasmio.glass.rememberSharedGlassBackdrop
+import io.github.neoruaa.glasmio.glass.render.Backdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
 import io.github.neoruaa.glasmio.glass.trackBackdropPosition
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.icons.SfSymbol
+import io.github.neoruaa.glasmio.scaffold.LocalGlasmioSidebarInsets
 import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalContentPadding
 import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalEdgeToEdge
 import io.github.neoruaa.glasmio.ui.GlasmioButton
@@ -129,10 +125,10 @@ import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
 import io.github.neoruaa.glasmio.ui.GlasmioIconButton
 import io.github.neoruaa.glasmio.ui.GlasmioListRow
 import io.github.neoruaa.glasmio.ui.GlasmioSegmentedControl
+import io.github.neoruaa.glasmio.ui.GlasmioTabBarDefaults
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.launch
 
 private data class SearchExploreCategory(
     val label: String,
@@ -179,19 +175,20 @@ fun SearchPage(
     searchBarRestBottomPadding: Dp = 20.dp,
     /** 当前是否正在展示位于悬浮搜索栏正上方的 MiniPlayer。 */
     hasMiniPlayerAbove: Boolean = false,
+    /** MiniPlayer 实际高度（手机 44dp / 平板 LandscapeMiniPlayer 58dp），用于列表尾部预留。 */
+    miniPlayerHeight: Dp = IanMiniPlayerHeight,
     modifier: Modifier = Modifier,
 ) {
     val searchTitle = stringResource(R.string.nav_search)
     val categoriesHint = stringResource(R.string.search_hint)
     val clearText = stringResource(R.string.action_clear)
     val historyTitle = stringResource(R.string.search_history)
+    val hotTitle = stringResource(R.string.search_hot_words)
     val retryText = stringResource(R.string.action_retry)
     val noResultsText = stringResource(R.string.search_no_results)
     val colors = LocalGlassColors.current
-    val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    val scope = rememberCoroutineScope()
     val widthSizeClass = rememberWindowWidthSizeClass()
     val useTabletLayout = shouldUseTabletLayout(widthSizeClass)
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
@@ -202,17 +199,9 @@ fun SearchPage(
     val focusRequester = remember { FocusRequester() }
     var queryField by remember { mutableStateOf(TextFieldValue(uiState.query, TextRange(uiState.query.length))) }
 
-    // 入场 Q 弹水滴弹簧展开动效：从底栏右侧搜索球方向（TransformOrigin(1f, 0.5f)）弹性舒展为悬浮搜索条
-    // 延后 180ms 再拉起软键盘，避免 IME 窗口动画与展开弹簧首帧抢占主线程造成卡顿
-    val expandProgress = remember { Animatable(0f) }
-    LaunchedEffect(Unit) {
-        launch {
-            expandProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = SpringPresets.liquidDroplet(),
-            )
-        }
-        if (uiState.query.isBlank()) {
+    // 平板顶部搜索栏自动聚焦（手机端由 MainScreen overlay 的 PhoneFloatingSearchBarOverlay 统一驱动与底栏形变）
+    LaunchedEffect(useTabletLayout) {
+        if (useTabletLayout && uiState.query.isBlank()) {
             delay(180L)
             runCatching {
                 focusRequester.requestFocus()
@@ -238,24 +227,18 @@ fun SearchPage(
             }
     }
 
-    fun closeSearchSmoothly() {
+    fun closeTabletSearch() {
         focusManager.clearFocus()
         keyboard?.hide()
-        scope.launch {
-            expandProgress.animateTo(
-                targetValue = 0f,
-                animationSpec = spring(dampingRatio = 0.9f, stiffness = 560f),
-            )
-            onBack()
-        }
+        onBack()
     }
 
-    BackHandler {
+    BackHandler(enabled = useTabletLayout) {
         if (uiState.query.isNotBlank()) {
             queryField = TextFieldValue("")
             onQueryChange("")
         } else {
-            closeSearchSmoothly()
+            closeTabletSearch()
         }
     }
 
@@ -269,31 +252,58 @@ fun SearchPage(
         onSearch(trimmed)
     }
 
-    // 底部悬浮搜索条专用三层光学背板：独立采样搜索页滚动内容，杜绝自采样
+    // 平板顶部固定搜索栏专用光学背板（手机端悬浮搜索条挂载在 MainScreen overlay 层直接采样 bottomControlsBackdrop，
+    // 手机端跳过内部二次 LayerBackdrop 录制，省去整屏离屏拷贝开销）
     val pageBackdrop = rememberLayerBackdrop()
     val pageCanvas = if (colors.isDark) colors.groupedBackground else Color.White
     val baseBackdrop = rememberCanvasBackdrop { drawRect(pageCanvas) }
     val floatingBarBackdrop = rememberSharedGlassBackdrop(baseBackdrop, pageBackdrop)
 
-    // WindowInsets.ime 仅在布局期 offset 与列表末尾占位中消费，杜绝键盘动画期间整页高频重组
-    val imeInsets = WindowInsets.ime
-    var floatingBarHeight by remember { mutableStateOf(50.dp) }
-    val miniPlayerReserve = if (hasMiniPlayerAbove) IanMiniPlayerHeight + 10.dp else 0.dp
-    val listBottomPadding = floatingBarHeight + searchBarRestBottomPadding + miniPlayerReserve + 16.dp
+    val miniPlayerReserve = if (hasMiniPlayerAbove) miniPlayerHeight + 10.dp else 0.dp
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    // 平板顶部自上而下：状态栏 → TabBar（6dp + 44dp）→ 搜索胶囊（50dp）→ 列表；
+    // 手机：没有顶栏按钮，大标题直接贴着状态栏下方，不再吃 GlasmioPinnedPage 预留的 62dp 工具条。
+    val tabletTabBarReserve = 6.dp + GlasmioTabBarDefaults.Height
+    val tabletSearchBarTopGap = 10.dp
+    val tabletSearchBarHeight = PhoneSearchBarExpandedHeight
+    val tabletSearchBarTop = statusBarTop + tabletTabBarReserve + tabletSearchBarTopGap
+    val listTopPadding = if (useTabletLayout) {
+        tabletSearchBarTop + tabletSearchBarHeight + 12.dp
+    } else {
+        statusBarTop + 20.dp
+    }
+    // 平板：搜索输入框固定在页面顶部，不再使用底部悬浮条，列表尾部也不再预留悬浮条高度
+    val listBottomPadding = if (useTabletLayout) {
+        searchBarRestBottomPadding + miniPlayerReserve + 16.dp
+    } else {
+        PhoneSearchBarExpandedHeight + searchBarRestBottomPadding + miniPlayerReserve + 16.dp
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .layerBackdrop(pageBackdrop)
-                .trackBackdropPosition(pageBackdrop),
+                .then(
+                    if (useTabletLayout) {
+                        Modifier
+                            .layerBackdrop(pageBackdrop)
+                            .trackBackdropPosition(pageBackdrop)
+                    } else {
+                        Modifier
+                    },
+                ),
         ) {
             IanPinnedListPage(
                 title = searchTitle,
+                // 平板顶部已被固定搜索胶囊占据，不再重复渲染大标题/折叠标题
+                showsLargeTitle = !useTabletLayout,
+                forceLargeTitle = !useTabletLayout,
+                collapsedTitle = if (useTabletLayout) "" else searchTitle,
                 listState = listState,
                 bottomPadding = listBottomPadding,
                 horizontalContentPadding = 0.dp,
                 largeTitleHorizontalPadding = horizontalPadding,
+                contentTopPadding = listTopPadding,
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 backgroundColor = pageCanvas,
                 registerBottomBarViewport = false,
@@ -340,7 +350,41 @@ fun SearchPage(
                         }
                     }
 
-                    // ── 2. 热门推荐（真实 QQ 音乐精选歌单横滑画廊）──
+                    // ── 2. 热搜（QQ 音乐热搜接口，点一下直接搜）──
+                    if (uiState.hotWords.isNotEmpty()) {
+                        item(key = "hot-header", contentType = "section_header") {
+                            Text(
+                                text = hotTitle,
+                                style = IosTypography.title2,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.content,
+                                modifier = Modifier.padding(horizontal = horizontalPadding),
+                            )
+                        }
+                        item(key = "hot-group", contentType = "hot_group") {
+                            GlasmioGroupedList(
+                                modifier = Modifier.padding(horizontal = horizontalPadding),
+                            ) {
+                                uiState.hotWords.take(8).forEachIndexed { index, word ->
+                                    GlasmioListRow(
+                                        title = word,
+                                        showTopSeparator = index > 0,
+                                        leading = {
+                                            Text(
+                                                text = "${index + 1}",
+                                                style = IosTypography.subheadline,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (index < 3) colors.accent else colors.secondaryContent,
+                                            )
+                                        },
+                                        onClick = { submitQuery(word) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // ── 3. 热门推荐（真实 QQ 音乐精选歌单横滑画廊）──
                     if (recommendedPlaylists.isNotEmpty()) {
                         item(key = "popular-title", contentType = "section_header") {
                             Text(
@@ -417,7 +461,43 @@ fun SearchPage(
                             }
                         }
                     }
+                } else if (!uiState.submitted) {
+                    // ── 输入联想：仍在输入、未提交搜索时只展示联想词，点一下直接搜 ──
+                    // 此时不渲染「单曲/歌手/专辑」分段控件，也不渲染任何结果/空态
+                    if (uiState.suggestions.isEmpty()) {
+                        item(key = "search-suggest-empty", contentType = "empty") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(120.dp)
+                                    .padding(horizontal = 32.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.search_suggest_hint),
+                                    style = IosTypography.subheadline,
+                                    color = colors.secondaryContent,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        }
+                    }
+                    item(key = "search-suggestions", contentType = "suggestion_group") {
+                        GlasmioGroupedList(
+                            modifier = Modifier.padding(horizontal = horizontalPadding),
+                        ) {
+                            uiState.suggestions.forEachIndexed { index, suggestion ->
+                                GlasmioListRow(
+                                    title = suggestion,
+                                    systemName = "magnifyingglass",
+                                    showTopSeparator = index > 0,
+                                    onClick = { submitQuery(suggestion) },
+                                )
+                            }
+                        }
+                    }
                 } else {
+                    // ── 已提交搜索：分段控件 + 结果 ──
                     item(key = "search-types", contentType = "search_seg") {
                         GlasmioSegmentedControl(
                             items = listOf(
@@ -542,136 +622,158 @@ fun SearchPage(
             }
         }
 
-        // ── 底部悬浮液态玻璃搜索栏（静止 8dp 清爽不粘连，长按/按压才触发水滴粘连 + 零重组 120fps 上浮）──
-        CompositionLocalProvider(
-            LocalIosToolbarActionGroup provides null,
-            LocalGlassSurfaceStyle provides GlassSurfaceStyle.Navigation,
-        ) {
-            BottomNavigationContact(
+        // ── 平板顶部固定搜索栏（手机端悬浮搜索栏由 MainScreen overlay 层的 PhoneFloatingSearchBarOverlay 承载，与底栏同步形变）──
+        if (useTabletLayout) {
+            TabletSearchBar(
+                queryField = queryField,
+                onQueryChange = { next ->
+                    queryField = next
+                    onQueryChange(next.text)
+                },
+                onSubmit = { submitQuery(queryField.text) },
+                onClear = {
+                    queryField = TextFieldValue("")
+                    onQueryChange("")
+                    runCatching {
+                        focusRequester.requestFocus()
+                        keyboard?.show()
+                    }
+                },
+                onClose = ::closeTabletSearch,
+                placeholder = categoriesHint,
+                clearText = clearText,
+                closeText = stringResource(R.string.action_cancel),
+                focusRequester = focusRequester,
+                horizontalPadding = horizontalPadding,
                 backdrop = floatingBarBackdrop,
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .widthIn(max = 720.dp)
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = searchBarRestBottomPadding)
-                    .offset {
-                        val imePx = imeInsets.getBottom(this)
-                        val liftPx = if (imePx > 0) {
-                            (imePx + 10.dp.roundToPx() - searchBarRestBottomPadding.roundToPx()).coerceAtLeast(0)
-                        } else 0
-                        IntOffset(0, -liftPx)
-                    }
-                    .onSizeChanged { floatingBarHeight = with(density) { it.height.toDp() } }
-                    .graphicsLayer {
-                        val rawProgress = expandProgress.value
-                        val progress = rawProgress.coerceIn(0f, 1f)
-                        val bounce = rawProgress - progress
-                        val scaleXFactor = (0.24f + 0.76f * progress + 0.20f * bounce).coerceIn(0.24f, 1.04f)
-                        val scaleYFactor = (0.86f + 0.14f * progress - 0.16f * bounce).coerceIn(0.84f, 1.05f)
-                        transformOrigin = TransformOrigin(1f, 0.5f)
-                        scaleX = scaleXFactor
-                        scaleY = scaleYFactor
-                        alpha = (progress * 1.4f).coerceIn(0f, 1f)
-                        translationY = (1f - progress) * 18.dp.toPx()
-                    },
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(LocalGlasmioSidebarInsets.current)
+                    .padding(top = tabletSearchBarTop),
+            )
+        }
+    }
+}
+
+/**
+ * 平板布局顶部固定搜索栏：手机端「展开态搜索胶囊 + 右侧独立圆球」的顶部版本。
+ *
+ * 与手机底部悬浮胶囊共用同一份输入状态（[TextFieldValue]）、焦点请求器与提交逻辑，
+ * 右侧圆球是关闭/返回（对齐手机端 ✕），而不是再放一个放大镜。
+ */
+@Composable
+private fun TabletSearchBar(
+    queryField: TextFieldValue,
+    onQueryChange: (TextFieldValue) -> Unit,
+    onSubmit: () -> Unit,
+    onClear: () -> Unit,
+    onClose: () -> Unit,
+    placeholder: String,
+    clearText: String,
+    closeText: String,
+    focusRequester: FocusRequester,
+    horizontalPadding: Dp,
+    backdrop: Backdrop,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalGlassColors.current
+    CompositionLocalProvider(
+        LocalIosToolbarActionGroup provides null,
+        LocalGlassSurfaceStyle provides GlassSurfaceStyle.Navigation,
+    ) {
+        BottomNavigationContact(
+            backdrop = backdrop,
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(horizontal = horizontalPadding),
+        ) {
+            GlassSurface(
+                emphasis = GlassEmphasis.Regular,
+                style = GlassSurfaceStyle.Navigation,
+                shape = Capsule(),
+                backdrop = backdrop,
+                nativeNavigationFlex = true,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(50.dp),
             ) {
-                GlassSurface(
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .height(50.dp),
-                    shape = Capsule(),
-                    style = GlassSurfaceStyle.Navigation,
-                    backdrop = floatingBarBackdrop,
-                    nativeNavigationFlex = true,
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        SfIcon(
-                            symbol = SfSymbol.Search,
-                            contentDescription = null,
-                            tint = colors.secondaryContent,
-                            size = 18.dp,
-                        )
-                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                            BasicTextField(
-                                value = queryField,
-                                onValueChange = { next ->
-                                    queryField = next
-                                    onQueryChange(next.text)
-                                },
-                                singleLine = true,
-                                textStyle = IosTypography.body.copy(color = colors.content),
-                                cursorBrush = SolidColor(colors.accent),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions = KeyboardActions(onSearch = { submitQuery(queryField.text) }),
-                                decorationBox = { inner ->
-                                    if (queryField.text.isEmpty()) {
-                                        Text(
-                                            text = categoriesHint,
-                                            style = IosTypography.body,
-                                            color = colors.secondaryContent,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    inner()
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .focusRequester(focusRequester),
-                            )
-                        }
-                        LiquidDropletPresence(
-                            visible = queryField.text.isNotEmpty(),
-                            expandFromEnd = true,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(24.dp)
-                                    .clip(CircleShape)
-                                    .clickable(role = Role.Button) {
-                                        queryField = TextFieldValue("")
-                                        onQueryChange("")
-                                        runCatching {
-                                            focusRequester.requestFocus()
-                                            keyboard?.show()
-                                        }
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                SfIcon(
-                                    systemName = "xmark.circle.fill",
-                                    contentDescription = clearText,
-                                    tint = colors.tertiaryContent,
-                                    size = 18.dp,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Spacer(Modifier.width(SpringPresets.LiquidContactRestingGap))
-
-                GlasmioIconButton(
-                    onClick = ::closeSearchSmoothly,
-                    size = 50.dp,
-                    backdrop = floatingBarBackdrop,
-                    style = GlassSurfaceStyle.Navigation,
-                    nativeNavigationFlex = true,
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     SfIcon(
-                        symbol = SfSymbol.Close,
-                        contentDescription = stringResource(R.string.action_cancel),
-                        tint = colors.content,
+                        symbol = SfSymbol.Search,
+                        contentDescription = null,
+                        tint = colors.secondaryContent,
                         size = 18.dp,
                     )
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        BasicTextField(
+                            value = queryField,
+                            onValueChange = onQueryChange,
+                            singleLine = true,
+                            textStyle = IosTypography.body.copy(color = colors.content),
+                            cursorBrush = SolidColor(colors.accent),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
+                            decorationBox = { inner ->
+                                if (queryField.text.isEmpty()) {
+                                    Text(
+                                        text = placeholder,
+                                        style = IosTypography.body,
+                                        color = colors.secondaryContent,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                inner()
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(focusRequester),
+                        )
+                    }
+                    LiquidDropletPresence(
+                        visible = queryField.text.isNotEmpty(),
+                        expandFromEnd = true,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .clickable(role = Role.Button, onClick = onClear),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            SfIcon(
+                                systemName = "xmark.circle.fill",
+                                contentDescription = clearText,
+                                tint = colors.tertiaryContent,
+                                size = 18.dp,
+                            )
+                        }
+                    }
                 }
+            }
+
+            Spacer(Modifier.width(SpringPresets.LiquidContactRestingGap))
+
+            // 右侧独立圆球：关闭/返回（与手机端「搜索胶囊 ↔ ✕ 球」同构）
+            GlasmioIconButton(
+                onClick = onClose,
+                size = 50.dp,
+                backdrop = backdrop,
+                style = GlassSurfaceStyle.Navigation,
+                nativeNavigationFlex = true,
+            ) {
+                SfIcon(
+                    symbol = SfSymbol.Close,
+                    contentDescription = closeText,
+                    tint = colors.content,
+                    size = 18.dp,
+                )
             }
         }
     }
@@ -837,7 +939,7 @@ private fun ArtistResultRow(
             ) {
                 SfIcon(SfSymbol.PersonFilled, null, tint = colors.secondaryContent.copy(alpha = 0.45f), size = 22.dp)
                 if (artist.coverUrl.isNotBlank()) {
-                    AsyncImage(
+                    IanAsyncImage(
                         model = artist.coverUrl,
                         contentDescription = null,
                         modifier = Modifier.fillMaxSize(),
@@ -910,7 +1012,7 @@ private fun AlbumResultRow(
             ) {
                 SfIcon(SfSymbol.MusicNote, null, tint = colors.secondaryContent.copy(alpha = 0.45f), size = 20.dp)
                 if (album.coverUrl.isNotBlank()) {
-                    AsyncImage(
+                    IanAsyncImage(
                         model = album.coverUrl,
                         contentDescription = null,
                         modifier = Modifier.fillMaxSize(),

@@ -36,7 +36,7 @@ class SearchProtocolTest {
         mockApiService = mockk()
         mockTransport = mockk()
         every { mockTransport.apiService } returns mockApiService
-        searchProtocol = SearchProtocol(mockTransport)
+        searchProtocol = SearchProtocol(mockTransport, mockk(relaxed = true))
     }
 
     /** 5 参形式的打桩（type 默认 null = 不传 t）。 */

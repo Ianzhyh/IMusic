@@ -307,6 +307,7 @@ fun TopBarPillMoreMenuSlot(
     modifier: Modifier = Modifier,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    var fastDismissClose by remember { mutableStateOf(false) }
     val menuAnchor = rememberGlasmioMenuAnchorState()
     val rightTargetBounds = LocalTopBarRightMenuTargetBounds.current
     val tracker = LocalTopBarMenuTracker.current
@@ -322,9 +323,12 @@ fun TopBarPillMoreMenuSlot(
     }
 
     fun setMenuExpanded(next: Boolean) {
-        if (next && !sessionAcquired) {
-            sessionAcquired = true
-            tracker?.acquireSession()
+        if (next) {
+            fastDismissClose = false
+            if (!sessionAcquired) {
+                sessionAcquired = true
+                tracker?.acquireSession()
+            }
         }
         expanded = next
     }
@@ -333,6 +337,7 @@ fun TopBarPillMoreMenuSlot(
         expanded = expanded,
         onExpandedChange = ::setMenuExpanded,
         onClosed = {
+            fastDismissClose = false
             if (sessionAcquired) {
                 sessionAcquired = false
                 tracker?.releaseSession()
@@ -343,6 +348,7 @@ fun TopBarPillMoreMenuSlot(
         backdrop = backdrop,
         menuAnchorState = menuAnchor,
         externalAnchorBounds = rightTargetBounds,
+        dismissFastOnClose = fastDismissClose,
         anchor = { onOpen ->
             GlasmioIconButton(
                 onClick = onOpen,
@@ -359,20 +365,20 @@ fun TopBarPillMoreMenuSlot(
         onNavigateToAccount?.let { openAccount ->
             GlasmioMenuItem(
                 title = stringResource(R.string.account_profile_title),
-                onClick = { close(); openAccount() },
+                onClick = { fastDismissClose = true; close(); openAccount() },
                 systemName = "person.crop.circle",
                 backdrop = menuBackdrop,
             )
         }
         GlasmioMenuItem(
             title = stringResource(R.string.settings_title),
-            onClick = { close(); onNavigateToSettings() },
+            onClick = { fastDismissClose = true; close(); onNavigateToSettings() },
             systemName = "gearshape",
             backdrop = menuBackdrop,
         )
         GlasmioMenuItem(
             title = stringResource(R.string.downloads_title),
-            onClick = { close(); onNavigateToDownloads() },
+            onClick = { fastDismissClose = true; close(); onNavigateToDownloads() },
             systemName = "arrow.down.circle",
             backdrop = menuBackdrop,
         )
@@ -516,13 +522,19 @@ fun TopBarMoreButton(
     size: Dp = 44.dp,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    var fastDismissClose by remember { mutableStateOf(false) }
 
     GlasmioMenu(
         expanded = expanded,
-        onExpandedChange = { expanded = it },
+        onExpandedChange = { next ->
+            if (next) fastDismissClose = false
+            expanded = next
+        },
+        onClosed = { fastDismissClose = false },
         itemCount = if (onNavigateToAccount != null) 5 else 4,
         modifier = modifier,
         backdrop = backdrop,
+        dismissFastOnClose = fastDismissClose,
         anchor = { onOpen ->
             GlasmioIconButton(
                 onClick = onOpen,
@@ -550,20 +562,20 @@ fun TopBarMoreButton(
         onNavigateToAccount?.let { openAccount ->
             GlasmioMenuItem(
                 title = stringResource(R.string.account_profile_title),
-                onClick = { close(); openAccount() },
+                onClick = { fastDismissClose = true; close(); openAccount() },
                 systemName = "person.crop.circle",
                 backdrop = menuBackdrop,
             )
         }
         GlasmioMenuItem(
             title = stringResource(R.string.settings_title),
-            onClick = { close(); onNavigateToSettings() },
+            onClick = { fastDismissClose = true; close(); onNavigateToSettings() },
             systemName = "gearshape",
             backdrop = menuBackdrop,
         )
         GlasmioMenuItem(
             title = stringResource(R.string.downloads_title),
-            onClick = { close(); onNavigateToDownloads() },
+            onClick = { fastDismissClose = true; close(); onNavigateToDownloads() },
             systemName = "arrow.down.circle",
             backdrop = menuBackdrop,
         )

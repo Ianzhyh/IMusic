@@ -50,6 +50,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.ianmusica.android.ui.components.IanAsyncImage
+import com.ianmusica.android.ui.components.IanSmallArtworkLoadingSize
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.PlaylistItem
 import com.kyant.capsule.ContinuousRoundedRectangle
@@ -269,7 +271,8 @@ private fun QueueRow(
                     size = 18.dp,
                 )
                 if (item.albumUrl.isNotBlank()) {
-                    AsyncImage(
+                    IanAsyncImage(
+                        loadingSize = IanSmallArtworkLoadingSize,
                         model = item.albumUrl,
                         contentDescription = null,
                         modifier = Modifier.fillMaxSize(),

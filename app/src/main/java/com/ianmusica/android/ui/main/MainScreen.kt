@@ -8,9 +8,10 @@ import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutLinearInEasing
-import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -19,11 +20,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -122,6 +120,7 @@ import com.ianmusica.android.ui.components.IanNavigationBarBottomMargin
 import com.ianmusica.android.ui.components.IanNavigationBarHeight
 import com.ianmusica.android.ui.components.IanNavigationBarSurfaceHeight
 import com.ianmusica.android.ui.components.IanNavigationViewportHost
+import com.ianmusica.android.ui.components.IanRouteTransitionKind
 import com.ianmusica.android.ui.components.LocalGlassBackdrop
 import com.ianmusica.android.ui.components.LocalPreviousTopBarSlotCount
 import com.ianmusica.android.ui.components.LocalIanNavigationViewportHost
@@ -132,12 +131,14 @@ import com.ianmusica.android.ui.components.QueueBottomSheet
 import com.ianmusica.android.ui.components.SleepTimerDialog
 import com.ianmusica.android.ui.components.SongActionsHost
 import com.ianmusica.android.ui.components.SongInfoBottomSheet
+import com.ianmusica.android.ui.components.SongRelationsBottomSheet
 import com.ianmusica.android.ui.components.SpringPresets
 import com.ianmusica.android.ui.components.prewarmMeshAlbum
 import com.ianmusica.android.ui.components.rememberIanNavigationScrollState
 import com.ianmusica.android.ui.components.rememberMiniPlayerChromeMotion
 import com.ianmusica.android.ui.components.rememberWindowWidthSizeClass
 import com.ianmusica.android.ui.components.shouldUseTabletLayout
+import com.ianmusica.android.ui.components.ianRouteTransform
 import com.ianmusica.android.ui.downloads.DownloadsPage
 import com.ianmusica.android.ui.downloads.DownloadsViewModel
 import com.ianmusica.android.ui.library.LibraryPage
@@ -152,8 +153,12 @@ import com.ianmusica.android.ui.listen.HomeUiState
 import com.ianmusica.android.ui.listen.HomeViewModel
 import com.ianmusica.android.ui.listen.ListenNowPage
 import com.ianmusica.android.ui.listen.OnlinePlaylistDetailPage
+import com.ianmusica.android.ui.search.PhoneFloatingSearchBarOverlay
+import com.ianmusica.android.ui.search.PhoneSearchBarExpandedHeight
+import com.ianmusica.android.ui.search.PhoneSearchBarImeGap
 import com.ianmusica.android.ui.search.SearchPage
 import com.ianmusica.android.ui.search.SearchViewModel
+import com.ianmusica.android.ui.search.computeSearchImeLiftPx
 import com.ianmusica.android.ui.settings.AccountProfilePage
 import com.ianmusica.android.ui.settings.SettingsPage
 import com.ianmusica.android.ui.settings.SettingsViewModel
@@ -185,9 +190,9 @@ import io.github.neoruaa.glasmio.ui.GlasmioSidebarToolbar
 import io.github.neoruaa.glasmio.ui.GlasmioTabBar
 import io.github.neoruaa.glasmio.ui.GlasmioTabBarDefaults
 import io.github.neoruaa.glasmio.ui.GlasmioTabItem
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
 @Composable
 fun MainScreen(
@@ -200,6 +205,7 @@ fun MainScreen(
     var showOptionsBottomSheet by rememberSaveable { mutableStateOf(false) }
     var showCommentSheet by rememberSaveable { mutableStateOf(false) }
     var showSongInfoSheet by rememberSaveable { mutableStateOf(false) }
+    var showRelationsSheet by rememberSaveable { mutableStateOf(false) }
     var showAddToPlaylistDialog by rememberSaveable { mutableStateOf<Song?>(null) }
     var showSleepTimerDialog by rememberSaveable { mutableStateOf(false) }
 
@@ -218,8 +224,28 @@ fun MainScreen(
     val keyboardController = LocalSoftwareKeyboardController.current
     var pendingTabletPlayerPanel by rememberSaveable { mutableStateOf(PlayerTabletRightPanel.LYRICS) }
     var tabletPlayerPanelNonce by rememberSaveable { mutableIntStateOf(0) }
-    var requestedLibrarySection by rememberSaveable { mutableStateOf<LibrarySection?>(null) }
-    var requestedLibrarySectionNonce by rememberSaveable { mutableIntStateOf(0) }
+    var librarySection by rememberSaveable { mutableStateOf<LibrarySection?>(null) }
+    // 记录最近停留的主 Tab：离线下载等非主 Tab 页面仍显示顶部导航条时，用它保持正确的选中项。
+    var lastMainTab by rememberSaveable { mutableStateOf<Screen>(Screen.Listen) }
+    // 侧边栏导航用交叉淡化：标记本次页面/子页切换是否由侧边栏发起
+    var sidebarNavigation by remember { mutableStateOf(false) }
+    var sidebarLibraryTransition by remember { mutableStateOf(false) }
+
+    // 侧边栏淡化是一次性的：动画结束后复位，后续返回/卡片跳转仍走正常 Push/Pop
+    LaunchedEffect(currentRoute, sidebarNavigation) {
+        if (sidebarNavigation) {
+            delay(350)
+            sidebarNavigation = false
+        }
+    }
+    LaunchedEffect(librarySection, sidebarLibraryTransition) {
+        if (sidebarLibraryTransition) {
+            delay(350)
+            sidebarLibraryTransition = false
+        }
+    }
+    // 离线下载 / 本地音乐保留顶部导航条：不再自动收起侧边栏，
+    // 侧边栏是否展开完全交给用户，形变会自己把顶部 bar 收进侧边栏。
     var sidebarSearchQuery by rememberSaveable { mutableStateOf("") }
     var sidebarLibraryExpanded by rememberSaveable { mutableStateOf(true) }
     var sidebarPlaylistsExpanded by rememberSaveable { mutableStateOf(true) }
@@ -231,22 +257,55 @@ fun MainScreen(
         onDispose { setStatusBarDark(null) }
     }
 
-    // 搜索页由 Compose 直接接管 WindowInsets.ime，避免 adjustResize 叠加双倍键盘高度导致悬浮搜索栏飞到屏幕中央
+    // ── 手机端搜索框 ↔ 搜索球 + 底栏侧推共用单一弹簧时钟（0f = 主底栏，1f = 展开搜索栏）──
+    val isSearchRoute = currentRoute is Screen.Search
+    val phoneSearchActive = isSearchRoute && !useTabletLayout
+    val searchMorphAnim = remember { Animatable(if (phoneSearchActive) 1f else 0f) }
+    val searchMorphState = remember(searchMorphAnim) { searchMorphAnim.asState() }
+    var searchEnteredFromMainTab by rememberSaveable { mutableStateOf(true) }
+    val isPhoneSearchMorphing by remember {
+        derivedStateOf {
+            !useTabletLayout && (
+                (phoneSearchActive && searchMorphAnim.value < 0.992f) ||
+                    (!phoneSearchActive && searchMorphAnim.value > 0.008f)
+                )
+        }
+    }
+    val showPhoneSearchOverlay by remember {
+        derivedStateOf { !useTabletLayout && (phoneSearchActive || searchMorphAnim.value > 0.008f) }
+    }
+    LaunchedEffect(phoneSearchActive, useTabletLayout) {
+        if (useTabletLayout) {
+            searchMorphAnim.snapTo(0f)
+        } else {
+            searchMorphAnim.animateTo(
+                targetValue = if (phoneSearchActive) 1f else 0f,
+                animationSpec = SpringPresets.searchMorph(),
+            )
+        }
+    }
+
+    // 搜索页（含退出收球与键盘滑落过渡期）由 Compose 独占消费 WindowInsets.ime：
+    // 1. 原始 softInputMode 仅在拿到 window 时记录一次，防止重启 effect 把 ADJUST_NOTHING 误记为原始值；
+    // 2. 退场动画期间维持 ADJUST_NOTHING，避免键盘尚未收完就切回 adjustResize 引发二次叠加或瞬移。
     val hostContext = LocalContext.current
     val activityWindow = remember(hostContext) { hostContext.findActivity()?.window }
-    val isSearchRoute = currentRoute is Screen.Search
-    DisposableEffect(activityWindow, isSearchRoute) {
+    val originalSoftInputMode = remember(activityWindow) {
+        activityWindow?.attributes?.softInputMode
+            ?: WindowManager.LayoutParams.SOFT_INPUT_ADJUST_UNSPECIFIED
+    }
+    val keepSearchAdjustNothing = isSearchRoute || isPhoneSearchMorphing
+    DisposableEffect(activityWindow, keepSearchAdjustNothing, originalSoftInputMode) {
         val window = activityWindow
-        val previousMode = window?.attributes?.softInputMode ?: WindowManager.LayoutParams.SOFT_INPUT_ADJUST_UNSPECIFIED
-        if (window != null && isSearchRoute) {
+        if (window != null && keepSearchAdjustNothing) {
             window.setSoftInputMode(
-                (previousMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST.inv()) or
+                (originalSoftInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST.inv()) or
                     WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING,
             )
         }
         onDispose {
-            if (window != null && isSearchRoute) {
-                window.setSoftInputMode(previousMode)
+            if (window != null && keepSearchAdjustNothing) {
+                window.setSoftInputMode(originalSoftInputMode)
             }
         }
     }
@@ -290,6 +349,10 @@ fun MainScreen(
 
     // 密度需在 Mini 播放器弹跳动画之前就绪（下方 LaunchedEffect 内的 dp→px 换算依赖它）
     val density = LocalDensity.current
+    // IME 抬升上界：键盘占满（分屏 / 悬浮窗）时悬浮控件也必须留在屏幕内
+    val screenHeightPx = with(density) { configuration.screenHeightDp.dp.roundToPx() }
+    // 底栏搜索球的真实窗口坐标（进出搜索页时用于紧凑态起跳精准衔接）
+    var searchOrbBoundsInWindow by remember { mutableStateOf<Rect?>(null) }
 
     // ── Mini 播放器 ↔ 全屏播放页统一连续液态形变进度（0f=收于 Mini 胶囊，1f=全屏展开）──
     val playerExpandAnim = remember { Animatable(if (isFullScreenPlayerOpen) 1f else 0f) }
@@ -341,8 +404,17 @@ fun MainScreen(
         this is Screen.Listen || this is Screen.Browse || this is Screen.Library ||
             (showSettingsTab && this is Screen.Settings)
 
+    LaunchedEffect(currentRoute) {
+        if (currentRoute.isBottomNavTab()) lastMainTab = currentRoute
+    }
+
     val showsBottomNav = currentRoute.isBottomNavTab() && !useTabletLayout
-    val showsTopTabs = currentRoute.isBottomNavTab() && useTabletLayout
+    // 离线下载 / 本地音乐与资料库子页一样保留顶部导航条；只有真正的详情页（歌手/专辑/歌单等）才没有。
+    // 搜索页在平板态同样保留 TabBar：顶部固定搜索胶囊排在 TabBar 之下，✕ 球只负责退出搜索。
+    val showsTopTabs = (currentRoute.isBottomNavTab() || currentRoute is Screen.Downloads ||
+        currentRoute is Screen.Search) && useTabletLayout
+    // 有顶部导航条的页面用 TabBar↔Sidebar 形变；没有顶部 bar 的详情页才用普通侧滑。
+    val sidebarCanMorphFromTopBar = showsTopTabs
     val activeMiniPlayerHeight = if (useTabletLayout) IanLandscapeMiniPlayerHeight else IanMiniPlayerHeight
     val hasMiniPlayer = playbackState.currentTitle.isNotBlank() && currentRoute.showsMiniPlayer
     val navigationScroll = rememberIanNavigationScrollState(
@@ -400,21 +472,22 @@ fun MainScreen(
 
     // MiniPlayer 基础底部锚点：
     // - 主 tab 页位于导航栏上方 8dp；
-    // - 搜索页位于底部悬浮搜索栏（50dp）正上方 10dp，WindowInsets.ime 仅在 MiniPlayer 布局期 offset 消费，
+    // - 手机搜索页位于底部悬浮搜索栏（50dp）正上方 10dp，WindowInsets.ime 仅在 MiniPlayer 布局期 offset 消费，
     //   避免全应用根节点 MainScreen 随输入法动画逐帧重组；
+    // - 平板搜索页的搜索胶囊固定在顶部，MiniPlayer 保持贴底安全区，不被抬高；
     // - 其余页面贴底安全区。
-    val searchBarHeight = 50.dp
-    val searchBarMiniGap = 10.dp
+    val searchBarHeight = PhoneSearchBarExpandedHeight
+    val searchBarMiniGap = PhoneSearchBarImeGap
     val imeInsets = WindowInsets.ime
 
     val targetMiniBaseBottom = when {
         showsBottomNav -> navigationBottomMargin + IanNavigationBarSurfaceHeight + IanNavigationBarBottomMargin
-        isSearchRoute -> navigationBottomMargin + searchBarHeight + searchBarMiniGap
+        isSearchRoute && !useTabletLayout -> navigationBottomMargin + searchBarHeight + searchBarMiniGap
         else -> navigationBottomMargin
     }
     val miniBaseBottom by animateDpAsState(
         targetValue = targetMiniBaseBottom,
-        animationSpec = spring(dampingRatio = 0.84f, stiffness = 380f),
+        animationSpec = spring(dampingRatio = 0.88f, stiffness = 560f),
         label = "MiniBaseBottom",
     )
 
@@ -446,6 +519,8 @@ fun MainScreen(
 
     val overlaySidebarOpen = useTabletLayout && adaptiveNavigation.sidebarExpanded && !isSplitSidebar
     BackHandler(enabled = isFullScreenPlayerOpen || overlaySidebarOpen || navBackStack.size > 1) {
+        // 返回永远走正常 Push/Pop，不能沿用上一次侧边栏的淡化标记
+        sidebarNavigation = false
         when {
             isFullScreenPlayerOpen -> isFullScreenPlayerOpen = false
             overlaySidebarOpen -> adaptiveNavigation.sidebarExpanded = false
@@ -462,8 +537,12 @@ fun MainScreen(
         }
     }
 
-    fun navigateTo(route: Screen) {
+    fun navigateTo(route: Screen, fromSidebar: Boolean = false) {
         if (route == currentRoute) return
+        if (route is Screen.Search) {
+            searchEnteredFromMainTab = currentRoute.isBottomNavTab()
+        }
+        sidebarNavigation = fromSidebar
         navBackStack = navBackStack + route
         currentRoute = route
     }
@@ -477,8 +556,9 @@ fun MainScreen(
         else -> null
     }
 
-    fun selectMainTab(route: Screen) {
+    fun selectMainTab(route: Screen, fromSidebar: Boolean = false) {
         if (route != currentRoute) {
+            sidebarNavigation = fromSidebar
             previousMainTabSlotCount = mainTabSlotCount(currentRoute)
         }
         val newStack = if (route == Screen.Listen) listOf(Screen.Listen) else listOf(Screen.Listen, route)
@@ -574,13 +654,25 @@ fun MainScreen(
             }
             val selectedTabKey: Screen = visibleBottomNavItems
                 .firstOrNull { it.route == currentRoute }?.route
-                ?: Screen.Listen
+                ?: lastMainTab
+
+            // 侧边栏里只有「我喜欢 / 最近播放 / 本地音乐」有子项；
+            // 歌单 / 专辑 / 歌手打开时仍高亮「资料库」主行，保证任何时候只亮一项。
+            val librarySectionHasSidebarRow = librarySection == LibrarySection.FAVORITES ||
+                librarySection == LibrarySection.RECENT ||
+                librarySection == LibrarySection.LOCAL
 
             GlasmioAdaptiveNavigationScaffold(
                 state = adaptiveNavigation,
                 layout = if (useTabletLayout) GlasmioNavigationLayout.TopTabs else GlasmioNavigationLayout.BottomBar,
-                sidebarEnabled = useTabletLayout && !isFullScreenPlayerOpen,
-                sidebarTransition = GlasmioSidebarTransition.Automatic,
+                // 侧栏常驻：Mini 播放器展开为全屏播放页时**不**禁用侧栏。
+                // 之前 `!isFullScreenPlayerOpen` 会让侧栏在展开瞬间被整体拆掉又重建（侧栏消失）。
+                sidebarEnabled = useTabletLayout,
+                sidebarTransition = if (sidebarCanMorphFromTopBar) {
+                    GlasmioSidebarTransition.Automatic
+                } else {
+                    GlasmioSidebarTransition.SplitView
+                },
                 extendContentUnderSidebar = true,
                 contentBackdrop = pageContentBackdrop,
                 modifier = Modifier.fillMaxSize(),
@@ -639,12 +731,22 @@ fun MainScreen(
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             visibleBottomNavItems.forEach { item ->
+                                val isLibraryRow = item.route == Screen.Library
                                 GlasmioSidebarRow(
                                     title = stringResource(item.titleRes),
                                     symbol = item.symbol,
-                                    selected = currentRoute == item.route,
+                                    selected = if (isLibraryRow) {
+                                        currentRoute == Screen.Library && !librarySectionHasSidebarRow
+                                    } else {
+                                        currentRoute == item.route
+                                    },
                                     onClick = {
-                                        selectMainTab(item.route)
+                                        // 侧边栏「资料库」主行回到资料库首页；顶部标签行为保持不变
+                                        if (isLibraryRow) {
+                                            librarySection = null
+                                            sidebarLibraryTransition = true
+                                        }
+                                        selectMainTab(item.route, fromSidebar = true)
                                         collapseOverlaySidebarIfNeeded()
                                     },
                                 )
@@ -658,23 +760,25 @@ fun MainScreen(
                                 GlasmioSidebarRow(
                                     title = stringResource(R.string.sidebar_favorites),
                                     symbol = SfSymbol.Heart,
-                                    selected = false,
+                                    selected = currentRoute == Screen.Library &&
+                                        librarySection == LibrarySection.FAVORITES,
                                     detail = favoriteSongs.size.takeIf { it > 0 }?.toString(),
                                     onClick = {
-                                        requestedLibrarySection = LibrarySection.FAVORITES
-                                        requestedLibrarySectionNonce++
-                                        selectMainTab(Screen.Library)
+                                        sidebarLibraryTransition = true
+                                        librarySection = LibrarySection.FAVORITES
+                                        selectMainTab(Screen.Library, fromSidebar = true)
                                         collapseOverlaySidebarIfNeeded()
                                     },
                                 )
                                 GlasmioSidebarRow(
                                     title = stringResource(R.string.sidebar_recent),
                                     symbol = SfSymbol.Clock,
-                                    selected = false,
+                                    selected = currentRoute == Screen.Library &&
+                                        librarySection == LibrarySection.RECENT,
                                     onClick = {
-                                        requestedLibrarySection = LibrarySection.RECENT
-                                        requestedLibrarySectionNonce++
-                                        selectMainTab(Screen.Library)
+                                        sidebarLibraryTransition = true
+                                        librarySection = LibrarySection.RECENT
+                                        selectMainTab(Screen.Library, fromSidebar = true)
                                         collapseOverlaySidebarIfNeeded()
                                     },
                                 )
@@ -683,18 +787,19 @@ fun MainScreen(
                                     symbol = SfSymbol.Download,
                                     selected = currentRoute is Screen.Downloads,
                                     onClick = {
-                                        navigateTo(Screen.Downloads)
+                                        navigateTo(Screen.Downloads, fromSidebar = true)
                                         collapseOverlaySidebarIfNeeded()
                                     },
                                 )
                                 GlasmioSidebarRow(
                                     title = stringResource(R.string.sidebar_local_music),
                                     symbol = SfSymbol.MusicNote,
-                                    selected = false,
+                                    selected = currentRoute == Screen.Library &&
+                                        librarySection == LibrarySection.LOCAL,
                                     onClick = {
-                                        requestedLibrarySection = LibrarySection.LOCAL
-                                        requestedLibrarySectionNonce++
-                                        selectMainTab(Screen.Library)
+                                        sidebarLibraryTransition = true
+                                        librarySection = LibrarySection.LOCAL
+                                        selectMainTab(Screen.Library, fromSidebar = true)
                                         collapseOverlaySidebarIfNeeded()
                                     },
                                 )
@@ -715,7 +820,7 @@ fun MainScreen(
                                             selected = selected,
                                             detail = playlist.songCount.takeIf { it > 0 }?.toString(),
                                             onClick = {
-                                                navigateTo(Screen.PlaylistDetail(playlist.id, playlist.name))
+                                                navigateTo(Screen.PlaylistDetail(playlist.id, playlist.name), fromSidebar = true)
                                                 collapseOverlaySidebarIfNeeded()
                                             },
                                         )
@@ -728,7 +833,7 @@ fun MainScreen(
                                             selected = selected,
                                             detail = playlist.songCount.takeIf { it > 0 }?.toString(),
                                             onClick = {
-                                                navigateTo(Screen.OnlinePlaylist(playlist.dissId, playlist.title, playlist.coverUrl))
+                                                navigateTo(Screen.OnlinePlaylist(playlist.dissId, playlist.title, playlist.coverUrl), fromSidebar = true)
                                                 collapseOverlaySidebarIfNeeded()
                                             },
                                         )
@@ -741,7 +846,7 @@ fun MainScreen(
                                             selected = selected,
                                             detail = playlist.songCount.takeIf { it > 0 }?.toString(),
                                             onClick = {
-                                                navigateTo(Screen.OnlinePlaylist(playlist.dissId, playlist.title, playlist.coverUrl))
+                                                navigateTo(Screen.OnlinePlaylist(playlist.dissId, playlist.title, playlist.coverUrl), fromSidebar = true)
                                                 collapseOverlaySidebarIfNeeded()
                                             },
                                         )
@@ -752,11 +857,23 @@ fun MainScreen(
                     }
                 },
                 overlay = {
-                    // ── 2b. Glasmio 原生底部导航条 + 独立液态搜索球（仅手机竖屏；随全屏播放页展开协同隐退）──
+                    // ── 2b. Glasmio 原生底部导航条 + 独立液态搜索球（仅手机竖屏；进出搜索页与悬浮搜索栏同步形变交接）──
+                    val showBottomNavHost = !useTabletLayout && (
+                        showsBottomNav ||
+                            (isSearchRoute && searchEnteredFromMainTab && searchMorphAnim.value < 0.992f)
+                        )
                     androidx.compose.animation.AnimatedVisibility(
-                        visible = showsBottomNav,
-                        enter = fadeIn(tween(200)) + slideInVertically(SpringPresets.liquidSheet()) { it / 2 },
-                        exit = fadeOut(tween(160)) + slideOutVertically(SpringPresets.liquidSheet()) { it / 2 },
+                        visible = showBottomNavHost,
+                        enter = if (searchMorphAnim.value > 0.008f) {
+                            EnterTransition.None
+                        } else {
+                            fadeIn(tween(180)) + slideInVertically(SpringPresets.liquidSheet()) { it / 2 }
+                        },
+                        exit = if (isSearchRoute) {
+                            ExitTransition.None
+                        } else {
+                            fadeOut(tween(140)) + slideOutVertically(SpringPresets.liquidSheet()) { it / 2 }
+                        },
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .zIndex(0.5f)
@@ -793,6 +910,11 @@ fun MainScreen(
                             onExpand = navigationScroll::expand,
                             compactProgress = navigationScroll.compactProgress,
                             backdrop = bottomControlsBackdrop,
+                            searchMorphProgress = searchMorphState,
+                            // 记录底栏搜索球的真实窗口坐标：紧凑滚动态进搜索页时用于无缝起跳
+                            onItemBoundsChanged = { key, bounds ->
+                                if (key == Screen.Search) searchOrbBoundsInWindow = bounds
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = IanBottomBarHorizontalPadding)
@@ -803,6 +925,36 @@ fun MainScreen(
                                     )
                                 }
                                 .padding(bottom = navigationBottomMargin),
+                        )
+                    }
+
+                    // ── 2c. 手机端悬浮搜索栏（与底栏共用 searchMorphState：退场向右收拢为 58dp 搜索球，底栏同步从左侧推入）──
+                    if (showPhoneSearchOverlay) {
+                        PhoneFloatingSearchBarOverlay(
+                            searchViewModel = searchViewModel,
+                            isSearchRoute = isSearchRoute,
+                            isPlayerOpen = isFullScreenPlayerOpen,
+                            morphProgress = searchMorphState,
+                            showsBottomNavTarget = showsBottomNav,
+                            restBottomPadding = navigationBottomMargin,
+                            sourceOrbBoundsInWindow = searchOrbBoundsInWindow,
+                            backdrop = bottomControlsBackdrop,
+                            onCloseSearch = {
+                                if (navBackStack.size > 1) {
+                                    navBackStack = navBackStack.dropLast(1)
+                                    currentRoute = navBackStack.last()
+                                } else {
+                                    selectMainTab(lastMainTab)
+                                }
+                            },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .zIndex(0.6f)
+                                .graphicsLayer {
+                                    val p = playerExpandAnim.value.coerceIn(0f, 1f)
+                                    alpha = (1f - p * 2.4f).coerceIn(0f, 1f)
+                                    translationY = 24.dp.toPx() * p
+                                },
                         )
                     }
 
@@ -820,12 +972,23 @@ fun MainScreen(
                             .zIndex(1f)
                             .padding(bottom = miniBaseBottom)
                             .offset {
-                                val liftPx = if (isSearchRoute) {
+                                // 与手机悬浮搜索栏共用实时连续净抬升（键盘上行与下行逐帧同步，绝不冻结后瞬移；
+                                // 退出搜索回主 Tab 期间仍跟随键盘最后滑落至 0px，无跳变）。
+                                val liftPx = if (!useTabletLayout && (isSearchRoute || isPhoneSearchMorphing || showsBottomNav)) {
                                     val imePx = imeInsets.getBottom(this)
-                                    if (imePx > 0) {
-                                        (imePx + 10.dp.roundToPx() - navigationBottomMargin.roundToPx()).coerceAtLeast(0)
-                                    } else 0
-                                } else 0
+                                    val restPx = navigationBottomMargin.roundToPx()
+                                    val gapPx = PhoneSearchBarImeGap.roundToPx()
+                                    val maxLiftPx = (screenHeightPx - activeMiniPlayerHeight.roundToPx())
+                                        .coerceAtLeast(0)
+                                    computeSearchImeLiftPx(
+                                        imeBottomPx = imePx,
+                                        restBottomPx = restPx,
+                                        imeGapPx = gapPx,
+                                        maxLiftPx = maxLiftPx,
+                                    )
+                                } else {
+                                    0
+                                }
                                 androidx.compose.ui.unit.IntOffset(0, -liftPx)
                             }
                             .graphicsLayer {
@@ -929,50 +1092,35 @@ fun MainScreen(
                             routeTransition.AnimatedContent(
                                 modifier = Modifier.fillMaxSize(),
                                 transitionSpec = {
+                                    // 转场规格统一来自 IanRouteTransitionDefaults / ianRouteTransform，
+                                    // 与 IosPushAnimatedContent 完全同源，勿在此手写参数。
                                     val isTargetMain = targetState.isBottomNavTab()
                                     val isInitialMain = initialState.isBottomNavTab()
-                                    if (targetState is Screen.Search || initialState is Screen.Search) {
-                                        fadeIn(tween(180, easing = LinearOutSlowInEasing))
-                                            .togetherWith(fadeOut(tween(140, easing = FastOutLinearInEasing)))
-                                    } else if (isInitialMain && isTargetMain) {
-                                        (fadeIn(tween(200, easing = LinearOutSlowInEasing)) +
-                                            scaleIn(initialScale = 0.99f, animationSpec = tween(200, easing = LinearOutSlowInEasing)))
-                                            .togetherWith(
-                                                fadeOut(tween(150, easing = FastOutLinearInEasing)),
-                                            )
-                                    } else {
-                                        val isPop = if (!isTargetMain && !isInitialMain) {
-                                            val initIdx = navBackStack.indexOf(initialState)
-                                            val targetIdx = navBackStack.indexOf(targetState)
-                                            when {
-                                                // 返回时 onBack 已先从 navBackStack 移除 initialState，因此 initIdx < 0 && targetIdx >= 0 即为 Pop
-                                                initIdx < 0 && targetIdx >= 0 -> true
-                                                initIdx >= 0 && targetIdx >= 0 -> targetIdx < initIdx
-                                                else -> false
-                                            }
-                                        } else {
-                                            isTargetMain && !isInitialMain
-                                        }
+                                    val kind = when {
+                                        sidebarNavigation -> IanRouteTransitionKind.TAB
 
-                                        val transform = if (isPop) {
-                                            (slideInHorizontally(SpringPresets.pageParallax()) { (-it * 0.28f).roundToInt() } +
-                                                fadeIn(tween(220, easing = LinearOutSlowInEasing), initialAlpha = 0.84f))
-                                                .togetherWith(
-                                                    slideOutHorizontally(SpringPresets.pageParallax()) { it } +
-                                                        fadeOut(tween(190, easing = FastOutLinearInEasing)),
-                                                )
-                                        } else {
-                                            (slideInHorizontally(SpringPresets.pageParallax()) { it } +
-                                                fadeIn(tween(200, easing = LinearOutSlowInEasing)))
-                                                .togetherWith(
-                                                    slideOutHorizontally(SpringPresets.pageParallax()) { (-it * 0.28f).roundToInt() } +
-                                                        fadeOut(tween(200, easing = FastOutLinearInEasing), targetAlpha = 0.84f),
-                                                )
-                                        }
-                                        transform.apply {
-                                            targetContentZIndex = if (isPop) 0f else 1f
+                                        targetState is Screen.Search || initialState is Screen.Search ->
+                                            IanRouteTransitionKind.SEARCH
+
+                                        isInitialMain && isTargetMain -> IanRouteTransitionKind.TAB
+
+                                        else -> {
+                                            val isPop = if (!isTargetMain && !isInitialMain) {
+                                                val initIdx = navBackStack.indexOf(initialState)
+                                                val targetIdx = navBackStack.indexOf(targetState)
+                                                when {
+                                                    // 返回时 onBack 已先从 navBackStack 移除 initialState，因此 initIdx < 0 && targetIdx >= 0 即为 Pop
+                                                    initIdx < 0 && targetIdx >= 0 -> true
+                                                    initIdx >= 0 && targetIdx >= 0 -> targetIdx < initIdx
+                                                    else -> false
+                                                }
+                                            } else {
+                                                isTargetMain && !isInitialMain
+                                            }
+                                            if (isPop) IanRouteTransitionKind.POP else IanRouteTransitionKind.PUSH
                                         }
                                     }
+                                    ianRouteTransform(kind)
                                 },
                             ) { screen ->
                                 Box(
@@ -1150,6 +1298,7 @@ fun MainScreen(
                                                 },
                                                 searchBarRestBottomPadding = navigationBottomMargin,
                                                 hasMiniPlayerAbove = hasMiniPlayer,
+                                                miniPlayerHeight = activeMiniPlayerHeight,
                                             )
                                         }
 
@@ -1199,8 +1348,13 @@ fun MainScreen(
                                                 onLocalPlayAll = { songs, index ->
                                                     musicPlayerViewModel.playPlaylist(songs.map { it.toPlaylistItem() }, index)
                                                 },
-                                                requestedSection = requestedLibrarySection,
-                                                requestedSectionNonce = requestedLibrarySectionNonce,
+                                                openedSection = librarySection,
+                                                onOpenedSectionChange = { section ->
+                                                    // 页面内卡片/返回触发的子页切换仍走正常 Push/Pop
+                                                    sidebarLibraryTransition = false
+                                                    librarySection = section
+                                                },
+                                                fadeSectionTransition = sidebarLibraryTransition,
                                                 bottomPadding = pageBottomPadding,
                                             )
                                         }
@@ -1540,6 +1694,9 @@ fun MainScreen(
                                                 onOpenAlbum = { album ->
                                                     navigateTo(Screen.AlbumDetail(album.id, album.name, album.coverUrl))
                                                 },
+                                                onOpenArtist = { artist ->
+                                                    navigateTo(Screen.ArtistDetail(artist.id, artist.name, artist.coverUrl))
+                                                },
                                                 bottomPadding = pageBottomPadding,
                                             )
                                         }
@@ -1562,16 +1719,9 @@ fun MainScreen(
                         )
                         val rightClusterClearance = 176.dp
                         val canCenterTabBar = (maxWidth - tabPreferredWidth) / 2f >= rightClusterClearance
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = showsTopTabs,
-                            enter = fadeIn(tween(180)) + scaleIn(
-                                initialScale = 0.94f,
-                                animationSpec = SpringPresets.liquidDroplet(),
-                            ),
-                            exit = fadeOut(tween(140)) + scaleOut(
-                                targetScale = 0.94f,
-                                animationSpec = tween(140, easing = FastOutLinearInEasing),
-                            ),
+                        // TabBar 居中（用户要求）。标题避让改由 IanPinnedListPage 的
+                        // 顶部内边距解决 —— 见 IanPinnedPage 的 topTabsTitleClearance。
+                        Box(
                             modifier = Modifier
                                 .align(if (canCenterTabBar) Alignment.TopCenter else Alignment.TopStart)
                                 .statusBarsPadding()
@@ -1588,27 +1738,42 @@ fun MainScreen(
                                     translationY = (-14).dp.toPx() * p
                                 },
                         ) {
-                            GlasmioAdaptiveTabBarHost(active = showsTopTabs) {
-                                GlasmioTabBar(
-                                    items = navigationTabs,
-                                    selectedKey = selectedTabKey,
-                                    onSelected = { selectMainTab(it) },
-                                    onReselect = { selectMainTab(it) },
-                                    onSearchClick = { navigateTo(Screen.Search) },
-                                    searchKey = Screen.Search,
-                                    searchLabel = stringResource(R.string.nav_search),
-                                    onSidebarToggle = { adaptiveNavigation.toggleSidebar() },
-                                    sidebarToggleLabel = stringResource(R.string.sidebar_show),
-                                    backdrop = bottomControlsBackdrop,
-                                    onSearchBoundsChanged = { bounds ->
-                                        adaptiveNavigation.tabBarBounds.value = bounds
-                                    },
-                                    modifier = if (canCenterTabBar) {
-                                        Modifier.width(tabPreferredWidth)
-                                    } else {
-                                        Modifier.widthIn(max = tabPreferredWidth)
-                                    },
-                                )
+                            // Host 必须常驻（active=true），不能包在 AnimatedVisibility 里面：
+                            // 进入「离线下载」等无顶栏页面时如果 tabHosts 归零，侧边栏的
+                            // TabBar↔Sidebar 液态形变会被强制 snap，看起来就是顶栏突然缩进侧边栏。
+                            GlasmioAdaptiveTabBarHost(active = true) {
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = showsTopTabs,
+                                    enter = fadeIn(tween(180)) + scaleIn(
+                                        initialScale = 0.94f,
+                                        animationSpec = SpringPresets.liquidDroplet(),
+                                    ),
+                                    exit = fadeOut(tween(140)) + scaleOut(
+                                        targetScale = 0.94f,
+                                        animationSpec = tween(140, easing = FastOutLinearInEasing),
+                                    ),
+                                ) {
+                                    GlasmioTabBar(
+                                        items = navigationTabs,
+                                        selectedKey = selectedTabKey,
+                                        onSelected = { selectMainTab(it) },
+                                        onReselect = { selectMainTab(it) },
+                                        onSearchClick = { navigateTo(Screen.Search) },
+                                        searchKey = Screen.Search,
+                                        searchLabel = stringResource(R.string.nav_search),
+                                        onSidebarToggle = { adaptiveNavigation.toggleSidebar() },
+                                        sidebarToggleLabel = stringResource(R.string.sidebar_show),
+                                        backdrop = bottomControlsBackdrop,
+                                        onSearchBoundsChanged = { bounds ->
+                                            adaptiveNavigation.tabBarBounds.value = bounds
+                                        },
+                                        modifier = if (canCenterTabBar) {
+                                            Modifier.width(tabPreferredWidth)
+                                        } else {
+                                            Modifier.widthIn(max = tabPreferredWidth)
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -1849,10 +2014,20 @@ fun MainScreen(
                         onQualityChange = { musicPlayerViewModel.reloadCurrentTrack() },
                         onCommentsClick = { showCommentSheet = true },
                         onSongInfoClick = { showSongInfoSheet = true },
+                        onRelationsClick = { showRelationsSheet = true },
                         radioMode = radioMode,
                         onToggleRadioMode = { musicPlayerViewModel.toggleRadioMode() },
                         onDownloadClick = { musicPlayerViewModel.downloadCurrentTrack() },
                     )
+                }
+
+                val songInsight by musicPlayerViewModel.songInsight.collectAsStateWithLifecycle()
+
+                // 打开「歌曲信息 / 相似与相关」时才请求扩展资料，避免每次播放都多两个网络往返
+                LaunchedEffect(showSongInfoSheet, showRelationsSheet, playbackState.currentSongmid) {
+                    if (showSongInfoSheet || showRelationsSheet) {
+                        musicPlayerViewModel.loadSongInsight(playbackState.currentSongmid)
+                    }
                 }
 
                 if (showSongInfoSheet && playbackState.currentTitle.isNotEmpty()) {
@@ -1861,6 +2036,29 @@ fun MainScreen(
                         isDownloaded = musicPlayerViewModel.isCurrentTrackDownloaded(),
                         onDismiss = { showSongInfoSheet = false },
                         onArtistClick = { openCurrentPlayerArtist() },
+                        insight = songInsight,
+                    )
+                }
+
+                if (showRelationsSheet) {
+                    SongRelationsBottomSheet(
+                        insight = songInsight,
+                        isLoading = songInsight == null,
+                        onDismiss = { showRelationsSheet = false },
+                        onSongClick = { song ->
+                            musicPlayerViewModel.playSong(
+                                song.title,
+                                song.artist,
+                                song.albumUrl,
+                                song.id,
+                                song.mediaMid ?: song.id,
+                                song.artistId,
+                                song.albumName,
+                            )
+                        },
+                        onPlaylistClick = { playlist ->
+                            navigateTo(Screen.OnlinePlaylist(playlist.id, playlist.title, playlist.coverUrl))
+                        },
                     )
                 }
 

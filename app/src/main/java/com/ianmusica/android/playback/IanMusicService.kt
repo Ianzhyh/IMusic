@@ -3,8 +3,10 @@
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.HeartRating
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -53,6 +55,16 @@ class IanMusicService : MediaSessionService() {
     private var forwardingPlayer: IanMusicForwardingPlayer? = null
     private var favoriteSongmids: Set<String> = emptySet()
 
+    /** 上一次写进当前条目元数据的「歌曲|红心|循环模式|封面」，用于避免替换条目后自我递归。 */
+    private var vivoMetadataKey: String = ""
+
+    /** 正在由卡片指令改播放模式时，跳过中途的元数据刷新。 */
+    private var suppressVivoMetadataRefresh: Boolean = false
+
+    /** vivo 卡片要能直接绘制的封面字节（网络地址它读不到）。 */
+    private var vivoCoverMediaId: String = ""
+    private var vivoCoverBytes: ByteArray? = null
+
     /** 服务生命周期内的协程作用域，用于观察「无缝播放」等播放器侧设置。 */
     private val serviceScope = kotlinx.coroutines.CoroutineScope(
         kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate
@@ -64,6 +76,9 @@ class IanMusicService : MediaSessionService() {
         const val ACTION_NEXT = "com.ianmusica.android.ACTION_NEXT"
         const val ACTION_PREV = "com.ianmusica.android.ACTION_PREV"
         private const val SEEK_INCREMENT_MS = 5000L
+
+        /** 本服务的日志标签（父类有一个同名私有常量，不能直接沿用）。 */
+        private const val SERVICE_TAG = "IanMusicService"
 
         /** 播放通知渠道 id（与 App 品牌一致）。 */
         const val NOTIFICATION_CHANNEL_ID = "com.ianmusica.android.playback"
@@ -150,6 +165,8 @@ class IanMusicService : MediaSessionService() {
                 MediaSessionCallback(
                     isCurrentFavorite = { isCurrentTrackFavorite() },
                     onToggleLike = { toggleCurrentTrackLike() },
+                    onSetLiked = { liked -> setCurrentTrackLiked(liked) },
+                    onLoopModeChange = { loopMode -> applyVivoLoopMode(loopMode) },
                 )
             )
             .build()
@@ -182,12 +199,20 @@ class IanMusicService : MediaSessionService() {
                 syncWidget()
                 updateSessionLikeButton()
                 vendorCoordinator.onTrackChanged()
+                // 新歌元数据默认只有能力位，红心与循环模式要补上
+                refreshVivoMusicCardMetadata()
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 syncWidget()
                 // 频谱平滑循环只在真正播放时跑（暂停 / 未播放时无人消费，纯浪费唤醒）
                 visualizerProcessor.setActive(isPlaying)
                 vendorCoordinator.onPlayStateChanged(isPlaying)
+            }
+            override fun onRepeatModeChanged(repeatMode: Int) {
+                refreshVivoMusicCardMetadata()
+            }
+            override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+                refreshVivoMusicCardMetadata()
             }
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 // 音效必须绑定到实际播放的 audio session，session 变化时重建效果链
@@ -244,6 +269,102 @@ class IanMusicService : MediaSessionService() {
         val button = MediaSessionCallback.buildLikeButton(isCurrentTrackFavorite())
         session.setCustomLayout(ImmutableList.of(button))
         vendorCoordinator.onFavoriteChanged()
+        refreshVivoMusicCardMetadata()
+    }
+
+    /**
+     * vivo 卡片只从**元数据**读红心状态与循环模式，而 Media3 没有单独改元数据的接口，
+     * 只能替换当前条目；条目的播放地址（localConfiguration）完全不变，已实测播放不中断。
+     *
+     * 用「歌曲 + 红心 + 循环模式」做去重键：replaceMediaItem 会再触发一次
+     * onMediaItemTransition，没有这个守卫就会无限替换下去。
+     */
+    private fun refreshVivoMusicCardMetadata() {
+        if (suppressVivoMetadataRefresh) return
+        val player = exoPlayer ?: return
+        val item = player.currentMediaItem ?: return
+        val liked = isCurrentTrackFavorite()
+        val loopMode = VivoMusicCardProtocol.loopModeOf(
+            repeatModeOne = player.repeatMode == Player.REPEAT_MODE_ONE,
+            shuffleEnabled = player.shuffleModeEnabled,
+        )
+        val key = "${item.mediaId}|$liked|$loopMode|${vivoCoverBytes?.size ?: 0}"
+        if (key == vivoMetadataKey) return
+        vivoMetadataKey = key
+
+        ensureVivoCover(item)
+        val cover = vivoCoverBytes?.takeIf { vivoCoverMediaId == item.mediaId }
+        val metadataBuilder = item.mediaMetadata.buildUpon()
+            .setOverallRating(HeartRating(liked))
+            .setExtras(VivoMusicCardProtocol.metadataExtras(loopMode))
+        if (cover != null) {
+            metadataBuilder.setArtworkData(cover, androidx.media3.common.MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+        }
+        player.replaceMediaItem(
+            player.currentMediaItemIndex,
+            item.buildUpon().setMediaMetadata(metadataBuilder.build()).build(),
+        )
+        Log.i(
+            SERVICE_TAG,
+            "vivo 卡片元数据已刷新: ${item.mediaId} liked=$liked loop=$loopMode cover=${cover?.size ?: 0}",
+        )
+    }
+
+    /**
+     * 卡片只能绘制元数据里的位图；我们的封面是网络地址，得先下载解码。
+     * 下载完成后再触发一次元数据刷新，播放不受影响（只换元数据不换地址）。
+     */
+    private fun ensureVivoCover(item: androidx.media3.common.MediaItem) {
+        val mediaId = item.mediaId
+        if (mediaId == vivoCoverMediaId) return
+        vivoCoverMediaId = mediaId
+        vivoCoverBytes = null
+        val url = item.mediaMetadata.artworkUri?.toString().orEmpty()
+        if (url.isBlank()) return
+        serviceScope.launch {
+            val bytes = VivoMusicCardCoverLoader.load(url)
+            if (mediaId != vivoCoverMediaId) return@launch
+            if (bytes == null) {
+                Log.w(SERVICE_TAG, "vivo 卡片封面加载失败: $url")
+                return@launch
+            }
+            vivoCoverBytes = bytes
+            vivoMetadataKey = ""
+            refreshVivoMusicCardMetadata()
+            Log.i(SERVICE_TAG, "vivo 卡片封面已就绪: $mediaId, ${bytes.size} 字节")
+        }
+    }
+
+    /** 卡片红心是「目标状态」而不是切换，所以先比对再决定要不要翻转。 */
+    private fun setCurrentTrackLiked(liked: Boolean) {
+        if (isCurrentTrackFavorite() == liked) return
+        toggleCurrentTrackLike()
+    }
+
+    private fun applyVivoLoopMode(loopMode: Int) {
+        val player = exoPlayer ?: return
+        // 两个模式分两步写，避免中途那一次触发多余的元数据替换
+        suppressVivoMetadataRefresh = true
+        try {
+            when (loopMode) {
+                VivoMusicCardProtocol.LOOP_MODE_SINGLE -> {
+                    player.shuffleModeEnabled = false
+                    player.repeatMode = Player.REPEAT_MODE_ONE
+                }
+                VivoMusicCardProtocol.LOOP_MODE_RANDOM -> {
+                    player.repeatMode = Player.REPEAT_MODE_ALL
+                    player.shuffleModeEnabled = true
+                }
+                VivoMusicCardProtocol.LOOP_MODE_LIST -> {
+                    player.shuffleModeEnabled = false
+                    player.repeatMode = Player.REPEAT_MODE_ALL
+                }
+                else -> return
+            }
+        } finally {
+            suppressVivoMetadataRefresh = false
+        }
+        refreshVivoMusicCardMetadata()
     }
 
     private fun toggleCurrentTrackLike() {

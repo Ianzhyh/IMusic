@@ -15,21 +15,21 @@ class Round9LiquidMotionAndCoverTest {
     @Test
     fun `SpringPresets liquid physics tokens preserve expected Q-bounce damping and stiffness`() {
         val droplet = SpringPresets.liquidDroplet<Float>()
-        assertEquals(0.56f, droplet.dampingRatio, 0.001f)
-        assertEquals(280f, droplet.stiffness, 0.01f)
+        assertEquals(0.62f, droplet.dampingRatio, 0.001f)
+        assertEquals(390f, droplet.stiffness, 0.01f)
         assertTrue("liquidDroplet must remain underdamped for Q-bounce", droplet.dampingRatio in 0.45f..0.68f)
 
         val press = SpringPresets.liquidPress<Float>()
-        assertEquals(0.46f, press.dampingRatio, 0.001f)
-        assertEquals(420f, press.stiffness, 0.01f)
+        assertEquals(0.50f, press.dampingRatio, 0.001f)
+        assertEquals(540f, press.stiffness, 0.01f)
 
         val sheet = SpringPresets.liquidSheet<Float>()
-        assertEquals(0.78f, sheet.dampingRatio, 0.001f)
-        assertEquals(310f, sheet.stiffness, 0.01f)
+        assertEquals(0.82f, sheet.dampingRatio, 0.001f)
+        assertEquals(450f, sheet.stiffness, 0.01f)
 
         val parallax = SpringPresets.pageParallax<Float>()
-        assertEquals(0.80f, parallax.dampingRatio, 0.001f)
-        assertEquals(340f, parallax.stiffness, 0.01f)
+        assertEquals(0.84f, parallax.dampingRatio, 0.001f)
+        assertEquals(520f, parallax.stiffness, 0.01f)
 
         // Resting gap must exceed Glasmio's 3dp CASDF meniscus threshold and 4dp contact distance
         // so idle controls never falsely stick together when not pressed/long-pressed.

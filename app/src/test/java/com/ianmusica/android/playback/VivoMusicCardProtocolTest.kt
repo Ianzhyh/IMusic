@@ -15,8 +15,8 @@ import org.junit.Test
 class VivoMusicCardProtocolTest {
 
     @Test
-    fun `能力位包含播放控制信息封面歌词与进度`() {
-        assertEquals(31L, VivoMusicCardProtocol.SUPPORT_EVENT)
+    fun `能力位包含播放控制信息封面歌词进度红心与循环`() {
+        assertEquals(31L or (1L shl 6) or (1L shl 7), VivoMusicCardProtocol.SUPPORT_EVENT)
     }
 
     @Test
@@ -60,12 +60,18 @@ class VivoMusicCardProtocolTest {
     @Test
     fun `未实现的能力位不得声明`() {
         val forbidden = VivoCapability.CUSTOM_COLOR.bit or
-            VivoCapability.FAVORITE.bit or
-            VivoCapability.LOOP_MODE.bit or
             VivoCapability.LIST_CURRENT.bit or
             VivoCapability.LIST_FAVORITE.bit or
             VivoCapability.LIST_LOCAL.bit
         assertEquals(0L, VivoMusicCardProtocol.SUPPORT_EVENT and forbidden)
+    }
+
+    @Test
+    fun `循环模式换算优先随机再单曲`() {
+        assertEquals(VivoMusicCardProtocol.LOOP_MODE_LIST, VivoMusicCardProtocol.loopModeOf(false, false))
+        assertEquals(VivoMusicCardProtocol.LOOP_MODE_SINGLE, VivoMusicCardProtocol.loopModeOf(true, false))
+        assertEquals(VivoMusicCardProtocol.LOOP_MODE_RANDOM, VivoMusicCardProtocol.loopModeOf(false, true))
+        assertEquals(VivoMusicCardProtocol.LOOP_MODE_RANDOM, VivoMusicCardProtocol.loopModeOf(true, true))
     }
 
     @Test

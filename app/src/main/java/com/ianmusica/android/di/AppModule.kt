@@ -43,7 +43,8 @@ object AppModule {
                 IanMusicDatabase.MIGRATION_6_7,
                 IanMusicDatabase.MIGRATION_7_8,
                 IanMusicDatabase.MIGRATION_8_9,
-                IanMusicDatabase.MIGRATION_9_10
+                IanMusicDatabase.MIGRATION_9_10,
+                IanMusicDatabase.MIGRATION_10_11
             )
         .build()
     }

@@ -32,6 +32,7 @@ class StreamProtocolTest {
     private lateinit var mockTransport: HttpTransport
     private lateinit var mockAppPreferences: AppPreferences
     private lateinit var mockJsonParser: QQMusicJsonParser
+    private lateinit var mockLinkResolver: QqMusicLinkResolver
     private lateinit var streamProtocol: StreamProtocol
 
     @Before
@@ -40,13 +41,15 @@ class StreamProtocolTest {
         mockTransport = mockk()
         mockAppPreferences = mockk()
         mockJsonParser = mockk(relaxed = true)
+        mockLinkResolver = mockk(relaxed = true)
 
         every { mockTransport.apiService } returns mockApiService
         every { mockAppPreferences.audioQualityStateFlow } returns MutableStateFlow("lossless")
         every { mockJsonParser.extractUin() } returns "123456"
         every { mockJsonParser.extractAuthst() } returns "fake_authst"
+        coEvery { mockLinkResolver.resolve(any(), any()) } returns null
 
-        streamProtocol = StreamProtocol(mockTransport, mockAppPreferences, mockJsonParser)
+        streamProtocol = StreamProtocol(mockTransport, mockAppPreferences, mockJsonParser, mockLinkResolver)
     }
 
     @Test
@@ -128,5 +131,129 @@ class StreamProtocolTest {
         val result = streamProtocol.getStreamUrl("song1")
         assertEquals("https://dl.stream.example.com/F000mm1.flac", result.url)
         assertEquals(com.ianmusica.android.domain.AudioQuality.LOSSLESS, result.quality)
+    }
+
+    @Test
+    fun `未登录时解析接口优先于官方 vkey`() = runBlocking {
+        every { mockJsonParser.isLoggedIn() } returns false
+        coEvery { mockLinkResolver.resolve("song1", any()) } returns StreamResult(
+            "https://third.example.com/F000mm1.flac",
+            com.ianmusica.android.domain.AudioQuality.LOSSLESS,
+        )
+
+        val result = streamProtocol.getStreamUrl("song1")
+
+        assertEquals("https://third.example.com/F000mm1.flac", result.url)
+        io.mockk.coVerify(exactly = 0) { mockApiService.getPlaySingleSong(any()) }
+    }
+
+    @Test
+    fun `已登录时官方地址优先于解析接口`() = runBlocking {
+        every { mockJsonParser.isLoggedIn() } returns true
+        coEvery { mockLinkResolver.resolve(any(), any()) } returns StreamResult(
+            "https://third.example.com/F000mm1.flac",
+            com.ianmusica.android.domain.AudioQuality.LOSSLESS,
+        )
+        coEvery { mockApiService.getPlaySingleSong(any()) } returns
+            PlaySingleSongResponse(
+                code = 0,
+                data = listOf(
+                    PlaySingleSongData(
+                        id = 100,
+                        mid = "song1",
+                        type = 0,
+                        file = PlaySingleSongFile(mediaMid = "mm1")
+                    )
+                )
+            )
+        coEvery { mockApiService.getVKey(any(), any()) } returns
+            MusicuResponse(
+                code = 0,
+                req0 = MusicuReqResponse(
+                    code = 0,
+                    data = VkeyData(
+                        sip = listOf("https://dl.stream.example.com/"),
+                        midurlinfo = listOf(
+                            MidUrlInfo(songmid = "song1", purl = "F000mm1.flac", vkey = "vkey123")
+                        )
+                    )
+                )
+            )
+
+        val result = streamProtocol.getStreamUrl("song1")
+
+        assertEquals("https://dl.stream.example.com/F000mm1.flac", result.url)
+        io.mockk.coVerify(exactly = 0) { mockLinkResolver.resolve(any(), any()) }
+    }
+
+    @Test
+    fun `已登录但官方无地址时走解析兜底`() = runBlocking {
+        every { mockJsonParser.isLoggedIn() } returns true
+        coEvery { mockLinkResolver.resolve("song1", any()) } returns StreamResult(
+            "https://third.example.com/F000mm1.flac",
+            com.ianmusica.android.domain.AudioQuality.LOSSLESS,
+        )
+        coEvery { mockApiService.getPlaySingleSong(any()) } returns
+            PlaySingleSongResponse(
+                code = 0,
+                data = listOf(
+                    PlaySingleSongData(
+                        id = 100,
+                        mid = "song1",
+                        type = 0,
+                        file = PlaySingleSongFile(mediaMid = "mm1")
+                    )
+                )
+            )
+        coEvery { mockApiService.getVKey(any(), any()) } returns
+            MusicuResponse(
+                code = 0,
+                req0 = MusicuReqResponse(
+                    code = 0,
+                    data = VkeyData(
+                        sip = listOf("https://dl.stream.example.com/"),
+                        midurlinfo = listOf(MidUrlInfo(songmid = "song1", purl = "", vkey = ""))
+                    )
+                )
+            )
+
+        val result = streamProtocol.getStreamUrl("song1")
+
+        assertEquals("https://third.example.com/F000mm1.flac", result.url)
+    }
+
+    @Test
+    fun `未登录且解析失败时回落官方 vkey`() = runBlocking {
+        every { mockJsonParser.isLoggedIn() } returns false
+        coEvery { mockLinkResolver.resolve(any(), any()) } returns null
+        coEvery { mockApiService.getPlaySingleSong(any()) } returns
+            PlaySingleSongResponse(
+                code = 0,
+                data = listOf(
+                    PlaySingleSongData(
+                        id = 100,
+                        mid = "song1",
+                        type = 0,
+                        file = PlaySingleSongFile(mediaMid = "mm1")
+                    )
+                )
+            )
+        coEvery { mockApiService.getVKey(any(), any()) } returns
+            MusicuResponse(
+                code = 0,
+                req0 = MusicuReqResponse(
+                    code = 0,
+                    data = VkeyData(
+                        sip = listOf("https://dl.stream.example.com/"),
+                        midurlinfo = listOf(
+                            MidUrlInfo(songmid = "song1", purl = "F000mm1.flac", vkey = "vkey123")
+                        )
+                    )
+                )
+            )
+
+        val result = streamProtocol.getStreamUrl("song1")
+
+        assertEquals("https://dl.stream.example.com/F000mm1.flac", result.url)
     }
 }

@@ -35,6 +35,27 @@ fun shouldUseTabletLayout(widthSizeClass: WindowWidthSizeClass): Boolean =
 /** ≥ 720dp 启用歌手 / 歌单 / 专辑 / 设置双栏分屏，涵盖平板横屏与大平板竖屏。 */
 fun shouldUseDualPaneDetail(widthDp: Int): Boolean = widthDp >= 720
 
+/**
+ * 平板网格列数 —— 按**内容可用宽度**（已扣侧栏）而非整窗宽度计算。
+ *
+ * iPadOS 的做法是"屏越宽列越多、卡片尺寸基本恒定"，而原先按整窗宽 + `weight(1f)` 分配
+ * 会让卡片随屏宽线性拉大（纯拉伸）。用 [contentWidthDp] 传入页面实际可用宽度即可避免。
+ */
+fun tabletGridColumns(contentWidthDp: Int): Int = when {
+    contentWidthDp >= 1200 -> 5
+    contentWidthDp >= 900 -> 4
+    contentWidthDp >= 600 -> 3
+    else -> 2
+}
+
+/**
+ * 平板网格单卡宽度上限（dp）。
+ *
+ * 列数由 [tabletGridColumns] 决定后，卡片仍用 `weight(1f)` 填满会随屏宽继续拉大；
+ * 加此上限并让行内 `Arrangement.Start` 靠左，右侧留白而非拉伸。
+ */
+const val TabletGridCardMaxWidthDp: Int = 220
+
 /** 手机紧凑横屏判定（高度不足 480dp 时需压缩纵高并隐藏次要控件）。 */
 fun isCompactLandscape(widthDp: Int, heightDp: Int): Boolean =
     widthDp > heightDp && heightDp in 1..479

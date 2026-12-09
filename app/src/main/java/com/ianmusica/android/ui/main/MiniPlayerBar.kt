@@ -1,6 +1,7 @@
 package com.ianmusica.android.ui.main
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -338,9 +339,11 @@ fun MiniPlayerBar(
                         ) {
                             AnimatedContent(
                                 targetState = uiState.isBuffering to uiState.isPlaying,
+                                contentAlignment = Alignment.Center,
                                 transitionSpec = {
-                                    (scaleIn(tween(180)) + fadeIn(tween(180)))
-                                        .togetherWith(scaleOut(tween(160)) + fadeOut(tween(140)))
+                                    ((scaleIn(tween(140)) + fadeIn(tween(140)))
+                                        .togetherWith(scaleOut(tween(120)) + fadeOut(tween(110))))
+                                        .using(SizeTransform(clip = false))
                                 },
                                 label = "MiniBufferingPlayPause",
                             ) { (buffering, playing) ->

@@ -52,13 +52,36 @@ object VivoMusicCardProtocol {
         VivoCapability.MUSIC_IMAGE,
         VivoCapability.MUSIC_LRC,
         VivoCapability.SEEK_POSITION,
+        VivoCapability.FAVORITE,
+        VivoCapability.LOOP_MODE,
     )
 
-    /** 当前声明支持的能力：播放控制、歌曲信息、封面、歌词、进度拖动。 */
-    const val SUPPORT_EVENT: Long = 31L
+    /** 当前声明支持的能力：播放控制、歌曲信息、封面、歌词、进度拖动、红心、循环模式。 */
+    const val SUPPORT_EVENT: Long = 31L or (1L shl 6) or (1L shl 7)
 
     /** 供单测校验 [SUPPORT_EVENT] 与 [IMPLEMENTED] 保持一致。 */
     fun computedSupportEvent(): Long = IMPLEMENTED.fold(0L) { acc, capability -> acc or capability.bit }
+
+    /** 循环模式：列表循环 / 单曲循环 / 随机播放，取自卡片自己的枚举。 */
+    const val LOOP_MODE_LIST = 1
+    const val LOOP_MODE_SINGLE = 2
+    const val LOOP_MODE_RANDOM = 3
+
+    /** 卡片读当前循环模式用的元数据键；它发切换指令时把新值放进同名 extra。 */
+    const val KEY_LOOP_MODE = "vivomusicmix.media.metadata.LOOP_MODE"
+
+    /** 卡片切换循环模式时发的自定义动作。 */
+    const val ACTION_PLAY_MODE = "vivomusicmix.media.action.PLAY_MODE"
+
+    /**
+     * 播放器重复 / 随机模式换算成卡片循环模式。
+     * 随机优先（随机 + 单曲循环在卡片里没有对应档位，随机更接近用户预期）。
+     */
+    fun loopModeOf(repeatModeOne: Boolean, shuffleEnabled: Boolean): Int = when {
+        shuffleEnabled -> LOOP_MODE_RANDOM
+        repeatModeOne -> LOOP_MODE_SINGLE
+        else -> LOOP_MODE_LIST
+    }
 
     // 卡片读取歌词的会话 extras，拼写沿用卡片本身（meida / meidia）。
     private const val EXTRA_ACTION = "vivomusicmix.meida.extra.key.action"
@@ -67,8 +90,11 @@ object VivoMusicCardProtocol {
     private const val EXTRA_LYRICS = "vivomusicmix.extra.key.lyric"
 
     /** 写进 [androidx.media3.common.MediaMetadata.Builder.setExtras] 的元数据扩展。 */
-    fun metadataExtras(): Bundle = Bundle().apply {
+    fun metadataExtras(loopMode: Int? = null): Bundle = Bundle().apply {
         putLong(KEY_SUPPORT_EVENT, SUPPORT_EVENT)
+        if (loopMode != null) {
+            putLong(KEY_LOOP_MODE, loopMode.toLong())
+        }
     }
 
     /**

@@ -43,13 +43,16 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.ianmusica.android.R
@@ -58,6 +61,7 @@ import com.ianmusica.android.domain.PlaylistPreview
 import com.ianmusica.android.domain.Song
 import com.ianmusica.android.domain.ToplistPreview
 import com.ianmusica.android.network.QqCoverUrlUtils
+import com.ianmusica.android.ui.components.IanAsyncImage
 import com.ianmusica.android.ui.components.IanHomeCardSpacing
 import com.ianmusica.android.ui.components.IanHomeRowHorizontalPadding
 import com.ianmusica.android.ui.components.IanPinnedListPage
@@ -82,11 +86,18 @@ import io.github.neoruaa.glasmio.core.segmentedControlBackground
 import io.github.neoruaa.glasmio.core.swipeBackExcluded
 import io.github.neoruaa.glasmio.glass.GlassEmphasis
 import io.github.neoruaa.glasmio.icons.SfIcon
+import io.github.neoruaa.glasmio.scaffold.LocalGlasmioSidebarInsets
 import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalContentPadding
 import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalEdgeToEdge
 import io.github.neoruaa.glasmio.ui.GlasmioButton
 import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
 import java.util.Locale
+
+/** MeiloX 平板发现页密度：封面卡目标宽度，列数按可用宽度增长。 */
+private const val BROWSE_TABLET_CARD_TARGET_DP = 155
+
+/** 平板封面卡宽度上限，避免超宽窗口把卡片继续拉大。 */
+private const val BROWSE_TABLET_CARD_MAX_DP = 190
 
 private val BrowseCategories = listOf(
     DiscoverCategory(165, "华语"),
@@ -144,8 +155,31 @@ fun BrowsePage(
     val widthSizeClass = rememberWindowWidthSizeClass()
     val useTabletLayout = shouldUseTabletLayout(widthSizeClass)
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
-    val gridColumns = if (screenWidthDp >= 1080) 5 else adaptiveGridColumns(widthSizeClass)
     val horizontalPadding = maxOf(IanHomeRowHorizontalPadding, adaptiveHorizontalPaddingDp(widthSizeClass).dp)
+    // 平板列数按**内容可用宽度**（整窗扣侧栏、扣左右内边距）计算，卡片宽度另有上限，
+    // 避免原先"整窗宽 ÷ 列数"导致卡片随屏宽线性拉大（纯拉伸）。
+    val sidebarWidthDp = with(LocalDensity.current) {
+        LocalGlasmioSidebarInsets.current.getLeft(this, LayoutDirection.Ltr).toDp().value.toInt()
+    }
+    val contentWidthDp = (screenWidthDp - sidebarWidthDp - horizontalPadding.value.toInt() * 2)
+        .coerceAtLeast(320)
+    // MeiloX 平板密度：封面卡约 155dp，列数随内容宽度增长（最多 8 列），
+    // 不再用 3 列大卡把平板留白拉得很稀。
+    val gridSpacingDp = IanHomeCardSpacing.value.toInt()
+    val gridColumns = if (useTabletLayout) {
+        ((contentWidthDp + gridSpacingDp) / (BROWSE_TABLET_CARD_TARGET_DP + gridSpacingDp))
+            .coerceIn(2, 8)
+    } else {
+        adaptiveGridColumns(widthSizeClass)
+    }
+    // 平板卡片按列数平分内容宽度并封顶，避免超宽屏继续线性拉大。
+    val gridCardWidth = if (useTabletLayout) {
+        ((contentWidthDp - gridSpacingDp * (gridColumns - 1)) / gridColumns)
+            .coerceAtMost(BROWSE_TABLET_CARD_MAX_DP)
+            .dp
+    } else {
+        Dp.Unspecified
+    }
     var selectedCategory by remember { mutableStateOf<DiscoverCategory?>(null) }
     val browseListState = rememberLazyListState()
     val collapseTopActions = rememberTopBarActionsCollapsed(browseListState)
@@ -324,16 +358,24 @@ fun BrowsePage(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = horizontalPadding),
-                                    horizontalArrangement = Arrangement.spacedBy(IanHomeCardSpacing),
+                                    // 平板：卡片封顶后靠左，剩余空间留白而非拉伸
+                                    horizontalArrangement = Arrangement.spacedBy(
+                                        IanHomeCardSpacing,
+                                        if (useTabletLayout) Alignment.Start else Alignment.CenterHorizontally,
+                                    ),
                                 ) {
                                     row.forEach { playlist ->
                                         DiscoverGridCard(
                                             playlist = playlist,
                                             onClick = { onPlaylistClick(playlist.id, playlist.title, playlist.coverUrl) },
-                                            modifier = Modifier.weight(1f),
+                                            modifier = if (gridCardWidth.isSpecified) {
+                                                Modifier.width(gridCardWidth)
+                                            } else {
+                                                Modifier.weight(1f)
+                                            },
                                         )
                                     }
-                                    if (row.size < gridColumns) {
+                                    if (!gridCardWidth.isSpecified && row.size < gridColumns) {
                                         repeat(gridColumns - row.size) {
                                             Spacer(modifier = Modifier.weight(1f))
                                         }
@@ -464,16 +506,24 @@ fun BrowsePage(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = horizontalPadding),
-                        horizontalArrangement = Arrangement.spacedBy(IanHomeCardSpacing),
+                        // 平板：卡片封顶后靠左，剩余空间留白而非拉伸
+                        horizontalArrangement = Arrangement.spacedBy(
+                            IanHomeCardSpacing,
+                            if (useTabletLayout) Alignment.Start else Alignment.CenterHorizontally,
+                        ),
                     ) {
                         row.forEach { playlist ->
                             DiscoverGridCard(
                                 playlist = playlist,
                                 onClick = { onPlaylistClick(playlist.id, playlist.title, playlist.coverUrl) },
-                                modifier = Modifier.weight(1f),
+                                modifier = if (gridCardWidth.isSpecified) {
+                                    Modifier.width(gridCardWidth)
+                                } else {
+                                    Modifier.weight(1f)
+                                },
                             )
                         }
-                        if (row.size < gridColumns) {
+                        if (!gridCardWidth.isSpecified && row.size < gridColumns) {
                             repeat(gridColumns - row.size) {
                                 Spacer(modifier = Modifier.weight(1f))
                             }
@@ -505,7 +555,13 @@ private fun CategoryPill(
     )
 }
 
-/** 发现页编辑精选主视觉区块：手机端展示单张大卡，平板端并排双卡铺满视口避免过肥。 */
+/**
+ * 发现页编辑精选主视觉区块。
+ *
+ * 手机：单张大卡。
+ * 平板：主卡 + 竖排两张副卡（iPadOS「编辑精选」版式），主卡不再用 weight 拉满整宽，
+ * 高度封顶后与下方网格保持同一套密度节奏，右侧留白而不是把卡片横向撑肥。
+ */
 @Composable
 private fun DiscoverHeroSection(
     heroPlaylists: List<PlaylistPreview>,
@@ -514,7 +570,39 @@ private fun DiscoverHeroSection(
     horizontalPadding: Dp,
     onPlaylistClick: (String, String, String) -> Unit,
 ) {
-    if (useTabletLayout && heroPlaylists.size >= 2) {
+    if (useTabletLayout && heroPlaylists.size >= 3) {
+        // 平板：左主卡（宽幅）+ 右侧两张竖卡
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = horizontalPadding),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            FeaturedDiscoverCard(
+                playlist = heroPlaylists[0],
+                eyebrowLabel = eyebrowLabel,
+                aspectRatio = 1.35f,
+                onClick = { onPlaylistClick(heroPlaylists[0].id, heroPlaylists[0].title, heroPlaylists[0].coverUrl) },
+                modifier = Modifier
+                    .weight(1.7f)
+                    .heightIn(max = 300.dp),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                heroPlaylists.drop(1).take(2).forEach { playlist ->
+                    FeaturedDiscoverCard(
+                        playlist = playlist,
+                        eyebrowLabel = eyebrowLabel,
+                        aspectRatio = 2.1f,
+                        onClick = { onPlaylistClick(playlist.id, playlist.title, playlist.coverUrl) },
+                        modifier = Modifier.heightIn(max = 142.dp),
+                    )
+                }
+            }
+        }
+    } else if (useTabletLayout && heroPlaylists.size == 2) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -597,7 +685,7 @@ private fun FeaturedDiscoverCard(
         val hdCover = remember(playlist.coverUrl) {
             QqCoverUrlUtils.upgradeCoverUrl(playlist.coverUrl, 600)
         }
-        AsyncImage(
+        IanAsyncImage(
             model = hdCover,
             contentDescription = null,
             modifier = Modifier.fillMaxSize(),
@@ -703,7 +791,7 @@ private fun DiscoverGridCard(
                 .background(colors.secondaryContent.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
                 .homeArtworkBorder(shape),
         ) {
-            AsyncImage(
+            IanAsyncImage(
                 model = playlist.coverUrl,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),

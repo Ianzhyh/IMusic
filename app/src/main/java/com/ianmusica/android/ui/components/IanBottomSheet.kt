@@ -18,7 +18,6 @@ import io.github.neoruaa.glasmio.glass.rememberSharedGlassBackdrop
 import io.github.neoruaa.glasmio.glass.render.Backdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
-import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCombinedBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
 import io.github.neoruaa.glasmio.glass.trackBackdropPosition
 import io.github.neoruaa.glasmio.ui.GlasmioBottomSheet
@@ -29,12 +28,30 @@ import io.github.neoruaa.glasmio.ui.rememberGlasmioSheetState
 internal val LocalIanSheetPresenterBackdrop = staticCompositionLocalOf<Backdrop?> { null }
 
 /**
- * 统一封装 [GlasmioBottomSheet]：
- * - 外层弹窗壳体保留完整原生 iOS 26 液态玻璃折射（透出下层页面/全屏播放器景深）；
- * - 内部通过抽屉专属内容录制层 [sheetContentBackdrop] + 柔雾底色合成 [menuBackdrop]：
- *   - 内部开关/按钮读取 [LocalGlassBackdrop]（抽屉柔雾基面，杜绝自采样循环）；
- *   - 内部弹出菜单（`GlasmioMenu` 位于独立 Popup 窗口）读取 [LocalBlurBackdrop]（折射抽屉本身卡片与柔雾色调，
- *     保持真实透明液态玻璃折射而非实心灰块，且绝不穿透显示清晰的下层主页）。
+ * 统一封装 [GlasmioBottomSheet]，把「抽屉内部的光学层级」分清：
+ *
+ * **抽屉 = 两层**：Glasmio 壳体（`GlasmioSheetSurface`，采样 presenter 并做模糊/着色）
+ * + 抽屉内容（分组列表、行、文字、图标）。
+ *
+ * - **壳体**：`backdrop = presenterBackdrop`（主窗口 `modalSheetBackdrop`），保留原生液态玻璃，
+ *   透出下层播放页 / 页面景深。
+ * - **弹出菜单**（`GlasmioMenu`，独立 Popup 窗口）：采样
+ *   `rememberSharedGlassBackdrop(presenterBackdrop, sheetContentBackdrop)` ——
+ *   **先画 presenter，再叠抽屉自己的内容录制层**，于是菜单看到的就是「抽屉」本身：
+ *   抽屉背后那层已经糊好的播放页 + 抽屉里的行与文字。`CrossWindowBackdrop` 按屏幕坐标把
+ *   抽屉录制层映射进 Popup，所以不构成自采样（不同窗口）。
+ * - **抽屉内部控件**（开关 / 按钮 / 滑块，与内容同窗口）：只能采 `presenterBackdrop`。
+ *   它们**不能**采 `sheetContentBackdrop` —— 那层录的就是包含它们自己的 Column，等于自采样
+ *   （AESTHETIC 红线 2），会得到一圈自身残影。
+ *
+ * 历史踩坑（勿回退）：
+ * - 曾用 `rememberCombinedBackdrop(presenterBackdrop, veil)` 在中间垫一层
+ *   `groupedBackground` α 0.68/0.76 的黑幕：深色下把采样压到只剩 ~32% 亮度，菜单的
+ *   `RegularMedium` fills（含 `#1A1A1A` 亮度下限）再把它钉成均匀 `#1B1B1B`
+ *   → 表现为"菜单完全不通透、染黑"。**veil 已删除，不要加回来。**
+ * - 曾把菜单基面换成不透明 `rememberCanvasBackdrop(groupedBackground)` → 菜单变实心色块。
+ * - 曾让菜单直接采 `presenterBackdrop`（跳过 `sheetContentBackdrop`）→ 菜单折射的是
+ *   **播放页**而不是抽屉，菜单浮在抽屉上却看不穿抽屉。
  */
 @Composable
 fun IanBottomSheet(
@@ -54,11 +71,17 @@ fun IanBottomSheet(
 ) {
     val presenterBackdrop = LocalIanSheetPresenterBackdrop.current ?: LocalBlurBackdrop.current
     val colors = LocalGlassColors.current
+    // 抽屉内容录制层：录的是下面那个 Column 画出来的东西（分组列表、行、文字、图标）。
     val sheetContentBackdrop = rememberLayerBackdrop()
-    val veilColor = colors.groupedBackground.copy(alpha = if (colors.isDark) 0.68f else 0.76f)
-    val veilBackdrop = rememberCanvasBackdrop { drawRect(veilColor) }
-    val sheetTintBackdrop = rememberCombinedBackdrop(presenterBackdrop, veilBackdrop)
-    val menuBackdrop = rememberSharedGlassBackdrop(sheetTintBackdrop, sheetContentBackdrop)
+    // 区分两类抽屉的光学语义：
+    // - 不透明大抽屉（fitContent == false，如 CommentSheet / QueueBottomSheet）：Glasmio 壳体
+    //   铺的是不透明 groupedBackground，菜单基面采样「抽屉自身不透明底色 + 抽屉内容录制层」，
+    //   100% 隔绝背后播放页（防止评论排序菜单透出绿/彩底色），同时真实折射抽屉里的列表与头像。
+    // - 半透明紧凑抽屉（fitContent == true，如 PlayerOptionsBottomSheet / SleepTimerDialog）：
+    //   壳体保持原生半透明液态玻璃，菜单基面采样 presenter + 抽屉内容录制层，中间不垫暗幕。
+    val opaqueSheetBase = rememberCanvasBackdrop(colors.groupedBackground.copy(alpha = 1f))
+    val menuBaseBackdrop = if (fitContent) presenterBackdrop else opaqueSheetBase
+    val menuBackdrop = rememberSharedGlassBackdrop(menuBaseBackdrop, sheetContentBackdrop)
 
     CompositionLocalProvider(LocalIanSheetPresenterBackdrop provides presenterBackdrop) {
         GlasmioBottomSheet(
@@ -75,7 +98,7 @@ fun IanBottomSheet(
             title = title,
             topBar = topBar?.let { toolbar ->
                 {
-                    // 顶栏按钮沿用 Glasmio 内置滚动模糊采集层，弹出菜单折射当前抽屉玻璃与内容层
+                    // 顶栏在内容 Column 之外，其弹出菜单采 menuBackdrop 不构成自采样
                     CompositionLocalProvider(LocalBlurBackdrop provides menuBackdrop) { toolbar() }
                 }
             },
@@ -84,13 +107,18 @@ fun IanBottomSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    // 队列抽屉（fitContent = false + skipPartiallyExpanded = false）依赖 weight 撑满，
+                    // 若改成 fillMaxSize 其 LazyColumn 会量到 0 高。
                     .then(if (fitContent) Modifier else Modifier.weight(1f))
                     .layerBackdrop(sheetContentBackdrop, reuseContent = true)
+                    // 必需：CrossWindowBackdrop 靠它定位抽屉录制层在屏幕上的位置，才能映射进菜单 Popup
                     .trackBackdropPosition(sheetContentBackdrop),
             ) {
                 CompositionLocalProvider(
-                    LocalGlassBackdrop provides sheetTintBackdrop,
-                    GlasmioLocalGlassBackdrop provides sheetTintBackdrop,
+                    // 内部控件与内容同窗口 → 只能采 presenter，采 sheetContentBackdrop 会自采样
+                    LocalGlassBackdrop provides presenterBackdrop,
+                    GlasmioLocalGlassBackdrop provides presenterBackdrop,
+                    // 菜单在独立 Popup 窗口 → 采「抽屉」= presenter + 抽屉内容
                     LocalBlurBackdrop provides menuBackdrop,
                 ) {
                     content()

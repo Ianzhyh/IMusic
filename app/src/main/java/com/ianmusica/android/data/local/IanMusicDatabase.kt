@@ -15,7 +15,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DownloadedSongEntity::class,
         PendingLikeSyncEntity::class
     ],
-    version = 10,
+    version = 11,
     exportSchema = false
 )
 abstract class IanMusicDatabase : RoomDatabase() {
@@ -109,6 +109,16 @@ abstract class IanMusicDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE playlists ADD COLUMN cloudDirId INTEGER NOT NULL DEFAULT 0")
                 db.execSQL("ALTER TABLE playlists ADD COLUMN cloudDissId TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        /**
+         * 清空旧歌词缓存：升级前缓存的歌词可能没有翻译文本，且过期时间长达 7 天。
+         * 一次性删除后，下次播放会重新拉取带 `trans` 的歌词。
+         */
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DELETE FROM lyrics")
             }
         }
     }

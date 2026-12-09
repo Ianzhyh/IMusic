@@ -1,4 +1,4 @@
-﻿package com.ianmusica.android.ui.library
+package com.ianmusica.android.ui.library
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.PlaylistCard
+import com.ianmusica.android.ui.components.IanAsyncImage
 import com.ianmusica.android.ui.components.IanHomeRowHorizontalPadding
 import com.ianmusica.android.ui.components.homeArtworkBorder
 import com.kyant.capsule.ContinuousRoundedRectangle
@@ -272,7 +273,7 @@ private fun CustomPlaylistGalleryCard(
                     size = 40.dp,
                 )
             } else {
-                AsyncImage(
+                IanAsyncImage(
                     model = item.coverUrl,
                     contentDescription = null,
                     modifier = Modifier.fillMaxSize(),

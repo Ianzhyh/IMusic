@@ -57,6 +57,8 @@ import coil.compose.AsyncImage
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.DownloadedSong
 import com.ianmusica.android.domain.formatBytes
+import com.ianmusica.android.ui.components.IanAsyncImage
+import com.ianmusica.android.ui.components.IanSmallArtworkLoadingSize
 import com.ianmusica.android.ui.components.ExpandableTopSearchOverlay
 import com.ianmusica.android.ui.components.IanHomeRowHorizontalPadding
 import com.ianmusica.android.ui.components.IanPinnedListPage
@@ -480,7 +482,8 @@ private fun ActiveDownloadRow(
             contentAlignment = Alignment.Center,
         ) {
             if (task.albumUrl.isNotBlank()) {
-                AsyncImage(
+                IanAsyncImage(
+                    loadingSize = IanSmallArtworkLoadingSize,
                     model = task.albumUrl,
                     contentDescription = null,
                     modifier = Modifier.fillMaxSize(),
@@ -707,7 +710,8 @@ private fun DownloadedRow(
                     size = 20.dp,
                 )
                 if (download.albumUrl.isNotBlank()) {
-                    AsyncImage(
+                    IanAsyncImage(
+                        loadingSize = IanSmallArtworkLoadingSize,
                         model = download.albumUrl,
                         contentDescription = null,
                         modifier = Modifier.fillMaxSize(),

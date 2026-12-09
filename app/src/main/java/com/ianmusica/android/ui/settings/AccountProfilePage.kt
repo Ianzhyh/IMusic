@@ -54,6 +54,7 @@ import com.ianmusica.android.domain.CloudPlaylist
 import com.ianmusica.android.domain.ListenRankEntry
 import com.ianmusica.android.domain.QQUserProfile
 import com.ianmusica.android.domain.Song
+import com.ianmusica.android.ui.components.IanAsyncImage
 import com.ianmusica.android.ui.components.IanHomeRowHorizontalPadding
 import com.ianmusica.android.ui.components.IanPinnedListPage
 import com.ianmusica.android.ui.components.IanProgressIndicator
@@ -650,7 +651,7 @@ private fun AccountHeroCard(
                     ) {
                         val avatarUrl = userProfile?.avatarUrl
                         if (!avatarUrl.isNullOrBlank()) {
-                            AsyncImage(
+                            IanAsyncImage(
                                 model = avatarUrl,
                                 contentDescription = null,
                                 modifier = Modifier.fillMaxSize(),

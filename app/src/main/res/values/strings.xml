@@ -94,6 +94,9 @@
     <!-- Search -->
     <string name="search_hint">搜索歌曲、歌手或专辑</string>
     <string name="search_history">历史搜索</string>
+    <string name="search_hot_words">热搜</string>
+    <string name="search_suggest_hint">暂无联想词，按回车直接搜索</string>
+    <string name="artist_similar">相似歌手</string>
     <string name="search_clear_history">清除历史记录</string>
     <string name="search_failed">搜索失败</string>
     <string name="search_categories_hint">歌手、歌曲、歌单</string>
@@ -593,6 +596,14 @@
     <string name="song_info_downloaded">已下载</string>
     <string name="song_info_duration">时长</string>
     <string name="song_info_id">歌曲 ID</string>
+    <string name="song_info_fav_count">收藏数</string>
+    <string name="song_info_labels">标签</string>
+    <string name="player_relations">相似与相关</string>
+    <string name="song_relations_similar">相似歌曲</string>
+    <string name="song_relations_other_versions">其他版本</string>
+    <string name="song_relations_playlists">相关歌单</string>
+    <string name="song_relations_empty">暂无更多相关内容</string>
+    <string name="song_relations_loading">正在加载…</string>
     <string name="artist_not_found">未找到对应歌手资料</string>
     <string name="comments_copy">复制</string>
     <string name="comments_delete">删除</string>

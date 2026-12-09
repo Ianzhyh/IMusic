@@ -21,4 +21,7 @@ interface AlbumArtistRepository {
         limit: Int = 50,
         order: Int = 1,
     ): List<Song>
+
+    /** 相似歌手（`music.SimilarSingerSvr.GetSimilarSingerList`），用于歌手页底部推荐。 */
+    suspend fun getSimilarArtists(singermid: String, limit: Int = 12): List<ArtistPreview>
 }

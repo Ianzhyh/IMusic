@@ -93,6 +93,7 @@ import io.github.neoruaa.glasmio.ui.GlasmioTextField
 internal val LocalHideSectionTitle = compositionLocalOf { false }
 
 private class SettingsNavEntry(
+    val key: String,
     val title: String,
     val sfSymbol: String,
     val content: @Composable () -> Unit,
@@ -604,7 +605,8 @@ fun SettingsPage(
                 }
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    text = "Melodix",
+                    // 展示名统一走 strings.xml 的 app_name（IMusic），不再硬编码旧品牌名
+                    text = stringResource(R.string.app_name),
                     style = IosTypography.title2,
                     fontWeight = FontWeight.Bold,
                     color = colors.content,
@@ -692,17 +694,21 @@ fun SettingsPage(
     }
 
     val sections: List<SettingsNavEntry> = listOf(
-        SettingsNavEntry(sectionPlaybackQuality, "waveform", playbackQualitySection),
-        SettingsNavEntry(sectionEffects, "slider.horizontal.3", effectsSection),
-        SettingsNavEntry(lyricsSettingsTitle, "quote.bubble", lyricsSection),
-        SettingsNavEntry(sectionAppearance, "paintbrush", appearanceSection),
-        SettingsNavEntry(sectionIsland, "sparkles", islandSection),
-        SettingsNavEntry(sectionStorage, "internaldrive.fill", storageSection),
-        SettingsNavEntry(sectionAccount, "person.crop.circle", accountSection),
-        SettingsNavEntry(sectionAbout, "info.circle", aboutSection),
+        SettingsNavEntry("playback", sectionPlaybackQuality, "waveform", playbackQualitySection),
+        SettingsNavEntry("effects", sectionEffects, "slider.horizontal.3", effectsSection),
+        SettingsNavEntry("lyrics", lyricsSettingsTitle, "quote.bubble", lyricsSection),
+        SettingsNavEntry("appearance", sectionAppearance, "paintbrush", appearanceSection),
+        SettingsNavEntry("island", sectionIsland, "sparkles", islandSection),
+        SettingsNavEntry("storage", sectionStorage, "internaldrive.fill", storageSection),
+        SettingsNavEntry("account", sectionAccount, "person.crop.circle", accountSection),
+        SettingsNavEntry("about", sectionAbout, "info.circle", aboutSection),
     ) + if (hasCrashLogs) {
-        listOf(SettingsNavEntry(sectionDiagnostics, "exclamationmark.triangle", diagnosticsSection))
+        listOf(SettingsNavEntry("diagnostics", sectionDiagnostics, "exclamationmark.triangle", diagnosticsSection))
     } else emptyList()
+
+    // 手机单栏一级页的分组行必须按 key 取下标：写死数字会在插入新分区后整体错位
+    // （之前新增「灵动岛」后，点「存储」打开的是灵动岛页）。
+    fun sectionIndex(key: String): Int = sections.indexOfFirst { it.key == key }
 
     val safeSelectedIndex = selectedSectionIndex.coerceIn(0, sections.lastIndex)
 
@@ -795,17 +801,17 @@ fun SettingsPage(
                                 title = sectionPlaybackQuality,
                                 systemName = "waveform",
                                 showTopSeparator = false,
-                                onClick = { openedSectionIndex = 0 },
+                                onClick = { openedSectionIndex = sectionIndex("playback") },
                             )
                             GlasmioListRow(
                                 title = sectionEffects,
                                 systemName = "slider.horizontal.3",
-                                onClick = { openedSectionIndex = 1 },
+                                onClick = { openedSectionIndex = sectionIndex("effects") },
                             )
                             GlasmioListRow(
                                 title = lyricsSettingsTitle,
                                 systemName = "quote.bubble",
-                                onClick = { openedSectionIndex = 2 },
+                                onClick = { openedSectionIndex = sectionIndex("lyrics") },
                             )
                         }
                     }
@@ -819,7 +825,12 @@ fun SettingsPage(
                                 title = sectionAppearance,
                                 systemName = "paintbrush",
                                 showTopSeparator = false,
-                                onClick = { openedSectionIndex = 3 },
+                                onClick = { openedSectionIndex = sectionIndex("appearance") },
+                            )
+                            GlasmioListRow(
+                                title = sectionIsland,
+                                systemName = "sparkles",
+                                onClick = { openedSectionIndex = sectionIndex("island") },
                             )
                         }
                     }
@@ -833,12 +844,12 @@ fun SettingsPage(
                                 title = sectionStorage,
                                 systemName = "internaldrive.fill",
                                 showTopSeparator = false,
-                                onClick = { openedSectionIndex = 4 },
+                                onClick = { openedSectionIndex = sectionIndex("storage") },
                             )
                             GlasmioListRow(
                                 title = sectionAccount,
                                 systemName = "person.crop.circle",
-                                onClick = { openedSectionIndex = 5 },
+                                onClick = { openedSectionIndex = sectionIndex("account") },
                             )
                         }
                     }
@@ -852,13 +863,13 @@ fun SettingsPage(
                                 title = sectionAbout,
                                 systemName = "info.circle",
                                 showTopSeparator = false,
-                                onClick = { openedSectionIndex = 6 },
+                                onClick = { openedSectionIndex = sectionIndex("about") },
                             )
                             if (hasCrashLogs) {
                                 GlasmioListRow(
                                     title = sectionDiagnostics,
                                     systemName = "exclamationmark.triangle",
-                                    onClick = { openedSectionIndex = 7 },
+                                    onClick = { openedSectionIndex = sectionIndex("diagnostics") },
                                 )
                             }
                         }

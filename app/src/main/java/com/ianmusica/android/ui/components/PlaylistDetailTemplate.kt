@@ -4,6 +4,7 @@ import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -69,6 +70,8 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.ianmusica.android.ui.components.IanAsyncImage
+import com.ianmusica.android.ui.components.IanSmallArtworkLoadingSize
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.Song
 import com.ianmusica.android.theme.color.ColorExtractionUtils
@@ -245,18 +248,19 @@ fun PlaylistDetailTemplate(
                 if (!searchShowing && detailStateKey == 3) {
                     AnimatedContent(
                         targetState = selection.active,
+                        contentAlignment = Alignment.CenterEnd,
                         transitionSpec = {
-                            (androidx.compose.animation.scaleIn(
+                            ((androidx.compose.animation.scaleIn(
                                 animationSpec = SpringPresets.liquidDroplet(),
                                 initialScale = 0.72f,
                                 transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 0.5f),
-                            ) + fadeIn(tween(180))).togetherWith(
+                            ) + fadeIn(tween(130))).togetherWith(
                                 androidx.compose.animation.scaleOut(
                                     animationSpec = SpringPresets.liquidDroplet(),
                                     targetScale = 0.72f,
                                     transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 0.5f),
-                                ) + fadeOut(tween(130)),
-                            )
+                                ) + fadeOut(tween(80)),
+                            )).using(SizeTransform(clip = false))
                         },
                         label = "DetailTopBarSelectionMorph",
                     ) { isSelecting ->
@@ -867,7 +871,8 @@ private fun SelectableSongRow(
                     size = 20.dp,
                 )
                 if (song.albumUrl.isNotBlank()) {
-                    AsyncImage(
+                    IanAsyncImage(
+                        loadingSize = IanSmallArtworkLoadingSize,
                         model = song.albumUrl,
                         contentDescription = null,
                         modifier = Modifier.fillMaxSize(),
@@ -972,7 +977,7 @@ internal fun DetailHeroSection(
                 size = 44.dp,
             )
             if (!coverUrl.isNullOrBlank()) {
-                AsyncImage(
+                IanAsyncImage(
                     model = coverUrl,
                     contentDescription = null,
                     modifier = Modifier.fillMaxSize(),
@@ -1067,9 +1072,11 @@ internal fun DetailHeroSection(
                 ) {
                     AnimatedContent(
                         targetState = isSaved,
+                        contentAlignment = Alignment.Center,
                         transitionSpec = {
-                            (scaleIn(SpringPresets.liquidPress(), initialScale = 0.55f) + fadeIn(tween(150)))
-                                .togetherWith(scaleOut(SpringPresets.liquidPress(), targetScale = 0.55f) + fadeOut(tween(120)))
+                            ((scaleIn(SpringPresets.liquidPress(), initialScale = 0.55f) + fadeIn(tween(130)))
+                                .togetherWith(scaleOut(SpringPresets.liquidPress(), targetScale = 0.55f) + fadeOut(tween(90))))
+                                .using(SizeTransform(clip = false))
                         },
                         label = "DetailHeroSavedIconMorph",
                     ) { saved ->

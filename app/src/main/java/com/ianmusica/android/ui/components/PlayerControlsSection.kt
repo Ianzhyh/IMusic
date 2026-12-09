@@ -1,6 +1,7 @@
 ﻿package com.ianmusica.android.ui.components
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -132,9 +133,11 @@ fun PlayerControls(
         ) {
             AnimatedContent(
                 targetState = uiState.isBuffering to uiState.isPlaying,
+                contentAlignment = Alignment.Center,
                 transitionSpec = {
-                    (scaleIn(spring(dampingRatio = 0.72f, stiffness = 460f), initialScale = 0.78f) + fadeIn(tween(150)))
-                        .togetherWith(scaleOut(tween(120), targetScale = 0.78f) + fadeOut(tween(120)))
+                    ((scaleIn(spring(dampingRatio = 0.72f, stiffness = 560f), initialScale = 0.78f) + fadeIn(tween(120)))
+                        .togetherWith(scaleOut(tween(90), targetScale = 0.78f) + fadeOut(tween(90))))
+                        .using(SizeTransform(clip = false))
                 },
                 label = "PlayPauseMorph",
             ) { (buffering, playing) ->

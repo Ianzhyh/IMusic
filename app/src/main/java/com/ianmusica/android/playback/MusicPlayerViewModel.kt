@@ -59,6 +59,7 @@ class MusicPlayerViewModel @Inject constructor(
     private val songDownloadManager: SongDownloadManager,
     private val qqAccountRepository: QQAccountRepository,
     private val playlistRepository: com.ianmusica.android.domain.PlaylistRepository,
+    private val songInsightRepository: com.ianmusica.android.domain.SongInsightRepository,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(PlaybackUiState())
@@ -75,6 +76,37 @@ class MusicPlayerViewModel @Inject constructor(
 
     /** 睡眠定时「播完整首歌再停止播放」的武装状态，供 UI 回显。 */
     val playUntilEndFlow: StateFlow<Boolean> = sleepTimerManager.playUntilEndFlow
+
+    // ---- 单曲扩展资料（收藏数 / 制作人 / 标签 / 相似歌曲 / 其他版本 / 相关歌单）----
+
+    private val _songInsight = MutableStateFlow<com.ianmusica.android.domain.SongInsight?>(null)
+    val songInsight: StateFlow<com.ianmusica.android.domain.SongInsight?> = _songInsight.asStateFlow()
+
+    private var insightSongmid: String = ""
+    private var insightJob: Job? = null
+
+    /**
+     * 按需加载当前歌曲的扩展资料（打开「歌曲信息 / 关联」抽屉时调用）。
+     * 同一首歌只请求一次；换歌后旧结果立即清空，避免串歌。
+     */
+    fun loadSongInsight(songmid: String = uiState.value.currentSongmid) {
+        if (songmid.isBlank()) return
+        if (songmid == insightSongmid && _songInsight.value != null) return
+        insightSongmid = songmid
+        insightJob?.cancel()
+        insightJob = viewModelScope.launch {
+            _songInsight.value = null
+            val insight = try {
+                songInsightRepository.getInsight(songmid)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("MusicPlayerViewModel", "loadSongInsight 失败: $songmid", e)
+                null
+            }
+            if (insightSongmid == songmid) _songInsight.value = insight
+        }
+    }
 
     // ---- 相似歌曲电台（对齐桌面端 radioMode）----
 

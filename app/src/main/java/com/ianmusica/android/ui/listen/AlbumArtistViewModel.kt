@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.ianmusica.android.domain.AlbumArtistRepository
 import com.ianmusica.android.domain.AlbumDetail
 import com.ianmusica.android.domain.ArtistDetail
+import com.ianmusica.android.domain.ArtistPreview
 import com.ianmusica.android.domain.Song
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
@@ -55,6 +56,11 @@ class AlbumArtistViewModel @Inject constructor(
     private val _artistState = MutableStateFlow<ArtistUiState>(ArtistUiState.Loading)
     val artistState: StateFlow<ArtistUiState> = _artistState.asStateFlow()
 
+    /** 相似歌手：歌手页底部推荐，加载失败保持空列表（不阻塞主内容）。 */
+    private val _similarArtists = MutableStateFlow<List<ArtistPreview>>(emptyList())
+    val similarArtists: StateFlow<List<ArtistPreview>> = _similarArtists.asStateFlow()
+    private var similarJob: Job? = null
+
     private var albumJob: Job? = null
     private var artistJob: Job? = null
     private var artistSongsJob: Job? = null
@@ -94,6 +100,23 @@ class AlbumArtistViewModel @Inject constructor(
             }
             _artistState.value = ArtistUiState.Success(detail, sortOrder = SORT_HOT)
             loadArtistSongsPage(singermid, detail.name, nextPage = false, order = SORT_HOT)
+            loadSimilarArtists(singermid)
+        }
+    }
+
+    /** 相似歌手与主内容并行加载，失败静默（列表保持为空）。 */
+    fun loadSimilarArtists(singermid: String) {
+        if (singermid.isEmpty()) return
+        similarJob?.cancel()
+        similarJob = viewModelScope.launch {
+            _similarArtists.value = emptyList()
+            _similarArtists.value = try {
+                repository.getSimilarArtists(singermid)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emptyList()
+            }
         }
     }
 

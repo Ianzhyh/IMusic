@@ -94,6 +94,9 @@
     <!-- Search -->
     <string name="search_hint">Search songs, artists, or albums</string>
     <string name="search_history">Search History</string>
+    <string name="search_hot_words">Trending</string>
+    <string name="search_suggest_hint">No suggestions. Press enter to search.</string>
+    <string name="artist_similar">Similar artists</string>
     <string name="search_clear_history">Clear search history</string>
     <string name="search_failed">Search failed</string>
     <string name="search_categories_hint">Artists, songs, playlists</string>
@@ -539,6 +542,14 @@
     <string name="song_info_downloaded">Downloaded</string>
     <string name="song_info_duration">Duration</string>
     <string name="song_info_id">Song ID</string>
+    <string name="song_info_fav_count">Favorites</string>
+    <string name="song_info_labels">Tags</string>
+    <string name="player_relations">Similar &amp; Related</string>
+    <string name="song_relations_similar">Similar songs</string>
+    <string name="song_relations_other_versions">Other versions</string>
+    <string name="song_relations_playlists">Related playlists</string>
+    <string name="song_relations_empty">Nothing related yet</string>
+    <string name="song_relations_loading">Loading…</string>
     <string name="artist_not_found">Artist details not found</string>
     <string name="comments_copy">Copy</string>
     <string name="comments_delete">Delete</string>

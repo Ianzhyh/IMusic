@@ -1,6 +1,7 @@
 package com.ianmusica.android.ui.listen
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
@@ -35,6 +36,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -57,6 +60,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.dropShadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -74,6 +79,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -81,6 +87,7 @@ import coil.compose.AsyncImage
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.AlbumPreview
 import com.ianmusica.android.domain.ArtistDetail
+import com.ianmusica.android.domain.ArtistPreview
 import com.ianmusica.android.domain.ArtistWikiFact
 import com.ianmusica.android.domain.Song
 import com.ianmusica.android.theme.color.ColorExtractionUtils
@@ -95,12 +102,11 @@ import com.ianmusica.android.ui.components.LiquidDropletPresence
 import com.ianmusica.android.ui.components.LocalGlassBackdrop
 import com.ianmusica.android.ui.components.SongMoreMenuButton
 import com.ianmusica.android.ui.components.SpringPresets
-import com.ianmusica.android.ui.components.adaptiveGridColumns
+import com.ianmusica.android.ui.components.computeStrokeArcInset
+import com.ianmusica.android.ui.components.tabletGridColumns
 import com.ianmusica.android.ui.components.homeArtworkBorder
 import com.ianmusica.android.ui.components.rememberCoverBackground
 import com.ianmusica.android.ui.components.rememberIanDetailTitleProgress
-import com.ianmusica.android.ui.components.rememberWindowWidthSizeClass
-import com.ianmusica.android.ui.components.shouldUseDualPaneDetail
 import com.ianmusica.android.ui.components.songListDividerColor
 import com.kyant.capsule.ContinuousRoundedRectangle
 import com.kyant.shapes.Capsule
@@ -118,6 +124,7 @@ import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.icons.SfSymbol
 import io.github.neoruaa.glasmio.scaffold.GlasmioPinnedPage
+import io.github.neoruaa.glasmio.scaffold.LocalGlasmioSidebarInsets
 import io.github.neoruaa.glasmio.scaffold.rememberGlasmioHeaderScrollEdgeState
 import io.github.neoruaa.glasmio.ui.GlasmioButton
 import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
@@ -144,11 +151,13 @@ fun ArtistDetailPage(
     onPlayAll: (List<Song>, Int) -> Unit,
     onAddToPlaylist: (Song) -> Unit,
     onOpenAlbum: (AlbumPreview) -> Unit,
+    onOpenArtist: (ArtistPreview) -> Unit = {},
     bottomPadding: Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
     LaunchedEffect(singermid) { viewModel.loadArtist(singermid, artistName) }
     val state by viewModel.artistState.collectAsStateWithLifecycle()
+    val similarArtists by viewModel.similarArtists.collectAsStateWithLifecycle()
     var selectedTab by rememberSaveable(singermid) { mutableIntStateOf(0) } // 0=歌曲 1=专辑 2=百科
     var songFilterQuery by rememberSaveable(singermid) { mutableStateOf("") }
 
@@ -169,13 +178,16 @@ fun ArtistDetailPage(
     }
     val colors = detailColors
     val configuration = LocalConfiguration.current
-    val useDualPane = shouldUseDualPaneDetail(configuration.screenWidthDp)
-    val baseColumns = adaptiveGridColumns(rememberWindowWidthSizeClass())
-    val columns = if (useDualPane && configuration.screenWidthDp < 1100) {
-        baseColumns.coerceAtMost(3)
-    } else {
-        baseColumns
+    // 内容可用宽度（扣掉展开的侧边栏）：侧边栏展开时若继续双栏，右侧会被挤成 4 列小卡。
+    val sidebarInsetDp = with(LocalDensity.current) {
+        LocalGlasmioSidebarInsets.current.getLeft(this, LayoutDirection.Ltr).toDp().value.toInt()
     }
+    val contentWidthDp = (configuration.screenWidthDp - sidebarInsetDp).coerceAtLeast(320)
+    val useDualPane = contentWidthDp >= 1000
+    // 双栏时按右栏实际宽度算列数；单栏时按整块内容宽度算。
+    val columns = tabletGridColumns(
+        if (useDualPane) (contentWidthDp * 0.62f).toInt() else contentWidthDp,
+    )
 
     val listState = rememberLazyListState()
     val titlePosition = remember(singermid) { IanDetailTitlePosition() }
@@ -351,6 +363,8 @@ fun ArtistDetailPage(
                             onPlaySong = { idx -> onPlayAll(filteredSongs, idx) },
                             onAddToPlaylist = onAddToPlaylist,
                             onOpenAlbum = onOpenAlbum,
+                            similarArtists = similarArtists,
+                            onOpenArtist = onOpenArtist,
                             coverBg = coverBg,
                             colors = colors,
                         )
@@ -465,6 +479,8 @@ private fun LazyListScope.artistDetailTabItems(
     onPlaySong: (Int) -> Unit,
     onAddToPlaylist: (Song) -> Unit,
     onOpenAlbum: (AlbumPreview) -> Unit,
+    similarArtists: List<ArtistPreview> = emptyList(),
+    onOpenArtist: (ArtistPreview) -> Unit = {},
     coverBg: CoverBackground,
     colors: io.github.neoruaa.glasmio.core.GlassColors,
 ) {
@@ -711,6 +727,17 @@ private fun LazyListScope.artistDetailTabItems(
                         ),
                 )
             }
+            if (similarArtists.isNotEmpty()) {
+                item(key = "artist-similar-artists", contentType = "artist_similar") {
+                    ArtistSimilarRow(
+                        artists = similarArtists,
+                        onArtistClick = onOpenArtist,
+                        modifier = Modifier
+                            .animateItem()
+                            .padding(top = 18.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -858,9 +885,11 @@ private fun ArtistImmersiveHero(
                     ) {
                         AnimatedContent(
                             targetState = isFollowed,
+                            contentAlignment = Alignment.Center,
                             transitionSpec = {
-                                (scaleIn(SpringPresets.liquidPress(), initialScale = 0.55f) + fadeIn())
-                                    .togetherWith(scaleOut(SpringPresets.liquidPress(), targetScale = 0.55f) + fadeOut())
+                                ((scaleIn(SpringPresets.liquidPress(), initialScale = 0.55f) + fadeIn())
+                                    .togetherWith(scaleOut(SpringPresets.liquidPress(), targetScale = 0.55f) + fadeOut()))
+                                    .using(SizeTransform(clip = false))
                             },
                             label = "ArtistFollowIconMorph",
                         ) { followed ->
@@ -886,8 +915,13 @@ private fun ListenedProgressRing(
 ) {
     Canvas(modifier = Modifier.size(18.dp)) {
         val strokeWidth = 2.4.dp.toPx()
+        val (arcInset, arcDiameter) = computeStrokeArcInset(
+            canvasMinDimensionPx = size.minDimension,
+            strokeWidthPx = strokeWidth,
+        )
         drawCircle(
             color = trackColor,
+            radius = arcDiameter / 2f,
             style = Stroke(width = strokeWidth),
         )
         val sweep = (progress.coerceIn(0f, 1f) * 360f).coerceAtLeast(if (progress > 0f) 12f else 0f)
@@ -897,6 +931,8 @@ private fun ListenedProgressRing(
                 startAngle = -90f,
                 sweepAngle = sweep,
                 useCenter = false,
+                topLeft = Offset(arcInset, arcInset),
+                size = Size(arcDiameter, arcDiameter),
                 style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
             )
         }
@@ -1404,6 +1440,77 @@ private fun <T> ArtistThemeSegmentedTabs(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 8.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 相似歌手横滑画廊（百科分栏底部）：头像圆形 + 名字，点击进入该歌手页。
+ * 数据来自 `music.SimilarSingerSvr.GetSimilarSingerList`。
+ */
+@Composable
+private fun ArtistSimilarRow(
+    artists: List<ArtistPreview>,
+    onArtistClick: (ArtistPreview) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalGlassColors.current
+    Column(modifier = modifier.fillMaxWidth()) {
+        Text(
+            text = stringResource(R.string.artist_similar),
+            style = IosTypography.title2,
+            fontWeight = FontWeight.Bold,
+            color = colors.content,
+            modifier = Modifier.padding(horizontal = IanHomeRowHorizontalPadding),
+        )
+        Spacer(Modifier.height(12.dp))
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = IanHomeRowHorizontalPadding),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            items(artists, key = { it.id }) { artist ->
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .width(76.dp)
+                        .clickable(role = Role.Button) { onArtistClick(artist) },
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(72.dp)
+                            .clip(CircleShape)
+                            .background(colors.content.copy(alpha = 0.08f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (artist.coverUrl.isNotBlank()) {
+                            AsyncImage(
+                                model = artist.coverUrl,
+                                contentDescription = null,
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Crop,
+                            )
+                        } else {
+                            SfIcon(
+                                systemName = "person.fill",
+                                contentDescription = null,
+                                tint = colors.secondaryContent,
+                                size = 26.dp,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = artist.name,
+                        style = IosTypography.caption1,
+                        color = colors.content,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }

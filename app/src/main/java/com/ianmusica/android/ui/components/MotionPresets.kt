@@ -37,38 +37,48 @@ import com.ianmusica.android.theme.Motion
  */
 object SpringPresets {
 
-    /** Snappy：图标按钮、小交互元素（ζ 0.425 / k 400） */
-    fun <T> snappy() = spring<T>(dampingRatio = 0.425f, stiffness = 400f)
+    /** Snappy：图标按钮、小交互元素（ζ 0.45 / k 520） */
+    fun <T> snappy() = spring<T>(dampingRatio = 0.45f, stiffness = 520f)
 
-    /** Standard：页面过渡、面板进出（ζ 0.722 / k 300） */
-    fun <T> standard() = spring<T>(dampingRatio = 0.722f, stiffness = 300f)
+    /** Standard：页面过渡、面板进出（ζ 0.76 / k 420） */
+    fun <T> standard() = spring<T>(dampingRatio = 0.76f, stiffness = 420f)
 
-    /** Bouncy：Toast、通知（ζ 0.535 / k 350） */
-    fun <T> bouncy() = spring<T>(dampingRatio = 0.535f, stiffness = 350f)
+    /** Bouncy：Toast、通知（ζ 0.56 / k 440） */
+    fun <T> bouncy() = spring<T>(dampingRatio = 0.56f, stiffness = 440f)
 
-    /** Heavy：队列抽屉、全屏歌词滑动（ζ 0.868 / k 260） */
-    fun <T> heavy() = spring<T>(dampingRatio = 0.868f, stiffness = 260f)
+    /** Heavy：队列抽屉、全屏歌词滑动（ζ 0.868 / k 340） */
+    fun <T> heavy() = spring<T>(dampingRatio = 0.868f, stiffness = 340f)
 
-    /** Gentle：背景色过渡、环境效果（ζ 1.0 过阻尼 / k 200） */
-    fun <T> gentle() = spring<T>(dampingRatio = 1f, stiffness = 200f)
+    /** Gentle：背景色过渡、环境效果（ζ 1.0 过阻尼 / k 240） */
+    fun <T> gentle() = spring<T>(dampingRatio = 1f, stiffness = 240f)
 
-    /** LiquidDroplet：液态玻璃水滴融合、折叠成球、悬浮条展开的 Q 弹果冻弹簧（ζ 0.56 / k 280） */
-    fun <T> liquidDroplet() = spring<T>(dampingRatio = 0.56f, stiffness = 280f)
+    /** LiquidDroplet：液态玻璃水滴融合、折叠成球、悬浮条展开的 Q 弹果冻弹簧（ζ 0.62 / k 390） */
+    fun <T> liquidDroplet() = spring<T>(dampingRatio = 0.62f, stiffness = 390f)
 
-    /** LiquidPress：液态微交互按压/图标切换回弹（对标 Glasmio 按压物理，ζ 0.46 / k 420） */
-    fun <T> liquidPress() = spring<T>(dampingRatio = 0.46f, stiffness = 420f)
+    /** LiquidPress：液态微交互按压/图标切换回弹（对标 Glasmio 按压物理，ζ 0.50 / k 540） */
+    fun <T> liquidPress() = spring<T>(dampingRatio = 0.50f, stiffness = 540f)
 
-    /** LiquidSheet：全屏播放页内部板块、底部抽屉与悬浮栏进出（ζ 0.78 / k 310） */
-    fun <T> liquidSheet() = spring<T>(dampingRatio = 0.78f, stiffness = 310f)
+    /** LiquidSheet：全屏播放页内部板块、底部抽屉与悬浮栏进出（ζ 0.82 / k 450） */
+    fun <T> liquidSheet() = spring<T>(dampingRatio = 0.82f, stiffness = 450f)
 
     /**
-     * PlayerMorph：Mini 播放器 ↔ 全屏播放页往返专用液态形变弹簧（临界阻尼 ζ 1.0 / k 300）。
-     * 对齐 iOS 26 音乐播放器展开手感：起止利落流畅、零回弹过冲与胶囊裁切抖动。
+     * PlayerMorph：Mini 播放器 ↔ 全屏播放页往返专用液态形变弹簧（近临界阻尼 ζ 0.94 / k 540）。
+     * 约 240ms 干脆落位、零回弹过冲与胶囊裁切抖动。
      */
-    fun <T> playerMorph() = spring<T>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 300f)
+    fun <T> playerMorph() = spring<T>(dampingRatio = 0.94f, stiffness = 540f)
 
-    /** PageParallax：iOS 风格页面推入与返回视差弹簧（ζ 0.80 / k 340） */
-    fun <T> pageParallax() = spring<T>(dampingRatio = 0.80f, stiffness = 340f)
+    /**
+     * SearchMorph：手机端悬浮搜索栏 ↔ 底栏搜索球与底部导航侧推共用高响应弹簧（ζ 0.92 / k 740）。
+     * 约 190ms 干脆完成收球与底栏推进，过冲 < 0.1%（肉眼零抖动），无尾段拖曳感。
+     */
+    fun searchMorph() = spring(
+        dampingRatio = 0.92f,
+        stiffness = 740f,
+        visibilityThreshold = 0.005f,
+    )
+
+    /** PageParallax：iOS 风格页面推入与返回视差弹簧（ζ 0.84 / k 520） */
+    fun <T> pageParallax() = spring<T>(dampingRatio = 0.84f, stiffness = 520f)
 
     /**
      * Glasmio `BottomNavigationContact` 标准静止净距（8.dp）。

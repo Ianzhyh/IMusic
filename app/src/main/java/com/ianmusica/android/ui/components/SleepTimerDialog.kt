@@ -148,7 +148,7 @@ fun SleepTimerDialog(
                                 text = min.toString(),
                                 style = IosTypography.headline,
                                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (isSelected) androidx.compose.material3.MaterialTheme.colorScheme.onPrimary else colors.content,
+                                color = if (isSelected) androidx.compose.ui.graphics.Color.White else colors.content,
                             )
                         }
                     }

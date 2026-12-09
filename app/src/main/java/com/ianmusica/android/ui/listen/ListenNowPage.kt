@@ -3,6 +3,7 @@ package com.ianmusica.android.ui.listen
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
@@ -97,6 +98,8 @@ import com.ianmusica.android.domain.PlaylistPreview
 import com.ianmusica.android.domain.Song
 import com.ianmusica.android.domain.ToplistPreview
 import com.ianmusica.android.network.QqCoverUrlUtils
+import com.ianmusica.android.ui.components.IanAsyncImage
+import com.ianmusica.android.ui.components.IanSmallArtworkLoadingSize
 import com.ianmusica.android.ui.components.AddToPlaylistDialog
 import com.ianmusica.android.ui.components.IanHomeCardSpacing
 import com.ianmusica.android.ui.components.IanHomeRowHorizontalPadding
@@ -127,6 +130,7 @@ import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.core.swipeBackExcluded
 import io.github.neoruaa.glasmio.glass.GlassEmphasis
 import io.github.neoruaa.glasmio.glass.GlasmioToolbarActionStyle
+import io.github.neoruaa.glasmio.glass.LocalIosToolbarActionGroup
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.icons.SfSymbol
 import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalContentPadding
@@ -230,42 +234,45 @@ fun ListenNowPage(
                 backgroundColor = if (colors.isDark) colors.groupedBackground else Color.White,
                 isRefreshing = isRefreshing,
                 onRefresh = onRefresh,
-                actionsStyle = GlasmioToolbarActionStyle.Merged,
+                actionsStyle = GlasmioToolbarActionStyle.Separated,
                 actions = {
                     AnimatedContent(
                         targetState = editMode,
+                        contentAlignment = Alignment.CenterEnd,
                         transitionSpec = {
-                            (scaleIn(
+                            ((scaleIn(
                                 animationSpec = SpringPresets.liquidDroplet(),
                                 initialScale = 0.72f,
                                 transformOrigin = TransformOrigin(1f, 0.5f),
-                            ) + fadeIn(tween(180))).togetherWith(
+                            ) + fadeIn(tween(130))).togetherWith(
                                 scaleOut(
                                     animationSpec = SpringPresets.liquidDroplet(),
                                     targetScale = 0.72f,
                                     transformOrigin = TransformOrigin(1f, 0.5f),
-                                ) + fadeOut(tween(130)),
-                            )
+                                ) + fadeOut(tween(80)),
+                            )).using(SizeTransform(clip = false))
                         },
                         label = "HomeTopBarEditModeMorph",
                     ) { isEditing ->
                         if (isEditing) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                GlasmioIconButton(
-                                    onClick = onDoneCustomize,
-                                    emphasis = GlassEmphasis.Prominent,
-                                    nativeNavigationFlex = true,
+                            CompositionLocalProvider(LocalIosToolbarActionGroup provides null) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    SfIcon("checkmark", stringResource(R.string.home_done), size = 18.dp)
-                                }
-                                GlasmioIconButton(
-                                    onClick = { showHiddenTray = true },
-                                    nativeNavigationFlex = true,
-                                ) {
-                                    SfIcon("eye.slash", stringResource(R.string.home_hidden_tray_title), size = 18.dp)
+                                    GlasmioIconButton(
+                                        onClick = onDoneCustomize,
+                                        emphasis = GlassEmphasis.Prominent,
+                                        nativeNavigationFlex = true,
+                                    ) {
+                                        SfIcon("checkmark", stringResource(R.string.home_done), size = 18.dp)
+                                    }
+                                    GlasmioIconButton(
+                                        onClick = { showHiddenTray = true },
+                                        nativeNavigationFlex = true,
+                                    ) {
+                                        SfIcon("eye.slash", stringResource(R.string.home_hidden_tray_title), size = 18.dp)
+                                    }
                                 }
                             }
                         } else {
@@ -1268,7 +1275,7 @@ private fun HomeEditorialHeroCard(
             ),
     ) {
         // 底层：清晰全出血封面
-        AsyncImage(
+        IanAsyncImage(
             model = coverUrl,
             contentDescription = card.displayTitle,
             modifier = Modifier.fillMaxSize(),
@@ -1432,7 +1439,7 @@ private fun PlaylistCard(
                 .background(MaterialTheme.colorScheme.surfaceVariant)
                 .homeArtworkBorder(shape),
         ) {
-            AsyncImage(
+            IanAsyncImage(
                 model = playlist.coverUrl,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
@@ -1531,7 +1538,8 @@ private fun NewSongCard(
                 .background(MaterialTheme.colorScheme.surfaceVariant)
                 .homeArtworkBorder(shape),
         ) {
-            AsyncImage(
+            IanAsyncImage(
+                loadingSize = IanSmallArtworkLoadingSize,
                 model = track.albumUrl,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
@@ -1581,7 +1589,7 @@ private fun AlbumCard(
                 .background(MaterialTheme.colorScheme.surfaceVariant)
                 .homeArtworkBorder(shape),
         ) {
-            AsyncImage(
+            IanAsyncImage(
                 model = album.coverUrl,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
@@ -1752,7 +1760,8 @@ fun CompactSongItem(
                 size = 20.dp,
             )
             if (song.albumUrl.isNotBlank()) {
-                AsyncImage(
+                IanAsyncImage(
+                    loadingSize = IanSmallArtworkLoadingSize,
                     model = song.albumUrl,
                     contentDescription = null,
                     modifier = Modifier.fillMaxSize(),

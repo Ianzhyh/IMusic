@@ -1,4 +1,4 @@
-﻿package com.ianmusica.android.ui.components
+package com.ianmusica.android.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -34,6 +34,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.ianmusica.android.ui.components.IanAsyncImage
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.PlaylistCard
 import com.kyant.capsule.ContinuousRoundedRectangle
@@ -208,7 +209,7 @@ private fun PlaylistOptionRow(
                 size = 20.dp,
             )
             if (item.coverUrl.isNotEmpty()) {
-                AsyncImage(
+                IanAsyncImage(
                     model = item.coverUrl,
                     contentDescription = null,
                     modifier = Modifier.fillMaxSize(),

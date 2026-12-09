@@ -3,6 +3,7 @@ package com.ianmusica.android.ui.main
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -101,6 +102,7 @@ import com.ianmusica.android.network.QqCoverUrlUtils
 import com.ianmusica.android.playback.MusicPlayerViewModel
 import com.ianmusica.android.playback.PlaybackUiState
 import com.ianmusica.android.theme.MelodixColors
+import com.ianmusica.android.ui.components.IanAsyncImage
 import com.ianmusica.android.ui.components.FullscreenMediaViewerDialog
 import com.ianmusica.android.ui.components.GlasmioGlassBackdropHost
 import com.ianmusica.android.ui.components.MeshGradientBackground
@@ -125,6 +127,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private const val CONTROLS_AUTO_HIDE_DELAY_MS = 3000L
+
+/** 平板播放页左右两侧共用的边距：右上角翻译按钮与右下角动作行靠它对齐到同一条 x 轴。 */
+private val TabletPlayerEdgeInset = 40.dp
 
 @Composable
 fun PlayerTitleRow(
@@ -259,9 +264,11 @@ fun PlayerTitleRow(
                 ) {
                     AnimatedContent(
                         targetState = isFavorite,
+                        contentAlignment = Alignment.Center,
                         transitionSpec = {
-                            (scaleIn(SpringPresets.liquidPress(), initialScale = 0.72f) + fadeIn(tween(140)))
-                                .togetherWith(scaleOut(tween(120), targetScale = 0.72f) + fadeOut(tween(120)))
+                            ((scaleIn(SpringPresets.liquidPress(), initialScale = 0.72f) + fadeIn(tween(120)))
+                                .togetherWith(scaleOut(tween(90), targetScale = 0.72f) + fadeOut(tween(90))))
+                                .using(SizeTransform(clip = false))
                         },
                         label = "FavIconTransition",
                     ) { fav ->
@@ -820,9 +827,11 @@ fun FullScreenPlayer(
                             ) {
                                 AnimatedContent(
                                     targetState = hdCoverUrl,
+                                    contentAlignment = Alignment.Center,
                                     transitionSpec = {
-                                        (fadeIn(tween(260)) + scaleIn(SpringPresets.liquidSheet(), initialScale = 0.94f))
-                                            .togetherWith(fadeOut(tween(180)) + scaleOut(tween(180), targetScale = 1.03f))
+                                        ((fadeIn(tween(200)) + scaleIn(SpringPresets.liquidSheet(), initialScale = 0.94f))
+                                            .togetherWith(fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 1.03f)))
+                                            .using(SizeTransform(clip = false))
                                     },
                                     label = "PlayerArtworkTrackCrossfade",
                                 ) { coverUrl ->
@@ -844,7 +853,7 @@ fun FullScreenPlayer(
                                                     .crossfade(false)
                                                     .build()
                                             }
-                                            AsyncImage(
+                                            IanAsyncImage(
                                                 model = hdRequest,
                                                 contentDescription = null,
                                                 modifier = Modifier.fillMaxSize(),
@@ -1017,6 +1026,8 @@ private fun TabletFullScreenPlayerContent(
     onRightPanelChange: (PlayerTabletRightPanel) -> Unit,
     onOptionsClick: () -> Unit,
     onCommentsClick: () -> Unit,
+    // 平板底栏只留歌词/评论/队列（定时关闭在「更多」抽屉）；
+    // 手机横屏底栏仍保留定时关闭，所以这里照常使用。
     onSleepTimerClick: () -> Unit,
     onArtistClick: () -> Unit,
     unifiedGestures: Modifier,
@@ -1034,11 +1045,18 @@ private fun TabletFullScreenPlayerContent(
             QqCoverUrlUtils.upgradeCoverUrl(uiState.currentAlbumUrl, 800)
         } else ""
     }
+    // 平板：封面必须与下方标题/进度/播控/音量视觉同宽，暂停时不再做 0.9 呼吸缩放
+    // （否则封面会明显比下方控件窄一圈）；手机横屏保留原有呼吸反馈。
     val playPauseScaleState = animateFloatAsState(
-        targetValue = if (!uiState.isPlaying) 0.90f else 1f,
+        targetValue = if (!uiState.isPlaying && useCompactLandscape) 0.90f else 1f,
         animationSpec = spring(dampingRatio = 0.68f, stiffness = 360f),
         label = "TabletPlayPauseScale",
     )
+    // 右上角圆钮（参考图）：歌词翻译 + 评论 + 定时关闭。
+    // 之前这三个散在左栏底栏（SpaceEvenly），现在底栏只留歌词/队列靠右，其余上移。
+    val showTranslation by viewModel.showTranslationFlow.collectAsStateWithLifecycle(initialValue = true)
+    val coroutineScope = rememberCoroutineScope()
+    val appPreferences = viewModel.appPreferences
 
     Column(
         modifier = Modifier
@@ -1046,7 +1064,7 @@ private fun TabletFullScreenPlayerContent(
             .windowInsetsPadding(WindowInsets.statusBars)
             .windowInsetsPadding(WindowInsets.navigationBars),
     ) {
-        // 顶部下拉关闭抓柄
+        // 顶部下拉关闭抓柄（平板额外在右上角放歌词翻译圆钮；手机横屏保持原样）
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1061,22 +1079,63 @@ private fun TabletFullScreenPlayerContent(
                     .clip(Capsule())
                     .background(Color.White.copy(alpha = 0.42f)),
             )
+
+            // 平板右上角：歌词翻译圆钮。它与屏幕右下角动作行共用 [TabletPlayerEdgeInset]，
+            // 因此两者右缘落在同一条 x 轴上。
+            if (!useCompactLandscape) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = TabletPlayerEdgeInset),
+                ) {
+                    PlayerFooterAction(
+                        systemName = "translate",
+                        contentDescription = stringResource(R.string.player_enable_translation),
+                        active = showTranslation,
+                        onClick = {
+                            coroutineScope.launch {
+                                appPreferences.saveShowTranslation(!showTranslation)
+                            }
+                        },
+                    )
+                }
+            }
         }
 
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth()
-                .padding(horizontal = if (useCompactLandscape) 24.dp else 44.dp)
-                .padding(bottom = if (useCompactLandscape) 10.dp else 20.dp),
+                .fillMaxWidth(),
         ) {
+            // 平板按 MeiloX 实测屏宽比例（1280dp 宽：左栏左缘 10.5%、歌词区右缘留 9.3%、
+            // 左栏与歌词区间距 8.75%），全部用**整屏宽**比例表达，任意分辨率 / 宽高比都成立；
+            // 手机横屏保持 24dp 内边距不变。
+            val outerWidth = maxWidth
+            val startInset = if (useCompactLandscape) 24.dp else (outerWidth * 0.105f).coerceIn(40.dp, 160.dp)
+            val endInset = if (useCompactLandscape) 24.dp else (outerWidth * 0.093f).coerceIn(40.dp, 160.dp)
+            val contentWidth = (outerWidth - startInset - endInset).coerceAtLeast(320.dp)
+            BoxWithConstraints(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = startInset)
+                    .width(contentWidth)
+                    .fillMaxHeight()
+                    .padding(bottom = if (useCompactLandscape) 10.dp else 20.dp),
+            ) {
             val availableWidth = maxWidth
             val availableHeight = maxHeight
-            val paneGap = if (useCompactLandscape) 24.dp else 40.dp
+            val paneGap = if (useCompactLandscape) 24.dp else (outerWidth * 0.0875f).coerceIn(48.dp, 140.dp)
+            val showVolumeSlider = availableHeight >= 430.dp
+            val chromeEstimatedHeight = (if (showVolumeSlider) 292.dp else 232.dp) +
+                if (uiState.playbackError != null) 46.dp else 0.dp
             val leftPaneWidth = if (useCompactLandscape) {
                 (availableWidth * 0.44f).coerceIn(220.dp, 360.dp)
             } else {
-                (availableWidth * 0.43f).coerceIn(300.dp, 430.dp)
+                // 平板：左栏宽度 = 封面边长，封面与标题 / 进度 / 播控 / 音量严格同宽。
+                // 边长由「可用高度 - 下方控件高度」决定（高度主导），并给右侧歌词面板留足 240dp。
+                val maxByHeight = availableHeight - chromeEstimatedHeight
+                val maxByWidth = availableWidth - paneGap - 240.dp
+                minOf(maxByHeight, maxByWidth).coerceIn(170.dp, 440.dp)
             }
             val rightPaneWidth = (availableWidth - leftPaneWidth - paneGap).coerceAtLeast(240.dp)
             val panelOpen = rightPanel != PlayerTabletRightPanel.NONE
@@ -1088,13 +1147,14 @@ private fun TabletFullScreenPlayerContent(
                 label = "TabletPlayerLeftCenterOffset",
             )
 
-            val showVolumeSlider = availableHeight >= 430.dp
-            val chromeEstimatedHeight = (if (showVolumeSlider) 292.dp else 232.dp) +
-                if (uiState.playbackError != null) 46.dp else 0.dp
-            val maxAlbumSize = minOf(leftPaneWidth, (availableHeight - chromeEstimatedHeight))
-                .coerceIn(if (useCompactLandscape) 110.dp else 170.dp, 390.dp)
+            // 手机横屏沿用原规则；平板封面边长 = 左栏宽度，与下方控件严格同宽。
+            val maxAlbumSize = if (useCompactLandscape) {
+                minOf(leftPaneWidth, availableHeight - chromeEstimatedHeight).coerceIn(110.dp, 390.dp)
+            } else {
+                leftPaneWidth
+            }
 
-            val targetTabletVisualScale = if (!uiState.isPlaying) 0.90f else 1f
+            val targetTabletVisualScale = if (!uiState.isPlaying && useCompactLandscape) 0.90f else 1f
             var tabletArtworkCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
             fun publishTabletArtworkBounds(coords: LayoutCoordinates?) {
                 val root = playerRootCoordsProvider() ?: return
@@ -1118,13 +1178,15 @@ private fun TabletFullScreenPlayerContent(
             }
             SideEffect { publishTabletArtworkBounds(tabletArtworkCoords) }
 
-            // ── 左侧：唱片封面 + 播控 + 进度 + 音量 + 底部操作栏 ──
+            // ── 左侧：唱片封面 + 播控 + 进度 + 音量（+ 手机横屏的底部操作栏）──
             Column(
                 modifier = Modifier
                     .offset { IntOffset(leftOffsetXState.value.roundToPx(), 0) }
                     .width(leftPaneWidth)
                     .fillMaxHeight(),
-                horizontalAlignment = Alignment.CenterHorizontally,
+                // 平板：封面与标题/进度/播控左对齐（且封面宽度 = 左栏宽度，天然同宽）；
+                // 手机横屏：保持居中不变。
+                horizontalAlignment = if (useCompactLandscape) Alignment.CenterHorizontally else Alignment.Start,
                 verticalArrangement = Arrangement.Center,
             ) {
                 Box(
@@ -1167,9 +1229,11 @@ private fun TabletFullScreenPlayerContent(
                 ) {
                     AnimatedContent(
                         targetState = expandedHdCoverUrl,
+                        contentAlignment = Alignment.Center,
                         transitionSpec = {
-                            (fadeIn(tween(260)) + scaleIn(SpringPresets.liquidSheet(), initialScale = 0.94f))
-                                .togetherWith(fadeOut(tween(180)) + scaleOut(tween(180), targetScale = 1.03f))
+                            ((fadeIn(tween(200)) + scaleIn(SpringPresets.liquidSheet(), initialScale = 0.94f))
+                                .togetherWith(fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 1.03f)))
+                                .using(SizeTransform(clip = false))
                         },
                         label = "TabletArtworkTrackCrossfade",
                     ) { coverUrl ->
@@ -1190,7 +1254,7 @@ private fun TabletFullScreenPlayerContent(
                                         .crossfade(false)
                                         .build()
                                 }
-                                AsyncImage(
+                                IanAsyncImage(
                                     model = hdRequest,
                                     contentDescription = null,
                                     modifier = Modifier.fillMaxSize(),
@@ -1293,45 +1357,48 @@ private fun TabletFullScreenPlayerContent(
 
                 Spacer(Modifier.height(if (useCompactLandscape) 8.dp else 14.dp))
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val lyricsActive = rightPanel == PlayerTabletRightPanel.LYRICS
-                    val queueActive = rightPanel == PlayerTabletRightPanel.QUEUE
-                    PlayerFooterAction(
-                        systemName = if (lyricsActive) "quote.bubble.fill" else "quote.bubble",
-                        contentDescription = stringResource(R.string.player_lyrics),
-                        active = lyricsActive,
-                        onClick = {
-                            onRightPanelChange(
-                                if (lyricsActive) PlayerTabletRightPanel.NONE else PlayerTabletRightPanel.LYRICS,
-                            )
-                        },
-                    )
-                    PlayerFooterAction(
-                        systemName = "bubble.left",
-                        contentDescription = stringResource(R.string.comments_title),
-                        active = false,
-                        onClick = onCommentsClick,
-                    )
-                    PlayerFooterAction(
-                        systemName = "moon.zzz",
-                        contentDescription = stringResource(R.string.player_sleep_timer),
-                        active = false,
-                        onClick = onSleepTimerClick,
-                    )
-                    PlayerFooterAction(
-                        systemName = "list.bullet",
-                        contentDescription = stringResource(R.string.tablet_player_queue),
-                        active = queueActive,
-                        onClick = {
-                            onRightPanelChange(
-                                if (queueActive) PlayerTabletRightPanel.NONE else PlayerTabletRightPanel.QUEUE,
-                            )
-                        },
-                    )
+                // 手机横屏：底部操作栏保持在左栏内（与改动前一致）。
+                if (useCompactLandscape) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val lyricsActive = rightPanel == PlayerTabletRightPanel.LYRICS
+                        val queueActive = rightPanel == PlayerTabletRightPanel.QUEUE
+                        PlayerFooterAction(
+                            systemName = if (lyricsActive) "quote.bubble.fill" else "quote.bubble",
+                            contentDescription = stringResource(R.string.player_lyrics),
+                            active = lyricsActive,
+                            onClick = {
+                                onRightPanelChange(
+                                    if (lyricsActive) PlayerTabletRightPanel.NONE else PlayerTabletRightPanel.LYRICS,
+                                )
+                            },
+                        )
+                        PlayerFooterAction(
+                            systemName = "bubble.left",
+                            contentDescription = stringResource(R.string.comments_title),
+                            active = false,
+                            onClick = onCommentsClick,
+                        )
+                        PlayerFooterAction(
+                            systemName = "moon.zzz",
+                            contentDescription = stringResource(R.string.player_sleep_timer),
+                            active = false,
+                            onClick = onSleepTimerClick,
+                        )
+                        PlayerFooterAction(
+                            systemName = "list.bullet",
+                            contentDescription = stringResource(R.string.tablet_player_queue),
+                            active = queueActive,
+                            onClick = {
+                                onRightPanelChange(
+                                    if (queueActive) PlayerTabletRightPanel.NONE else PlayerTabletRightPanel.QUEUE,
+                                )
+                            },
+                        )
+                    }
                 }
             }
 
@@ -1384,6 +1451,50 @@ private fun TabletFullScreenPlayerContent(
 
                         PlayerTabletRightPanel.NONE -> Unit
                     }
+                }
+            }
+
+            }
+
+            // ── 平板屏幕右下角：歌词 / 评论 / 队列 ──
+            // 挂在外层（整屏宽）BoxWithConstraints 而不是内容容器里，右缘 padding 与右上角
+            // 翻译圆钮共用 [TabletPlayerEdgeInset]，两者因此落在同一条 x 轴上。
+            if (!useCompactLandscape) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = TabletPlayerEdgeInset, bottom = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val lyricsActive = rightPanel == PlayerTabletRightPanel.LYRICS
+                    val queueActive = rightPanel == PlayerTabletRightPanel.QUEUE
+                    PlayerFooterAction(
+                        systemName = if (lyricsActive) "quote.bubble.fill" else "quote.bubble",
+                        contentDescription = stringResource(R.string.player_lyrics),
+                        active = lyricsActive,
+                        onClick = {
+                            onRightPanelChange(
+                                if (lyricsActive) PlayerTabletRightPanel.NONE else PlayerTabletRightPanel.LYRICS,
+                            )
+                        },
+                    )
+                    PlayerFooterAction(
+                        systemName = "bubble.left",
+                        contentDescription = stringResource(R.string.comments_title),
+                        active = false,
+                        onClick = onCommentsClick,
+                    )
+                    PlayerFooterAction(
+                        systemName = "list.bullet",
+                        contentDescription = stringResource(R.string.tablet_player_queue),
+                        active = queueActive,
+                        onClick = {
+                            onRightPanelChange(
+                                if (queueActive) PlayerTabletRightPanel.NONE else PlayerTabletRightPanel.QUEUE,
+                            )
+                        },
+                    )
                 }
             }
         }
