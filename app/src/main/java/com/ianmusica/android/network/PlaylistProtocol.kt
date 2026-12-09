@@ -34,7 +34,11 @@ class PlaylistProtocol @Inject constructor(
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     private companion object {
-        const val RECOMMEND_PLAYLIST_LIMIT = 30
+        /**
+         * 推荐歌单条数上限：服务端给多少拿多少（不再硬砍到 30）。
+         * 保留常量是为了让 `take()` 意图显式，后续要限流只改这一处。
+         */
+        const val RECOMMEND_PLAYLIST_LIMIT = Int.MAX_VALUE
     }
 
     private suspend fun postMusicu(payload: JSONObject): JSONObject {
@@ -69,17 +73,25 @@ class PlaylistProtocol @Inject constructor(
         }
     }
 
-    /** 分页拉取指定歌单的全部曲目与真实歌单封面/名称（每页 200 首，循环至 total_song_num 或安全上限 5000 首）。 */
-    private suspend fun fetchAllDissSongs(dissId: Long, maxTotal: Int = 5000): PlaylistDetailResult {
+    /**
+     * 分页拉取指定歌单的全部曲目与真实歌单封面/名称。
+     *
+     * 每页固定 200 首，按服务端 `total_song_num` 循环到空页为止（不再有客户端上限）。
+     * 退出条件三重保险：返回条数不足一页 / 本页全部重复 / 已达服务端总数。
+     */
+    private suspend fun fetchAllDissSongs(dissId: Long): PlaylistDetailResult {
         val pageSize = 200
         var begin = 0
         var playlistName = "导入歌单"
         var playlistCover = ""
         val seen = HashSet<String>()
         val tracks = mutableListOf<Song>()
+        // 防御：服务端总数异常（> 100 万）时最多拉 5000 页，避免死循环
+        val maxPages = 5000
+        var pages = 0
 
-        while (begin < maxTotal) {
-            val requestNum = minOf(pageSize, maxTotal - begin)
+        while (pages < maxPages) {
+            val requestNum = pageSize
             val dataJson = JSONObject().apply {
                 put("comm", jsonParser.buildCommJson())
                 put("req_1", JSONObject().apply {
@@ -129,6 +141,7 @@ class PlaylistProtocol @Inject constructor(
                 .takeIf { it > 0 }
                 ?: reqData.optJSONObject("dirinfo")?.optInt("songnum", 0) ?: 0
             begin += pageLen
+            pages++
             if (pageLen < requestNum || addedThisPage == 0) break
             if (totalNum > 0 && begin >= totalNum) break
         }

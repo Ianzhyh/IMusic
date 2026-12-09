@@ -1,4 +1,5 @@
 import com.android.build.api.dsl.ApplicationExtension
+import java.util.Properties
 
 plugins {
   alias(libs.plugins.android.application)
@@ -8,6 +9,21 @@ plugins {
   alias(libs.plugins.ksp)
   alias(libs.plugins.hilt.android)
   id("org.jetbrains.kotlin.plugin.parcelize")
+}
+
+// ── 敏感配置一律从环境变量 / local.properties 读取，仓库不留明文 ──
+// local.properties 已 gitignore，本地开发在它里面配（或用同名环境变量）：
+//   IMUSIC_STORE_PASSWORD / IMUSIC_KEY_PASSWORD / IMUSIC_KEY_ALIAS / IMUSIC_QQ_DES_KEY
+// 环境变量优先于 local.properties。
+fun secret(name: String, default: String = ""): String {
+    System.getenv(name)?.takeIf { it.isNotBlank() }?.let { return it }
+    val localProps = rootProject.file("local.properties")
+    if (localProps.isFile) {
+        val props = Properties()
+        localProps.inputStream().use { props.load(it) }
+        props.getProperty(name)?.takeIf { it.isNotBlank() }?.let { return it }
+    }
+    return default
 }
 
 android {
@@ -20,10 +36,11 @@ android {
     }
     signingConfigs {
         create("release") {
-            storeFile = file("release.jks")
-            storePassword = "REDACTED_KEYSTORE_PASSWORD"
-            keyAlias = "key0"
-            keyPassword = "REDACTED_KEYSTORE_PASSWORD"
+            // 未配置签名时 storeFile 指向不存在的文件，assembleRelease 会失败并给出明确提示
+            storeFile = file(secret("IMUSIC_STORE_FILE", "release.jks"))
+            storePassword = secret("IMUSIC_STORE_PASSWORD")
+            keyAlias = secret("IMUSIC_KEY_ALIAS", "key0")
+            keyPassword = secret("IMUSIC_KEY_PASSWORD")
         }
     }
     defaultConfig {
@@ -41,20 +58,23 @@ android {
         noCompress += "flac"
     }
 
+    // QQ 音乐 QRC 歌词解密密钥：未配置时留空，相关功能会降级而不是崩溃
+    val qqDesKey = secret("IMUSIC_QQ_DES_KEY").replace("\\", "\\\\").replace("\"", "\\\"")
+
     buildTypes {
         create("dev") {
             applicationIdSuffix = ".dev"
-            buildConfigField("String", "QQ_DES_KEY", "\"REDACTED_QQ_DES_KEY\"")
+            buildConfigField("String", "QQ_DES_KEY", "\"$qqDesKey\"")
         }
         debug {
-            buildConfigField("String", "QQ_DES_KEY", "\"REDACTED_QQ_DES_KEY\"")
+            buildConfigField("String", "QQ_DES_KEY", "\"$qqDesKey\"")
         }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             signingConfig = signingConfigs.getByName("release")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            buildConfigField("String", "QQ_DES_KEY", "\"REDACTED_QQ_DES_KEY\"")
+            buildConfigField("String", "QQ_DES_KEY", "\"$qqDesKey\"")
         }
     }
     compileOptions {

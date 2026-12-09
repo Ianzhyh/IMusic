@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  应用内更新：只暴露应用私有缓存目录下的 update 子目录（下载的 APK）。
+  不开放整个 cacheDir，避免其它应用通过 FileProvider 读到 Cookie / 歌词缓存等私有文件。
+-->
+<paths>
+    <cache-path
+        name="update"
+        path="update/" />
+</paths>

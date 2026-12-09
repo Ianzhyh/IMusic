@@ -271,18 +271,24 @@ class QQUserCloudProtocol @Inject constructor(
         }
     }
 
-    /** 拉取云端「我喜欢」红心歌曲列表（dirid = 201，按每页 200 首自动循环分页至多 [MAX_LIKED_SONGS] 首）。 */
+    /** 拉取云端「我喜欢」红心歌曲列表（dirid = 201，每页 200 首按 total_song_num 循环到空页）。 */
     suspend fun fetchCloudLikedSongs(encryptUin: String = "", limit: Int = MAX_LIKED_SONGS): List<Song> = withContext(Dispatchers.IO) {
         if (!jsonParser.isLoggedIn()) return@withContext emptyList()
         val pageSize = 200
+        // limit 仍是调用方可传的软上限，但默认就是服务端真实上限；不再用 minOf 把它压成 0
         val maxTotal = limit.coerceIn(1, MAX_LIKED_SONGS)
         val euin = encryptUin.ifBlank { jsonParser.extractEncryptUin() }
         val seen = HashSet<String>()
         val out = mutableListOf<Song>()
         var begin = 0
+        // 防御：服务端总数异常时最多拉 5000 页（100 万首），避免死循环
+        val maxPages = 5000
+        var pages = 0
         try {
-            while (begin < maxTotal) {
-                val requestNum = minOf(pageSize, maxTotal - begin)
+            while (begin < maxTotal && pages < maxPages) {
+                // 恒定 pageSize：不能写成 minOf(pageSize, maxTotal - begin)，
+                // 否则总数恰为上限整数倍时 requestNum 会变 0，多打一次废请求
+                val requestNum = pageSize
                 val payload = JSONObject().apply {
                     put("comm", jsonParser.buildCommJson())
                     put("req_1", JSONObject().apply {
@@ -319,6 +325,7 @@ class QQUserCloudProtocol @Inject constructor(
                     .takeIf { it > 0 }
                     ?: data.optJSONObject("dirinfo")?.optInt("songnum", 0) ?: 0
                 begin += pageLen
+                pages++
                 if (pageLen < requestNum || addedThisPage == 0) break
                 if (totalNum > 0 && begin >= totalNum) break
             }
@@ -585,11 +592,14 @@ class QQUserCloudProtocol @Inject constructor(
             var cursorLastTime = 0L
             var useAndroidComm = false
             var page = 0
-            val maxPages = 15
+            // 防御性上限（单页最多 2500 条，200 页 = 50 万条）；正常由 maxTotal / 游标耗尽终止
+            val maxPages = 200
 
             try {
                 while (collected.size < maxTotal && page < maxPages) {
-                    val requestCnt = minOf(2500, maxTotal - collected.size)
+                    // 恒定请求 2500 条：不能写成 minOf(2500, maxTotal - collected.size)，
+                    // 否则接近上限时请求量会缩小，末页可能只回半页数据
+                    val requestCnt = 2500
                     var root = postRecentPage(requestCnt, cursorLastTime, useAndroidComm)
                     var pageEntries = parseRecentTimedEntries(root)
                     if (page == 0 && pageEntries.isEmpty() && !useAndroidComm) {
@@ -616,10 +626,13 @@ class QQUserCloudProtocol @Inject constructor(
                     }
                     page++
                     if (added == 0 || collected.size >= maxTotal) break
+                    // 只靠「游标严格递减」推进：服务端忽略 lastTime 重放同一页时 oldestTime 不会变小，
+                    // 循环自然终止；重复条目由 seen 去重，不会写脏数据。
+                    // 旧版还有 `looksPaged = pageEntries.size in 50 until requestCnt` 判断，
+                    // 恰好在服务端返回「满页」（还有更多数据）时为 false 而 break，等于隐式截断在首页。
                     val canAdvanceCursor = oldestTime < Long.MAX_VALUE &&
                         (cursorLastTime == 0L || oldestTime < cursorLastTime)
-                    val looksPaged = pageEntries.size in 50 until requestCnt
-                    if (!canAdvanceCursor || !looksPaged) break
+                    if (!canAdvanceCursor) break
                     cursorLastTime = oldestTime
                 }
                 Log.i("QQUserCloud", "fetchCloudRecentSongs synced=${collected.size} counts=${playCounts.size} pages=$page")

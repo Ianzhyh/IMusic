@@ -24,13 +24,21 @@ class QrcDecryptorTest {
     // ==================== BuildConfig 密钥 ====================
 
     @Test
-    fun `BuildConfig QQ_DES_KEY 是预期值`() {
-        // 与 app/build.gradle.kts 中 debug/release 的 buildConfigField 保持一致
-        assertEquals("REDACTED_QQ_DES_KEY", BuildConfig.QQ_DES_KEY)
+    fun `BuildConfig QQ_DES_KEY 为空时跳过（未配置密钥的克隆环境不应失败）`() {
+        // 密钥改为从环境变量 / local.properties 读取，仓库不含明文。
+        // 未配置时 buildConfigField 写入空串，此时加解密相关断言无意义，直接跳过。
+        org.junit.Assume.assumeTrue(
+            "未配置 IMUSIC_QQ_DES_KEY，跳过密钥相关断言",
+            BuildConfig.QQ_DES_KEY.isNotEmpty(),
+        )
     }
 
     @Test
-    fun `BuildConfig QQ_DES_KEY 是 24 字节满足 3DES 长度要求`() {
+    fun `BuildConfig QQ_DES_KEY 非空时必须是 24 字节满足 3DES 长度要求`() {
+        org.junit.Assume.assumeTrue(
+            "未配置 IMUSIC_QQ_DES_KEY，跳过",
+            BuildConfig.QQ_DES_KEY.isNotEmpty(),
+        )
         // 3DES 需要 3 个 8 字节子密钥 = 24 字节
         val keyBytes = BuildConfig.QQ_DES_KEY.toByteArray(Charsets.ISO_8859_1)
         assertEquals(24, keyBytes.size)

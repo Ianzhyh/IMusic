@@ -163,6 +163,8 @@ import com.ianmusica.android.ui.search.computeSearchImeLiftPx
 import com.ianmusica.android.ui.settings.AccountProfilePage
 import com.ianmusica.android.ui.settings.SettingsPage
 import com.ianmusica.android.ui.settings.SettingsViewModel
+import com.ianmusica.android.update.AppUpdateDialog
+import com.ianmusica.android.update.AppUpdateViewModel
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
@@ -224,6 +226,19 @@ fun MainScreen(
     var showRelationsSheet by rememberSaveable { mutableStateOf(false) }
     var showAddToPlaylistDialog by rememberSaveable { mutableStateOf<Song?>(null) }
     var showSleepTimerDialog by rememberSaveable { mutableStateOf(false) }
+
+    // ── 应用内更新：启动时静默查一次（只有发现新版才弹窗），全局只挂一个实例 ──
+    val updateViewModel: AppUpdateViewModel = hiltViewModel()
+    val updateState by updateViewModel.state.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { updateViewModel.check(silent = true) }
+    AppUpdateDialog(
+        state = updateState,
+        currentVersionName = updateViewModel.currentVersionName,
+        onDownload = updateViewModel::download,
+        onCancelDownload = updateViewModel::cancelDownload,
+        onInstall = { manifest, apk -> updateViewModel.install(manifest, apk) },
+        onDismiss = updateViewModel::dismiss,
+    )
 
     // 响应式布局分级（>= 600dp 平板/折叠屏切换 TopTabs + 可折叠侧边栏 + 宽版迷你播放器）
     val widthSizeClass = rememberWindowWidthSizeClass()

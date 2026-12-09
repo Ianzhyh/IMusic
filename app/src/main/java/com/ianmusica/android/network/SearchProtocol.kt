@@ -37,11 +37,13 @@ class SearchProtocol @Inject constructor(
         /** 专辑搜索的 `t` 取值。 */
         private const val TYPE_ALBUM = 8
 
-        /** 热搜词条数上限（空搜索页展示用，QQ 桌面端也是十来个）。 */
-        private const val HOT_WORD_LIMIT = 12
-
-        /** 输入联想词条数上限（QQ 音乐桌面端联想列表通常铺满十余条）。 */
-        private const val SUGGESTION_LIMIT = 16
+        /**
+         * 热搜 / 联想的条数上限。
+         *
+         * 设为 `Int.MAX_VALUE` 等价于「服务端给多少拿多少」—— 不再在客户端硬砍。
+         * 保留常量是为了让 `take()` 的意图显式可读，后续若要限流只改这一处。
+         */
+        private const val SERVER_ALL = Int.MAX_VALUE
 
         /** 歌手头像：腾讯的固定图片服务，按 singer mid 拼（500px 高清）。 */
         private fun artistAvatarUrl(singerMid: String): String =
@@ -86,7 +88,7 @@ class SearchProtocol @Inject constructor(
                     .replace("<em>", "")
                     .replace("</em>", "")
                     .takeIf { it.isNotBlank() }
-            }.distinct().take(SUGGESTION_LIMIT)
+            }.distinct().take(SERVER_ALL)
         }.onFailure {
             Log.w(TAG, "suggestions 失败: $query", it)
         }.getOrDefault(emptyList())
@@ -111,7 +113,7 @@ class SearchProtocol @Inject constructor(
                     .ifBlank { item.optString("title") }
                     .ifBlank { item.optString("hotkey") }
                     .takeIf { it.isNotBlank() }
-            }.distinct().take(HOT_WORD_LIMIT)
+            }.distinct().take(SERVER_ALL)
         }.onFailure {
             Log.w(TAG, "hotSearchWords 失败", it)
         }.getOrDefault(emptyList())

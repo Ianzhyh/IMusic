@@ -2,6 +2,7 @@ package com.ianmusica.android.ui.settings
 
 import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -70,6 +71,7 @@ import com.ianmusica.android.ui.components.homeArtworkBorder
 import com.ianmusica.android.ui.components.ianRouteTransform
 import com.ianmusica.android.ui.components.iosSwipeBack
 import com.ianmusica.android.ui.components.shouldUseDualPaneDetail
+import com.ianmusica.android.update.AppUpdateViewModel
 import com.ianmusica.android.util.CrashLogger
 import com.kyant.capsule.ContinuousRoundedRectangle
 import com.kyant.shapes.Capsule
@@ -91,6 +93,25 @@ import io.github.neoruaa.glasmio.ui.GlasmioSwitch
 import io.github.neoruaa.glasmio.ui.GlasmioTextField
 
 internal val LocalHideSectionTitle = compositionLocalOf { false }
+
+/** 开源致谢条目：名称 + 用途（用途走 strings.xml 以支持中英双语）。 */
+private class OpenSourceCredit(val name: String, @StringRes val roleRes: Int)
+
+/**
+ * 关于页展示的开源致谢清单，与 README 的「开源致谢」保持一致。
+ *
+ * 名称是专有名词不翻译；用途说明走 `strings.xml`（中英各一份）。
+ */
+private val OpenSourceCredits = listOf(
+    OpenSourceCredit("Glasmio", R.string.credit_glasmio),
+    OpenSourceCredit("MeiloX", R.string.credit_meilox),
+    OpenSourceCredit("QQMusicApi", R.string.credit_qqmusicapi),
+    OpenSourceCredit("AndroidX / Media3", R.string.credit_androidx),
+    OpenSourceCredit("Jetpack Compose", R.string.credit_compose),
+    OpenSourceCredit("Hilt / Room", R.string.credit_hilt_room),
+    OpenSourceCredit("OkHttp / Retrofit", R.string.credit_okhttp),
+    OpenSourceCredit("Coil", R.string.credit_coil),
+)
 
 private class SettingsNavEntry(
     val key: String,
@@ -200,6 +221,18 @@ fun SettingsPage(
     var hasCrashLogs by remember { mutableStateOf(false) }
     var selectedSectionIndex by rememberSaveable { mutableIntStateOf(0) }
     var openedSectionIndex by rememberSaveable { mutableStateOf<Int?>(null) }
+
+    // 应用内更新：与 MainScreen 同一实例（同一 Activity 作用域），
+    // 这里只负责触发检查；弹窗由 MainScreen 统一渲染，避免双弹窗
+    val updateViewModel: AppUpdateViewModel = hiltViewModel()
+    val updateState by updateViewModel.state.collectAsStateWithLifecycle()
+    // 检查到「已是最新」时用 Toast 提示（弹窗只留给有新版 / 失败）
+    LaunchedEffect(updateState) {
+        if (updateState is com.ianmusica.android.update.UpdateUiState.UpToDate) {
+            AppToastManager.show(alreadyLatestToast)
+            updateViewModel.dismiss()
+        }
+    }
 
     BackHandler(enabled = openedSectionIndex != null) {
         openedSectionIndex = null
@@ -617,6 +650,8 @@ fun SettingsPage(
                         .clip(Capsule())
                         .background(colors.accent.copy(alpha = 0.14f))
                         .clickable(role = Role.Button) {
+                            // 真实检查更新：拉清单比对 versionCode；
+                            // 连点 7 下仍保留「已是最新」彩蛋
                             updateClickCount++
                             currentUpdateToast?.cancel()
                             if (updateClickCount >= 7) {
@@ -628,15 +663,16 @@ fun SettingsPage(
                                 currentUpdateToast?.show()
                                 updateClickCount = 0
                                 showUpdateEasterEgg = true
-                            } else if (updateClickCount >= 3) {
-                                currentUpdateToast = android.widget.Toast.makeText(
-                                    context,
-                                    String.format(easterEggNoUpdateRemaining, 7 - updateClickCount),
-                                    android.widget.Toast.LENGTH_SHORT,
-                                )
-                                currentUpdateToast?.show()
                             } else {
-                                AppToastManager.show(alreadyLatestToast)
+                                if (updateClickCount >= 3) {
+                                    currentUpdateToast = android.widget.Toast.makeText(
+                                        context,
+                                        String.format(easterEggNoUpdateRemaining, 7 - updateClickCount),
+                                        android.widget.Toast.LENGTH_SHORT,
+                                    )
+                                    currentUpdateToast?.show()
+                                }
+                                updateViewModel.check()
                             }
                         }
                         .padding(horizontal = 14.dp, vertical = 6.dp),
@@ -655,6 +691,45 @@ fun SettingsPage(
                     text = aboutDescription,
                     style = IosTypography.footnote,
                     color = colors.secondaryContent,
+                )
+                Spacer(Modifier.height(20.dp))
+                // ── 开源致谢（与 README 的「开源致谢」同源）──
+                Text(
+                    text = stringResource(R.string.about_open_source_title),
+                    style = IosTypography.footnote.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.content,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = stringResource(R.string.about_open_source_intro),
+                    style = IosTypography.footnote,
+                    color = colors.secondaryContent,
+                )
+                Spacer(Modifier.height(8.dp))
+                OpenSourceCredits.forEach { credit ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Text(
+                            text = credit.name,
+                            style = IosTypography.footnote.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.content,
+                            modifier = Modifier.width(118.dp),
+                        )
+                        Text(
+                            text = stringResource(credit.roleRes),
+                            style = IosTypography.footnote,
+                            color = colors.secondaryContent,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = stringResource(R.string.about_open_source_license),
+                    style = IosTypography.caption,
+                    color = colors.tertiaryContent,
                 )
             }
         }

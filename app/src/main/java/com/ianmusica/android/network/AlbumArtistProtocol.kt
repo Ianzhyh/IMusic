@@ -39,7 +39,6 @@ class AlbumArtistProtocol @Inject constructor(
         private const val TAG = "AlbumArtistProtocol"
 
         private const val ALBUM_PAGE_SIZE = 30
-        private const val ALBUM_PAGE_MAX = 10
         private const val HOT_SEARCH_PAGES = 5
         private const val HOT_SEARCH_PAGE_SIZE = 30
         private const val ALBUM_EXPAND_CONCURRENCY = 8
@@ -556,27 +555,74 @@ class AlbumArtistProtocol @Inject constructor(
         emptyList()
     }
 
+    /**
+     * 歌手专辑列表：走 ag-1 签名主通道 `music.musichallAlbum.AlbumListServer.GetAlbumList`，
+     * 按服务端 `data.total` 分页拉到空页为止。
+     *
+     * 旧实现走 `c.y.qq.com/v8/fcg-bin/fcg_v8_singer_album.fcg` 且写死 `ALBUM_PAGE_MAX = 10`，
+     * 会**静默截断**在 300 张（周杰伦这类歌手远超此数）；同时那条通道没有超时，
+     * 与 SOP「`c.y.qq.com` 仅作 ≤4.5s 兜底」相悖，故整体迁移到与 [fetchArtistDetailMusicu] 同源的主通道。
+     */
     private suspend fun fetchArtistAlbums(
         singermid: String,
         fallbackName: String,
-        order: String
+        order: String,
     ): Pair<List<AlbumPreview>, String> {
         val albums = mutableListOf<AlbumPreview>()
         var resolvedName = fallbackName
+        val seen = HashSet<String>()
         try {
-            for (page in 0 until ALBUM_PAGE_MAX) {
-                val begin = page * ALBUM_PAGE_SIZE
-                val url = "https://c.y.qq.com/v8/fcg-bin/fcg_v8_singer_album.fcg" +
-                    "?singermid=$singermid&order=$order&begin=$begin" +
-                    "&num=$ALBUM_PAGE_SIZE&exstatus=1&format=json"
-                val json = JSONObject(get(url))
-                if (!json.has("data") || json.isNull("data")) break
-                if (resolvedName.isEmpty()) {
-                    resolvedName = AlbumArtistJson.parseSingerName(json)
+            val payload = JSONObject().apply {
+                put("comm", jsonParser.buildCommJson(ct = 24, cv = 4747474))
+                put("albums", JSONObject().apply {
+                    put("module", "music.musichallAlbum.AlbumListServer")
+                    put("method", "GetAlbumList")
+                    put("param", JSONObject().apply {
+                        put("singerMid", singermid)
+                        put("order", if (order == "time") 1 else 0)
+                        put("begin", 0)
+                        put("num", ALBUM_PAGE_SIZE)
+                        put("songNumTag", 0)
+                        put("singerID", 0)
+                    })
+                })
+            }
+            var begin = 0
+            // 防御：服务端总数异常时最多拉 2000 页（6 万张专辑），避免死循环
+            val maxPages = 2000
+            var pages = 0
+            while (pages < maxPages) {
+                payload.optJSONObject("albums")?.optJSONObject("param")?.put("begin", begin)
+                val data = transport.postSignedMusicu(payload)
+                    .optJSONObject("albums")?.optJSONObject("data") ?: break
+                val listArr = data.optJSONArray("albumList") ?: break
+                if (listArr.length() == 0) break
+
+                var added = 0
+                for (i in 0 until listArr.length()) {
+                    val a = listArr.optJSONObject(i) ?: continue
+                    val mid = a.optString("albumMid", a.optString("albumMID", "")).trim()
+                    val title = a.optString("albumName", "").trim()
+                    if (mid.isEmpty() || title.isEmpty()) continue
+                    if (!seen.add(mid)) continue
+                    albums.add(
+                        AlbumPreview(
+                            id = mid,
+                            name = title,
+                            coverUrl = "https://y.gtimg.cn/music/photo_new/T002R500x500M000$mid.jpg",
+                            date = a.optString("publishDate", "").trim(),
+                            artist = resolvedName,
+                            artistId = singermid,
+                            songCount = a.optInt("totalNum", 0),
+                        ),
+                    )
+                    added++
                 }
-                val pageAlbums = AlbumArtistJson.parseArtistAlbums(json)
-                albums.addAll(pageAlbums)
-                if (pageAlbums.size < ALBUM_PAGE_SIZE) break
+                val totalNum = data.optInt("total", 0)
+                begin += listArr.length()
+                pages++
+                if (added == 0 || listArr.length() < ALBUM_PAGE_SIZE) break
+                if (totalNum > 0 && begin >= totalNum) break
             }
         } catch (e: Exception) {
             Log.w(TAG, "专辑列表获取失败（忽略）", e)

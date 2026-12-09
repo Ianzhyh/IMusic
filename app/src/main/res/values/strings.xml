@@ -213,8 +213,37 @@
     <string name="settings_qq_cookie_hint">从 y.qq.com 登录后获取 Cookie，可解锁 VIP 音质</string>
     <string name="settings_qq_login">跳转 QQ 登录</string>
     <string name="settings_section_about">关于</string>
-    <string name="settings_check_update">检查更新 (v1.0.0)</string>
+    <string name="settings_check_update">检查更新</string>
     <string name="settings_about_description">基于 Jetpack Compose 构建的现代音乐播放器</string>
+
+    <!-- 应用内更新 -->
+    <string name="update_found_title">发现新版本 %1$s</string>
+    <string name="update_version_compare">当前 v%1$s → 新版 v%2$s</string>
+    <string name="update_changelog">更新内容</string>
+    <string name="update_now">立即更新</string>
+    <string name="update_downloading_title">正在下载更新</string>
+    <string name="update_download_percent">已下载 %1$d%%</string>
+    <string name="update_download_size">%1$s / %2$s</string>
+    <string name="update_cancel_download">取消下载</string>
+    <string name="update_ready_title">更新已下载</string>
+    <string name="update_ready_message">v%1$s 已下载完成，安装后应用会重启。</string>
+    <string name="update_install_now">安装并重启</string>
+    <string name="update_failed_title">更新失败</string>
+    <string name="update_checking">正在检查更新…</string>
+    <string name="update_install_permission_hint">需要开启「安装未知应用」权限才能更新</string>
+
+    <!-- 开源致谢（关于页） -->
+    <string name="about_open_source_title">开源致谢</string>
+    <string name="about_open_source_intro">本项目的界面、动效与协议实现受以下开源项目启发或直接使用其组件，感谢所有贡献者：</string>
+    <string name="credit_glasmio">液态玻璃渲染引擎与 iOS 27 界面组件</string>
+    <string name="credit_meilox">产品方向与交互参考</string>
+    <string name="credit_qqmusicapi">QQ 音乐接口签名与协议参考</string>
+    <string name="credit_androidx">应用框架、媒体播放与桌面小组件</string>
+    <string name="credit_compose">声明式 UI 框架</string>
+    <string name="credit_hilt_room">依赖注入与本地数据库</string>
+    <string name="credit_okhttp">网络请求</string>
+    <string name="credit_coil">图片加载</string>
+    <string name="about_open_source_license">本项目以 GNU General Public License v3 发布；第三方库遵循各自许可证。</string>
     <string name="settings_section_diagnostics">诊断</string>
     <string name="settings_export_crash_logs">导出崩溃日志</string>
     <string name="settings_export_crash_logs_desc">将崩溃日志分享给开发者</string>

@@ -160,8 +160,37 @@
     <string name="settings_qq_cookie_hint">Get the Cookie after logging in on y.qq.com to unlock VIP audio quality</string>
     <string name="settings_qq_login">Open QQ Login</string>
     <string name="settings_section_about">About</string>
-    <string name="settings_check_update">Check for Updates (v1.0.0)</string>
+    <string name="settings_check_update">Check for Updates</string>
     <string name="settings_about_description">A modern music player built with Jetpack Compose</string>
+
+    <!-- In-app update -->
+    <string name="update_found_title">New version %1$s available</string>
+    <string name="update_version_compare">Current v%1$s → New v%2$s</string>
+    <string name="update_changelog">What\'s new</string>
+    <string name="update_now">Update Now</string>
+    <string name="update_downloading_title">Downloading update</string>
+    <string name="update_download_percent">Downloaded %1$d%%</string>
+    <string name="update_download_size">%1$s / %2$s</string>
+    <string name="update_cancel_download">Cancel Download</string>
+    <string name="update_ready_title">Update downloaded</string>
+    <string name="update_ready_message">v%1$s is ready. The app will restart after installation.</string>
+    <string name="update_install_now">Install and Restart</string>
+    <string name="update_failed_title">Update failed</string>
+    <string name="update_checking">Checking for updates…</string>
+    <string name="update_install_permission_hint">Grant "Install unknown apps" permission to update</string>
+
+    <!-- Open source credits (About page) -->
+    <string name="about_open_source_title">Open Source Credits</string>
+    <string name="about_open_source_intro">This project\'s UI, motion and protocol work is inspired by or built on the following open source projects. Thanks to all contributors:</string>
+    <string name="credit_glasmio">Liquid Glass rendering engine and iOS 27 UI components</string>
+    <string name="credit_meilox">Product direction and interaction reference</string>
+    <string name="credit_qqmusicapi">QQ Music API signing and protocol reference</string>
+    <string name="credit_androidx">App framework, media playback and home screen widgets</string>
+    <string name="credit_compose">Declarative UI framework</string>
+    <string name="credit_hilt_room">Dependency injection and local database</string>
+    <string name="credit_okhttp">Networking</string>
+    <string name="credit_coil">Image loading</string>
+    <string name="about_open_source_license">Released under the GNU General Public License v3; third-party libraries follow their own licenses.</string>
     <string name="settings_section_diagnostics">Diagnostics</string>
     <string name="settings_export_crash_logs">Export Crash Logs</string>
     <string name="settings_export_crash_logs_desc">Share crash logs with the developer</string>
