@@ -50,8 +50,8 @@ android {
         // Android 16 Live Updates（按进度提升的 ongoing 通知）要求 targetSdk >= 36。
         // 注意：36 起强制 edge-to-edge 且无法退出，UI 需回归手势条 inset 与底栏布局。
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.0.1"
     }
 
     androidResources {
