@@ -321,7 +321,13 @@ private fun IanPullToRefreshBox(
     ) {
         Box(
             Modifier.graphicsLayer {
-                translationY = state.distanceFraction.coerceAtLeast(0f) * revealPx
+                val fraction = state.distanceFraction.coerceIn(0f, 1.4f)
+                translationY = fraction * revealPx
+                // QQ 音乐风格：下拉时内容整体轻微放大（拉满约 +4%），从顶部中心向下延展
+                val scale = 1f + 0.04f * fraction.coerceAtMost(1f)
+                scaleX = scale
+                scaleY = scale
+                transformOrigin = TransformOrigin(0.5f, 0f)
             },
             content = content,
         )

@@ -57,6 +57,7 @@ import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
 import coil.imageLoader
 import coil.request.ImageRequest
+import com.ianmusica.android.BuildConfig
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.AudioQuality
 import com.ianmusica.android.domain.GlassEffectMode
@@ -94,8 +95,16 @@ import io.github.neoruaa.glasmio.ui.GlasmioTextField
 
 internal val LocalHideSectionTitle = compositionLocalOf { false }
 
-/** 开源致谢条目：名称 + 用途（用途走 strings.xml 以支持中英双语）。 */
-private class OpenSourceCredit(val name: String, @StringRes val roleRes: Int)
+/** 开源致谢条目：名称 + 用途（走 strings.xml 支持中英双语）+ 项目主页。 */
+private class OpenSourceCredit(
+    val name: String,
+    @StringRes val roleRes: Int,
+    /** 项目主页；null 表示该条目不可点开。 */
+    val url: String? = null,
+)
+
+/** 本项目仓库地址（关于页「源代码」行）。 */
+private const val OPEN_SOURCE_REPO_URL = "https://github.com/Ianzhyh/IMusic"
 
 /**
  * 关于页展示的开源致谢清单，与 README 的「开源致谢」保持一致。
@@ -103,9 +112,21 @@ private class OpenSourceCredit(val name: String, @StringRes val roleRes: Int)
  * 名称是专有名词不翻译；用途说明走 `strings.xml`（中英各一份）。
  */
 private val OpenSourceCredits = listOf(
-    OpenSourceCredit("Glasmio", R.string.credit_glasmio),
-    OpenSourceCredit("MeiloX", R.string.credit_meilox),
-    OpenSourceCredit("QQMusicApi", R.string.credit_qqmusicapi),
+    OpenSourceCredit(
+        "Glasmio",
+        R.string.credit_glasmio,
+        "https://github.com/NEORUAA/Glasmio",
+    ),
+    OpenSourceCredit(
+        "MeiloX",
+        R.string.credit_meilox,
+        "https://github.com/NEORUAA/MeiloX",
+    ),
+    OpenSourceCredit(
+        "QQMusicApi",
+        R.string.credit_qqmusicapi,
+        "https://github.com/L-1124/QQMusicApi",
+    ),
     OpenSourceCredit("AndroidX / Media3", R.string.credit_androidx),
     OpenSourceCredit("Jetpack Compose", R.string.credit_compose),
     OpenSourceCredit("Hilt / Room", R.string.credit_hilt_room),
@@ -233,11 +254,15 @@ fun SettingsPage(
             updateViewModel.dismiss()
         }
     }
+    // 更新弹窗显示期间返回键归 Dialog，否则会把设置页弹出栈（表现为「点检查更新后跳回首页」）
+    val updateDialogShowing = updateState !is com.ianmusica.android.update.UpdateUiState.Idle &&
+        updateState !is com.ianmusica.android.update.UpdateUiState.Checking &&
+        updateState !is com.ianmusica.android.update.UpdateUiState.UpToDate
 
-    BackHandler(enabled = openedSectionIndex != null) {
+    BackHandler(enabled = !updateDialogShowing && openedSectionIndex != null) {
         openedSectionIndex = null
     }
-    BackHandler(enabled = showBackButton && openedSectionIndex == null, onBack = onBack)
+    BackHandler(enabled = !updateDialogShowing && showBackButton && openedSectionIndex == null, onBack = onBack)
 
     LaunchedEffect(savedCookie) {
         if (cookieInput.isEmpty() && savedCookie.isNotEmpty()) {
@@ -614,125 +639,113 @@ fun SettingsPage(
 
     val aboutSection: @Composable () -> Unit = {
         val iconShape = remember { ContinuousRoundedRectangle(18.dp) }
-        GlasmioGroupedList {
-            Column(
+        // ── 头部：图标 + 名称（主题色）+ 版本号，仿 MeiloX 关于页 ──
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp, bottom = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+                    .size(74.dp)
+                    .clip(iconShape)
+                    .background(colors.secondaryContent.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
+                    .homeArtworkBorder(iconShape),
+                contentAlignment = Alignment.Center,
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(74.dp)
-                        .clip(iconShape)
-                        .background(colors.secondaryContent.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
-                        .homeArtworkBorder(iconShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.app_icon),
-                        contentDescription = "App Icon",
-                        modifier = Modifier.size(58.dp),
-                        contentScale = ContentScale.Fit,
-                    )
-                }
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    // 展示名统一走 strings.xml 的 app_name（IMusic），不再硬编码旧品牌名
-                    text = stringResource(R.string.app_name),
-                    style = IosTypography.title2,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.content,
+                Image(
+                    painter = painterResource(id = R.drawable.app_icon),
+                    contentDescription = "App Icon",
+                    modifier = Modifier.size(58.dp),
+                    contentScale = ContentScale.Fit,
                 )
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier
-                        .clip(Capsule())
-                        .background(colors.accent.copy(alpha = 0.14f))
-                        .clickable(role = Role.Button) {
-                            // 真实检查更新：拉清单比对 versionCode；
-                            // 连点 7 下仍保留「已是最新」彩蛋
-                            updateClickCount++
-                            currentUpdateToast?.cancel()
-                            if (updateClickCount >= 7) {
-                                currentUpdateToast = android.widget.Toast.makeText(
-                                    context,
-                                    easterEggNoUpdateClicked,
-                                    android.widget.Toast.LENGTH_SHORT,
-                                )
-                                currentUpdateToast?.show()
-                                updateClickCount = 0
-                                showUpdateEasterEgg = true
-                            } else {
-                                if (updateClickCount >= 3) {
-                                    currentUpdateToast = android.widget.Toast.makeText(
-                                        context,
-                                        String.format(easterEggNoUpdateRemaining, 7 - updateClickCount),
-                                        android.widget.Toast.LENGTH_SHORT,
-                                    )
-                                    currentUpdateToast?.show()
-                                }
-                                updateViewModel.check()
-                            }
-                        }
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    SfIcon("info.circle", null, tint = colors.accent, size = 14.dp)
-                    Text(
-                        text = checkUpdate,
-                        style = IosTypography.footnote.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.accent,
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = aboutDescription,
-                    style = IosTypography.footnote,
-                    color = colors.secondaryContent,
-                )
-                Spacer(Modifier.height(20.dp))
-                // ── 开源致谢（与 README 的「开源致谢」同源）──
-                Text(
-                    text = stringResource(R.string.about_open_source_title),
-                    style = IosTypography.footnote.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.content,
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = stringResource(R.string.about_open_source_intro),
-                    style = IosTypography.footnote,
-                    color = colors.secondaryContent,
-                )
-                Spacer(Modifier.height(8.dp))
-                OpenSourceCredits.forEach { credit ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        Text(
-                            text = credit.name,
-                            style = IosTypography.footnote.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.content,
-                            modifier = Modifier.width(118.dp),
+            }
+            Spacer(Modifier.height(12.dp))
+            Text(
+                // 展示名统一走 strings.xml 的 app_name（IMusic），不再硬编码旧品牌名
+                text = stringResource(R.string.app_name),
+                style = IosTypography.title2,
+                fontWeight = FontWeight.Bold,
+                // 名称跟随全局主题色，与启动图标主色呼应
+                color = colors.accent,
+            )
+            Spacer(Modifier.height(4.dp))
+            // 版本号来自 BuildConfig，永远与实际安装包一致
+            Text(
+                text = stringResource(R.string.about_version_format, BuildConfig.VERSION_NAME),
+                style = IosTypography.subheadline,
+                color = colors.secondaryContent,
+            )
+        }
+
+        // ── 「开发」分组：检查更新 / 诊断日志 ──
+        IanSettingsSectionTitle(stringResource(R.string.about_section_develop))
+        GlasmioGroupedList {
+            GlasmioListRow(
+                title = checkUpdate,
+                systemName = "arrow.clockwise",
+                showTopSeparator = false,
+                onClick = {
+                    // 真实检查更新：拉清单比对 versionCode；连点 7 下保留彩蛋
+                    updateClickCount++
+                    currentUpdateToast?.cancel()
+                    if (updateClickCount >= 7) {
+                        currentUpdateToast = android.widget.Toast.makeText(
+                            context,
+                            easterEggNoUpdateClicked,
+                            android.widget.Toast.LENGTH_SHORT,
                         )
-                        Text(
-                            text = stringResource(credit.roleRes),
-                            style = IosTypography.footnote,
-                            color = colors.secondaryContent,
-                            modifier = Modifier.weight(1f),
+                        currentUpdateToast?.show()
+                        updateClickCount = 0
+                        showUpdateEasterEgg = true
+                    } else {
+                        if (updateClickCount >= 3) {
+                            currentUpdateToast = android.widget.Toast.makeText(
+                                context,
+                                String.format(easterEggNoUpdateRemaining, 7 - updateClickCount),
+                                android.widget.Toast.LENGTH_SHORT,
+                            )
+                            currentUpdateToast?.show()
+                        }
+                        updateViewModel.check()
+                    }
+                },
+            )
+            GlasmioListRow(
+                title = stringResource(R.string.about_source_code),
+                subtitle = stringResource(R.string.about_source_code_desc),
+                systemName = "chevron.left.forwardslash.chevron.right",
+                onClick = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, android.net.Uri.parse(OPEN_SOURCE_REPO_URL)),
                         )
                     }
-                }
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    text = stringResource(R.string.about_open_source_license),
-                    style = IosTypography.caption,
-                    color = colors.tertiaryContent,
+                },
+            )
+        }
+
+        // ── 「开源致谢」分组：每项名称 + 用途副标题，可点开项目主页 ──
+        IanSettingsSectionTitle(stringResource(R.string.about_open_source_title))
+        GlasmioGroupedList {
+            OpenSourceCredits.forEachIndexed { index, credit ->
+                GlasmioListRow(
+                    title = credit.name,
+                    subtitle = stringResource(credit.roleRes),
+                    systemName = "shippingbox",
+                    showTopSeparator = index > 0,
+                    onClick = credit.url?.let { url ->
+                        {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+                            }
+                        }
+                    },
                 )
             }
         }
+        GlasmioGroupedTableFooter(stringResource(R.string.about_open_source_license))
     }
 
     val diagnosticsSection: @Composable () -> Unit = {

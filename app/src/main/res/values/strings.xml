@@ -234,6 +234,10 @@
 
     <!-- 开源致谢（关于页） -->
     <string name="about_open_source_title">开源致谢</string>
+    <string name="about_section_develop">开发</string>
+    <string name="about_version_format">版本 %1$s</string>
+    <string name="about_source_code">源代码</string>
+    <string name="about_source_code_desc">在 GitHub 上查看本项目</string>
     <string name="about_open_source_intro">本项目的界面、动效与协议实现受以下开源项目启发或直接使用其组件，感谢所有贡献者：</string>
     <string name="credit_glasmio">液态玻璃渲染引擎与 iOS 27 界面组件</string>
     <string name="credit_meilox">产品方向与交互参考</string>

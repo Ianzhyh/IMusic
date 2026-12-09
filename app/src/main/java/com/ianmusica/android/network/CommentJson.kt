@@ -44,10 +44,18 @@ internal object CommentJson {
             .ifEmpty { c.optString("AvatarUrl", "") }
             .ifEmpty { c.optString("HeadUrl", "") }
             .ifEmpty { c.optString("avatarurl", "") }
+            // 楼中楼预览回复（主评论随包下发的 Replies）用的是 Encuin / Uin + 独立头像字段，
+            // 与展开后 GetReplyCommentList 的 Avatar 不同名；不兜底的话折叠态只显示首字母圆圈。
+            .ifEmpty { c.optString("EncAvatar", "") }
+            .ifEmpty { c.optString("ReplyAvatar", "") }
+            .ifEmpty { c.optString("UserAvatar", "") }
+            .ifEmpty { c.optString("HeadImgUrl", "") }
+            .ifEmpty { c.optString("Photo", "") }
             .ifEmpty { c.optJSONObject("UserInfo")?.optString("Avatar", "").orEmpty() }
             .ifEmpty { c.optJSONObject("UserInfo")?.optString("AvatarUrl", "").orEmpty() }
             .ifEmpty { c.optJSONObject("User")?.optString("Avatar", "").orEmpty() }
             .ifEmpty { c.optJSONObject("User")?.optString("AvatarUrl", "").orEmpty() }
+            .ifEmpty { c.optJSONObject("UserInfo")?.optString("HeadUrl", "").orEmpty() }
         return normalizeMediaUrl(direct)
     }
 

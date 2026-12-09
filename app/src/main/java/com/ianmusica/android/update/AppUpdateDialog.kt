@@ -1,5 +1,6 @@
 package com.ianmusica.android.update
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.ianmusica.android.R
@@ -24,6 +26,8 @@ import com.ianmusica.android.ui.components.IanProgressIndicator
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.glass.GlassEmphasis
+import io.github.neoruaa.glasmio.glass.render.Backdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
 import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonLayout
 import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonRole
 import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonSpec
@@ -43,7 +47,23 @@ fun AppUpdateDialog(
     onCancelDownload: (UpdateManifest) -> Unit,
     onInstall: (UpdateManifest, java.io.File) -> Unit,
     onDismiss: () -> Unit,
+    /**
+     * 玻璃折射用的背板。
+     *
+     * 传 `null` 时退回 Canvas 实底（不折射，但安全）。要真玻璃效果必须由调用方传
+     * `rememberSharedGlassBackdrop(staticGlassBackdrop, pageContentBackdrop)` 这类
+     * 「静态底 + 页面内容层」的组合背板 —— 弹窗在 Dialog 窗口里，看不到宿主页面内容，
+     * 所以不能自己 `rememberLayerBackdrop()` 去采（采不到 / 自采样都会出问题）。
+     */
+    backdrop: Backdrop? = null,
 ) {
+    // GlasmioAlertDialog 默认采 LocalBlurBackdrop，而它没有默认值（未注入直接抛
+    // "Blur glass must be hosted by the app backdrop provider"）。MainScreen 顶层并未提供它，
+    // 所以这里必须显式传背板：优先用调用方给的页面玻璃背板（真折射），否则退回 Canvas 实底。
+    val colors = LocalGlassColors.current
+    val safeBackdrop = backdrop ?: rememberCanvasBackdrop {
+        drawRect(if (colors.isDark) colors.groupedBackground else Color.White)
+    }
     when (state) {
         is UpdateUiState.Idle,
         is UpdateUiState.Checking,
@@ -53,6 +73,7 @@ fun AppUpdateDialog(
         is UpdateUiState.Error -> {
             GlasmioAlertDialog(
                 onDismissRequest = onDismiss,
+                backdrop = safeBackdrop,
                 title = stringResource(R.string.update_failed_title),
                 message = state.message,
                 buttons = listOf(
@@ -86,6 +107,7 @@ fun AppUpdateDialog(
             }
             GlasmioAlertDialog(
                 onDismissRequest = { if (!manifest.force) onDismiss() },
+                backdrop = safeBackdrop,
                 title = stringResource(R.string.update_found_title, manifest.versionName),
                 // 强制更新时屏蔽返回键与点击外部关闭
                 properties = DialogProperties(
@@ -136,6 +158,7 @@ fun AppUpdateDialog(
             val percent = state.fraction?.let { (it * 100).toInt() }
             GlasmioAlertDialog(
                 onDismissRequest = { onCancelDownload(manifest) },
+                backdrop = safeBackdrop,
                 title = stringResource(R.string.update_downloading_title),
                 buttonLayout = GlasmioAlertButtonLayout.Stacked,
                 buttons = listOf(
@@ -146,35 +169,34 @@ fun AppUpdateDialog(
                     ),
                 ),
             ) {
+                // 百分比 + 已下载/总量（左百分比、右字节数，与 iOS 下载弹窗一致）
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    IanProgressIndicator(
-                        color = LocalGlassColors.current.accent,
-                        size = 22.dp,
-                    )
                     Text(
                         text = if (percent != null) {
                             stringResource(R.string.update_download_percent, percent)
                         } else {
                             stringResource(R.string.update_downloading_title)
                         },
-                        style = IosTypography.subheadline,
+                        style = IosTypography.subheadline.copy(fontWeight = FontWeight.SemiBold),
                         color = LocalGlassColors.current.content,
                     )
+                    Text(
+                        text = stringResource(
+                            R.string.update_download_size,
+                            formatBytes(state.downloaded),
+                            if (state.total > 0) formatBytes(state.total) else "--",
+                        ),
+                        style = IosTypography.footnote,
+                        color = LocalGlassColors.current.secondaryContent,
+                    )
                 }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = stringResource(
-                        R.string.update_download_size,
-                        formatBytes(state.downloaded),
-                        if (state.total > 0) formatBytes(state.total) else "--",
-                    ),
-                    style = IosTypography.footnote,
-                    color = LocalGlassColors.current.secondaryContent,
-                )
+                Spacer(Modifier.height(10.dp))
+                UpdateProgressBar(fraction = state.fraction ?: 0f)
+                Spacer(Modifier.height(4.dp))
             }
         }
 
@@ -182,6 +204,7 @@ fun AppUpdateDialog(
             val manifest = state.manifest
             GlasmioAlertDialog(
                 onDismissRequest = onDismiss,
+                backdrop = safeBackdrop,
                 title = stringResource(R.string.update_ready_title),
                 message = stringResource(R.string.update_ready_message, manifest.versionName),
                 buttonLayout = GlasmioAlertButtonLayout.Stacked,
@@ -205,4 +228,40 @@ private fun formatBytes(bytes: Long): String = when {
     bytes <= 0L -> "0 MB"
     bytes >= 1024L * 1024L -> String.format("%.1f MB", bytes / (1024.0 * 1024.0))
     else -> String.format("%.0f KB", bytes / 1024.0)
+}
+
+/**
+ * 下载进度条：细胶囊轨道 + 主题色填充。
+ *
+ * Glasmio 没有现成进度条组件，这里用 Canvas 画（4dp 高，与 iOS 弹窗里的下载条同构），
+ * 不引入 Material3 `LinearProgressIndicator`。`fraction` 变化只触发重绘，不重组父级。
+ */
+@Composable
+private fun UpdateProgressBar(
+    fraction: Float,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalGlassColors.current
+    val trackColor = colors.secondaryContent.copy(alpha = if (colors.isDark) 0.24f else 0.16f)
+    val fillColor = colors.accent
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(4.dp),
+    ) {
+        val radius = size.height / 2f
+        // 轨道
+        drawRoundRect(
+            color = trackColor,
+            size = size,
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius, radius),
+        )
+        // 填充：至少留一个圆角宽度，避免 0% 时看不见、1% 时只剩一条细线
+        val fillWidth = (size.width * fraction.coerceIn(0f, 1f)).coerceAtLeast(size.height)
+        drawRoundRect(
+            color = fillColor,
+            size = androidx.compose.ui.geometry.Size(fillWidth, size.height),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius, radius),
+        )
+    }
 }

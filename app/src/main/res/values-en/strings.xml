@@ -181,6 +181,10 @@
 
     <!-- Open source credits (About page) -->
     <string name="about_open_source_title">Open Source Credits</string>
+    <string name="about_section_develop">Development</string>
+    <string name="about_version_format">Version %1$s</string>
+    <string name="about_source_code">Source Code</string>
+    <string name="about_source_code_desc">View this project on GitHub</string>
     <string name="about_open_source_intro">This project\'s UI, motion and protocol work is inspired by or built on the following open source projects. Thanks to all contributors:</string>
     <string name="credit_glasmio">Liquid Glass rendering engine and iOS 27 UI components</string>
     <string name="credit_meilox">Product direction and interaction reference</string>

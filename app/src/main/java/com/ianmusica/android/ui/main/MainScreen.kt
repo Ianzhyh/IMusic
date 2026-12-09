@@ -165,6 +165,7 @@ import com.ianmusica.android.ui.settings.SettingsPage
 import com.ianmusica.android.ui.settings.SettingsViewModel
 import com.ianmusica.android.update.AppUpdateDialog
 import com.ianmusica.android.update.AppUpdateViewModel
+import com.ianmusica.android.update.UpdateUiState
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
@@ -228,17 +229,11 @@ fun MainScreen(
     var showSleepTimerDialog by rememberSaveable { mutableStateOf(false) }
 
     // ── 应用内更新：启动时静默查一次（只有发现新版才弹窗），全局只挂一个实例 ──
+    // 弹窗本体在 bottomControlsBackdrop 之后渲染（见下方「应用内更新弹窗」），
+    // 因为它需要那个三层光学背板才能做出真玻璃折射。
     val updateViewModel: AppUpdateViewModel = hiltViewModel()
     val updateState by updateViewModel.state.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { updateViewModel.check(silent = true) }
-    AppUpdateDialog(
-        state = updateState,
-        currentVersionName = updateViewModel.currentVersionName,
-        onDownload = updateViewModel::download,
-        onCancelDownload = updateViewModel::cancelDownload,
-        onInstall = { manifest, apk -> updateViewModel.install(manifest, apk) },
-        onDismiss = updateViewModel::dismiss,
-    )
 
     // 响应式布局分级（>= 600dp 平板/折叠屏切换 TopTabs + 可折叠侧边栏 + 宽版迷你播放器）
     val widthSizeClass = rememberWindowWidthSizeClass()
@@ -473,6 +468,18 @@ fun MainScreen(
     val playerModalBackdrop = rememberSharedGlassBackdrop(staticGlassBackdrop, playerContentBackdrop)
     val modalSheetBackdrop = if (isFullScreenPlayerOpen) playerModalBackdrop else bottomControlsBackdrop
 
+    // ── 应用内更新弹窗：必须在 bottomControlsBackdrop 之后渲染 ──
+    // 传三层光学背板（静态底 + 页面内容层），弹窗才能折射背后的页面，做出真液态玻璃质感。
+    AppUpdateDialog(
+        state = updateState,
+        currentVersionName = updateViewModel.currentVersionName,
+        onDownload = updateViewModel::download,
+        onCancelDownload = updateViewModel::cancelDownload,
+        onInstall = { manifest, apk -> updateViewModel.install(manifest, apk) },
+        onDismiss = updateViewModel::dismiss,
+        backdrop = bottomControlsBackdrop,
+    )
+
     // 底部安全距离：至少 20dp（手势导航/无导航条设备）或系统导航栏高度
     val navigationInsets = WindowInsets.navigationBars
     val bottomControlInsets = remember(navigationInsets) {
@@ -549,7 +556,15 @@ fun MainScreen(
     }
 
     val overlaySidebarOpen = useTabletLayout && adaptiveNavigation.sidebarExpanded && !isSplitSidebar
-    BackHandler(enabled = isFullScreenPlayerOpen || overlaySidebarOpen || navBackStack.size > 1) {
+    // 更新弹窗（发现新版 / 下载中 / 待安装 / 失败）显示期间，返回键归 Dialog 自己处理，
+    // 否则这里会把设置页弹出栈 —— 表现为「点检查更新后页面直接跳回首页」。
+    val updateDialogShowing = updateState !is UpdateUiState.Idle &&
+        updateState !is UpdateUiState.Checking &&
+        updateState !is UpdateUiState.UpToDate
+    BackHandler(
+        enabled = !updateDialogShowing &&
+            (isFullScreenPlayerOpen || overlaySidebarOpen || navBackStack.size > 1),
+    ) {
         // 返回永远走正常 Push/Pop，不能沿用上一次侧边栏的淡化标记
         sidebarNavigation = false
         when {

@@ -74,7 +74,9 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -102,6 +104,7 @@ import com.ianmusica.android.ui.components.LiquidDropletPresence
 import com.ianmusica.android.ui.components.LocalGlassBackdrop
 import com.ianmusica.android.ui.components.SongMoreMenuButton
 import com.ianmusica.android.ui.components.SpringPresets
+import com.ianmusica.android.ui.components.ThemedSegmentedControl
 import com.ianmusica.android.ui.components.computeStrokeArcInset
 import com.ianmusica.android.ui.components.tabletGridColumns
 import com.ianmusica.android.ui.components.homeArtworkBorder
@@ -120,6 +123,7 @@ import io.github.neoruaa.glasmio.glass.GlassSurfaceStyle
 import io.github.neoruaa.glasmio.glass.LocalGlassBackdrop as GlasmioLocalGlassBackdrop
 import io.github.neoruaa.glasmio.glass.LocalGlassSurfaceStyle
 import io.github.neoruaa.glasmio.glass.LocalIosToolbarActionGroup
+import io.github.neoruaa.glasmio.glass.render.Backdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.icons.SfSymbol
@@ -397,6 +401,7 @@ fun ArtistDetailPage(
                                     ),
                                     selected = selectedTab,
                                     onSelected = { selectedTab = it },
+                                    backdrop = detailButtonBackdrop,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = IanHomeRowHorizontalPadding, vertical = 10.dp),
@@ -445,6 +450,7 @@ fun ArtistDetailPage(
                                     ),
                                     selected = selectedTab,
                                     onSelected = { selectedTab = it },
+                                    backdrop = detailButtonBackdrop,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = IanHomeRowHorizontalPadding, vertical = 10.dp),
@@ -550,8 +556,8 @@ private fun LazyListScope.artistDetailTabItems(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
+                        // 左组按内容宽度排，不设 weight —— 之前给左组加 weight(1f) 会把它压成竖排
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -572,36 +578,118 @@ private fun LazyListScope.artistDetailTabItems(
                                 style = IosTypography.footnote,
                                 fontWeight = FontWeight.Medium,
                                 color = colors.content,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
+
+                        // 弹性空白把右侧胶囊组推到屏幕右边
+                        Spacer(Modifier.weight(1f))
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            GlasmioButton(
-                                onClick = onToggleSortOrder,
-                                size = GlasmioButtonSize.Small,
-                            ) {
-                                Text(
-                                    text = if (songsState.sortOrder == AlbumArtistViewModel.SORT_HOT) {
-                                        stringResource(R.string.artist_sort_hot)
-                                    } else {
-                                        stringResource(R.string.artist_sort_latest)
-                                    },
+                            // 「热门/最新」胶囊 ↔ 随机播放球：必须走 BottomNavigationContact + GlassSurface，
+                            // 才是真正的液态玻璃（折射 + 长按水滴粘连）。
+                            // 之前用 GlasmioButton / GlasmioIconButton —— 那是普通按钮，没有折射、
+                            // 不参与粘连，看起来就像「叠了一层」且不会浮起换色。
+                            val sortBackdrop = rememberCanvasBackdrop { drawRect(coverBg.color) }
+                            val density = LocalDensity.current
+                            // 胶囊组宽度：文字胶囊 + 8dp 水滴间距 + 36dp 球。
+                            // 用固定值而非 wrap —— BottomNavigationContact 会占满约束宽度，
+                            // 不给它上限就会把 Spacer(weight(1f)) 挤没，胶囊组始终贴左。
+                            val sortLabelStyle = IosTypography.footnote.copy(fontWeight = FontWeight.SemiBold)
+                            val textMeasurer = rememberTextMeasurer()
+                            val sortCapsuleWidth = remember(textMeasurer) {
+                                val hotWidth = textMeasurer.measure(
+                                    AnnotatedString("热门"),
+                                    style = sortLabelStyle,
                                     maxLines = 1,
                                     softWrap = false,
-                                )
-                                Spacer(Modifier.width(3.dp))
-                                SfIcon("arrow.up.arrow.down", null, size = 11.dp)
+                                ).size.width
+                                val latestWidth = textMeasurer.measure(
+                                    AnnotatedString("最新"),
+                                    style = sortLabelStyle,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                ).size.width
+                                with(density) {
+                                    maxOf(hotWidth, latestWidth).toDp() + 12.dp * 2 + 3.dp + 11.dp + 8.dp + 36.dp
+                                }
                             }
+                            CompositionLocalProvider(
+                                LocalIosToolbarActionGroup provides null,
+                                LocalGlassSurfaceStyle provides GlassSurfaceStyle.Navigation,
+                            ) {
+                                // 必须显式限定宽度：BottomNavigationContact 内部用 Box + layout
+                                // 返回 constraints.maxWidth，会占满整行剩余空间，把上面的
+                                // Spacer(weight(1f)) 挤没 —— 表现为胶囊组始终贴左。
+                                // 文字胶囊（12dp 边距 + 2 字 + 图标）+ 8dp 间距 + 36dp 球
+                                BottomNavigationContact(
+                                    backdrop = sortBackdrop,
+                                    modifier = Modifier.width(sortCapsuleWidth),
+                                ) {
+                                    GlassSurface(
+                                        onClick = onToggleSortOrder,
+                                        emphasis = GlassEmphasis.Regular,
+                                        style = GlassSurfaceStyle.Navigation,
+                                        shape = Capsule(),
+                                        backdrop = sortBackdrop,
+                                        nativeNavigationFlex = true,
+                                        modifier = Modifier.height(36.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                        ) {
+                                            Text(
+                                                text = if (songsState.sortOrder == AlbumArtistViewModel.SORT_HOT) {
+                                                    stringResource(R.string.artist_sort_hot)
+                                                } else {
+                                                    stringResource(R.string.artist_sort_latest)
+                                                },
+                                                style = IosTypography.footnote.copy(
+                                                    fontWeight = FontWeight.SemiBold,
+                                                ),
+                                                color = colors.content,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                            SfIcon(
+                                                systemName = "arrow.up.arrow.down",
+                                                contentDescription = null,
+                                                tint = colors.secondaryContent,
+                                                size = 11.dp,
+                                            )
+                                        }
+                                    }
 
-                            GlasmioIconButton(onClick = onShuffleFiltered) {
-                                SfIcon(
-                                    systemName = "shuffle",
-                                    contentDescription = stringResource(R.string.action_shuffle),
-                                    size = 16.dp,
-                                )
+                                    Spacer(Modifier.width(SpringPresets.LiquidContactRestingGap))
+
+                                    GlassSurface(
+                                        onClick = onShuffleFiltered,
+                                        emphasis = GlassEmphasis.Regular,
+                                        style = GlassSurfaceStyle.Navigation,
+                                        shape = Capsule(),
+                                        backdrop = sortBackdrop,
+                                        nativeNavigationFlex = true,
+                                        modifier = Modifier.size(36.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            SfIcon(
+                                                systemName = "shuffle",
+                                                contentDescription = stringResource(R.string.action_shuffle),
+                                                tint = colors.content,
+                                                size = 16.dp,
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1376,75 +1464,35 @@ internal fun formatFansCount(fans: Long): String? {
 }
 
 /**
- * 歌手页主题色液态分段栏：滑块胶囊采用歌手封面提取出的 [LocalGlassColors.accent] 染透，
- * 并在 [graphicsLayer] 内执行 120fps 弹簧位移动画，彻底消除深色模式下默认硬编码灰色块。
+ * 歌手页三分栏分段控件：主题色指示器的液态玻璃分段控件。
+ *
+ * Glasmio 原生 [io.github.neoruaa.glasmio.ui.GlasmioSegmentedControl] 把指示器色写死成
+ * 「浅色纯白 / 深色系统灰」，没有参数可传；歌手页要跟随封面提取色，所以用 App 侧移植版
+ * [ThemedSegmentedControl]（结构与原生同源，仅指示器色可指定）。
+ *
+ * @param backdrop 页面背板，用于玻璃折射采样
  */
 @Composable
 private fun <T> ArtistThemeSegmentedTabs(
     items: List<Pair<T, String>>,
     selected: T,
     onSelected: (T) -> Unit,
+    backdrop: Backdrop,
     modifier: Modifier = Modifier,
 ) {
-    if (items.isEmpty()) return
     val colors = LocalGlassColors.current
-    val selectedIndex = items.indexOfFirst { it.first == selected }.coerceAtLeast(0)
-    val animIndex = remember { Animatable(selectedIndex.toFloat()) }
-    LaunchedEffect(selectedIndex) {
-        animIndex.animateTo(selectedIndex.toFloat(), SpringPresets.liquidDroplet())
-    }
-    val density = LocalDensity.current
-
-    BoxWithConstraints(
-        modifier = modifier
-            .height(34.dp)
-            .clip(Capsule())
-            .background(colors.segmentedControlBackground)
-            .border(0.5.dp, colors.separator.copy(alpha = 0.30f), Capsule())
-            .padding(2.dp),
-    ) {
-        val tabWidth = maxWidth / items.size
-        val tabWidthPx = with(density) { tabWidth.toPx() }
-        val pillTint = colors.accent.copy(alpha = if (colors.isDark) 0.34f else 0.22f)
-        val pillBorder = colors.accent.copy(alpha = if (colors.isDark) 0.52f else 0.38f)
-
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .graphicsLayer {
-                    translationX = animIndex.value * tabWidthPx
-                }
-                .width(tabWidth)
-                .fillMaxHeight()
-                .clip(Capsule())
-                .background(pillTint)
-                .border(0.75.dp, pillBorder, Capsule()),
-        )
-
-        Row(modifier = Modifier.fillMaxSize()) {
-            items.forEach { (value, label) ->
-                val isSelected = value == selected
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(Capsule())
-                        .clickable(role = Role.Tab) { onSelected(value) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = label,
-                        style = IosTypography.footnote,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (isSelected) colors.content else colors.secondaryContent,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 8.dp),
-                    )
-                }
-            }
-        }
-    }
+    ThemedSegmentedControl(
+        items = items,
+        selected = selected,
+        onSelected = onSelected,
+        backdrop = backdrop,
+        height = 34.dp,
+        // 指示器直接用歌手主题色（保持饱和度）。
+        // 之前叠了 compositeOver(groupedBackground) 会把颜色压暗发灰，看着「很深」；
+        // Glasmio 原生是浅色纯白 / 深色系统灰，这里用主题色替换它。
+        indicatorColor = colors.accent,
+        modifier = modifier,
+    )
 }
 
 /**

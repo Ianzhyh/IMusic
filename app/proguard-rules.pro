@@ -10,6 +10,12 @@
 -keep class com.google.gson.reflect.TypeToken { *; }
 -keep class * extends com.google.gson.reflect.TypeToken
 -keep class com.ianmusica.android.network.** { *; }
+# 应用内更新清单（AppUpdateRepository 用 Gson 反射反序列化，R8 混淆字段名会让
+# 「检查更新」永远返回「清单解析失败」）。字段名必须原样保留。
+-keep class com.ianmusica.android.update.UpdateManifest { *; }
+-keepclassmembers class com.ianmusica.android.update.UpdateManifest {
+    <fields>;
+}
 -keep class com.ianmusica.android.playback.PlaylistItem { *; }
 -keep class com.ianmusica.android.playback.PlaybackUiState { *; }
 -keep class com.ianmusica.android.playback.RepeatMode { *; }
