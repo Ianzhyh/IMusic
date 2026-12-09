@@ -85,6 +85,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -194,6 +195,21 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
+/**
+ * 解析平板顶部 [GlasmioTabBar] 的选中项键：
+ * - 处于 [Screen.Search] 时必须返回 [Screen.Search]，保证仅放大镜高亮，彻底杜绝「首页」与放大镜同时高亮；
+ * - 其余路由若为主 Tab 则返回自身，非主 Tab（如离线下载）回退到最近停留的主 Tab。
+ */
+internal fun resolveTabletTopTabSelectedKey(
+    currentRoute: Screen,
+    visibleMainTabRoutes: List<Screen>,
+    lastMainTab: Screen,
+): Screen = when {
+    currentRoute is Screen.Search -> Screen.Search
+    currentRoute in visibleMainTabRoutes -> currentRoute
+    else -> lastMainTab
+}
+
 @Composable
 fun MainScreen(
     modifier: Modifier = Modifier,
@@ -246,7 +262,7 @@ fun MainScreen(
     }
     // 离线下载 / 本地音乐保留顶部导航条：不再自动收起侧边栏，
     // 侧边栏是否展开完全交给用户，形变会自己把顶部 bar 收进侧边栏。
-    var sidebarSearchQuery by rememberSaveable { mutableStateOf("") }
+    var searchRefocusNonce by remember { mutableIntStateOf(0) }
     var sidebarLibraryExpanded by rememberSaveable { mutableStateOf(true) }
     var sidebarPlaylistsExpanded by rememberSaveable { mutableStateOf(true) }
 
@@ -655,6 +671,11 @@ fun MainScreen(
             val selectedTabKey: Screen = visibleBottomNavItems
                 .firstOrNull { it.route == currentRoute }?.route
                 ?: lastMainTab
+            val topTabSelectedKey: Screen = resolveTabletTopTabSelectedKey(
+                currentRoute = currentRoute,
+                visibleMainTabRoutes = visibleBottomNavItems.map { it.route },
+                lastMainTab = lastMainTab,
+            )
 
             // 侧边栏里只有「我喜欢 / 最近播放 / 本地音乐」有子项；
             // 歌单 / 专辑 / 歌手打开时仍高亮「资料库」主行，保证任何时候只亮一项。
@@ -679,6 +700,13 @@ fun MainScreen(
                 sidebar = {
                     val hideSidebarLabel = stringResource(R.string.sidebar_hide)
                     val totalPlaylistCount = customPlaylists.size + cloudCreatedPlaylists.size + cloudCollectedPlaylists.size
+                    val sidebarSearchUiState by searchViewModel.uiState.collectAsStateWithLifecycle()
+                    val sidebarFocusManager = LocalFocusManager.current
+                    fun finishSidebarNavigation() {
+                        sidebarFocusManager.clearFocus()
+                        keyboardController?.hide()
+                        collapseOverlaySidebarIfNeeded()
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -708,18 +736,42 @@ fun MainScreen(
                             },
                         )
                         GlasmioSidebarSearchField(
-                            query = sidebarSearchQuery,
-                            onQueryChange = { sidebarSearchQuery = it },
+                            query = sidebarSearchUiState.query,
+                            active = isSearchRoute,
+                            onFocus = {
+                                if (!isSearchRoute) {
+                                    navigateTo(Screen.Search, fromSidebar = true)
+                                }
+                                if (!isSplitSidebar) {
+                                    // 覆盖式抽屉侧边栏：收起侧边栏并交由搜索页顶部输入栏直接聚焦输入
+                                    sidebarFocusManager.clearFocus()
+                                    collapseOverlaySidebarIfNeeded()
+                                }
+                            },
+                            onQueryChange = { next ->
+                                if (!isSearchRoute) {
+                                    navigateTo(Screen.Search, fromSidebar = true)
+                                }
+                                searchViewModel.updateQuery(next)
+                            },
                             onSearch = {
-                                val trimmed = sidebarSearchQuery.trim()
+                                val trimmed = sidebarSearchUiState.query.trim()
                                 keyboardController?.hide()
+                                sidebarFocusManager.clearFocus()
                                 if (trimmed.isNotEmpty()) {
                                     searchViewModel.updateQuery(trimmed)
                                     searchViewModel.search(trimmed)
                                 }
                                 collapseOverlaySidebarIfNeeded()
-                                navigateTo(Screen.Search)
+                                navigateTo(Screen.Search, fromSidebar = true)
                             },
+                            onClear = {
+                                searchViewModel.updateQuery("")
+                                if (!isSearchRoute) {
+                                    navigateTo(Screen.Search, fromSidebar = true)
+                                }
+                            },
+                            clearContentDescription = stringResource(R.string.action_clear),
                             placeholder = stringResource(R.string.search_hint),
                         )
                         Column(
@@ -747,7 +799,7 @@ fun MainScreen(
                                             sidebarLibraryTransition = true
                                         }
                                         selectMainTab(item.route, fromSidebar = true)
-                                        collapseOverlaySidebarIfNeeded()
+                                        finishSidebarNavigation()
                                     },
                                 )
                             }
@@ -767,7 +819,7 @@ fun MainScreen(
                                         sidebarLibraryTransition = true
                                         librarySection = LibrarySection.FAVORITES
                                         selectMainTab(Screen.Library, fromSidebar = true)
-                                        collapseOverlaySidebarIfNeeded()
+                                        finishSidebarNavigation()
                                     },
                                 )
                                 GlasmioSidebarRow(
@@ -779,7 +831,7 @@ fun MainScreen(
                                         sidebarLibraryTransition = true
                                         librarySection = LibrarySection.RECENT
                                         selectMainTab(Screen.Library, fromSidebar = true)
-                                        collapseOverlaySidebarIfNeeded()
+                                        finishSidebarNavigation()
                                     },
                                 )
                                 GlasmioSidebarRow(
@@ -788,7 +840,7 @@ fun MainScreen(
                                     selected = currentRoute is Screen.Downloads,
                                     onClick = {
                                         navigateTo(Screen.Downloads, fromSidebar = true)
-                                        collapseOverlaySidebarIfNeeded()
+                                        finishSidebarNavigation()
                                     },
                                 )
                                 GlasmioSidebarRow(
@@ -800,7 +852,7 @@ fun MainScreen(
                                         sidebarLibraryTransition = true
                                         librarySection = LibrarySection.LOCAL
                                         selectMainTab(Screen.Library, fromSidebar = true)
-                                        collapseOverlaySidebarIfNeeded()
+                                        finishSidebarNavigation()
                                     },
                                 )
                             }
@@ -821,7 +873,7 @@ fun MainScreen(
                                             detail = playlist.songCount.takeIf { it > 0 }?.toString(),
                                             onClick = {
                                                 navigateTo(Screen.PlaylistDetail(playlist.id, playlist.name), fromSidebar = true)
-                                                collapseOverlaySidebarIfNeeded()
+                                                finishSidebarNavigation()
                                             },
                                         )
                                     }
@@ -834,7 +886,7 @@ fun MainScreen(
                                             detail = playlist.songCount.takeIf { it > 0 }?.toString(),
                                             onClick = {
                                                 navigateTo(Screen.OnlinePlaylist(playlist.dissId, playlist.title, playlist.coverUrl), fromSidebar = true)
-                                                collapseOverlaySidebarIfNeeded()
+                                                finishSidebarNavigation()
                                             },
                                         )
                                     }
@@ -847,7 +899,7 @@ fun MainScreen(
                                             detail = playlist.songCount.takeIf { it > 0 }?.toString(),
                                             onClick = {
                                                 navigateTo(Screen.OnlinePlaylist(playlist.dissId, playlist.title, playlist.coverUrl), fromSidebar = true)
-                                                collapseOverlaySidebarIfNeeded()
+                                                finishSidebarNavigation()
                                             },
                                         )
                                     }
@@ -1294,11 +1346,15 @@ fun MainScreen(
                                                     if (navBackStack.size > 1) {
                                                         navBackStack = navBackStack.dropLast(1)
                                                         currentRoute = navBackStack.last()
+                                                    } else {
+                                                        selectMainTab(lastMainTab)
                                                     }
                                                 },
                                                 searchBarRestBottomPadding = navigationBottomMargin,
                                                 hasMiniPlayerAbove = hasMiniPlayer,
                                                 miniPlayerHeight = activeMiniPlayerHeight,
+                                                isSplitSidebar = isSplitSidebar,
+                                                focusRequestKey = searchRefocusNonce,
                                             )
                                         }
 
@@ -1755,9 +1811,15 @@ fun MainScreen(
                                 ) {
                                     GlasmioTabBar(
                                         items = navigationTabs,
-                                        selectedKey = selectedTabKey,
+                                        selectedKey = topTabSelectedKey,
                                         onSelected = { selectMainTab(it) },
-                                        onReselect = { selectMainTab(it) },
+                                        onReselect = { key ->
+                                            if (key is Screen.Search) {
+                                                searchRefocusNonce++
+                                            } else {
+                                                selectMainTab(key)
+                                            }
+                                        },
                                         onSearchClick = { navigateTo(Screen.Search) },
                                         searchKey = Screen.Search,
                                         searchLabel = stringResource(R.string.nav_search),

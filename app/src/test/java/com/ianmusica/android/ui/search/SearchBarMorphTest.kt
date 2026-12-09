@@ -1,5 +1,7 @@
 package com.ianmusica.android.ui.search
 
+import com.ianmusica.android.navigation.Screen
+import com.ianmusica.android.ui.main.resolveTabletTopTabSelectedKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -137,5 +139,38 @@ class SearchBarMorphTest {
         assertEquals(0f, searchContentRevealProgress(0.22f), 1e-5f)
         assertEquals(1f, searchContentRevealProgress(0.75f), 1e-5f)
         assertEquals(1f, searchContentRevealProgress(1f), 1e-5f)
+    }
+
+    @Test
+    fun resolveTabletTopTabSelectedKey_selectsSearchExclusivelyOnSearchRoute() {
+        val mainTabs = listOf(Screen.Listen, Screen.Browse, Screen.Library)
+
+        // Entering Search from Home must select Screen.Search (never leave Screen.Listen active)
+        assertEquals(
+            Screen.Search,
+            resolveTabletTopTabSelectedKey(Screen.Search, mainTabs, Screen.Listen),
+        )
+        // Main tabs select themselves
+        assertEquals(
+            Screen.Browse,
+            resolveTabletTopTabSelectedKey(Screen.Browse, mainTabs, Screen.Listen),
+        )
+        // Non-main top-tab routes (e.g. Downloads) fall back to lastMainTab
+        assertEquals(
+            Screen.Library,
+            resolveTabletTopTabSelectedKey(Screen.Downloads, mainTabs, Screen.Library),
+        )
+    }
+
+    @Test
+    fun computeSearchCategoryColumns_adaptsToAvailablePaneWidth() {
+        assertEquals(2, computeSearchCategoryColumns(390))
+        assertEquals(2, computeSearchCategoryColumns(519))
+        assertEquals(3, computeSearchCategoryColumns(520))
+        assertEquals(3, computeSearchCategoryColumns(680))
+        assertEquals(4, computeSearchCategoryColumns(720))
+        assertEquals(4, computeSearchCategoryColumns(960))
+        assertEquals(5, computeSearchCategoryColumns(1020))
+        assertEquals(5, computeSearchCategoryColumns(1280))
     }
 }

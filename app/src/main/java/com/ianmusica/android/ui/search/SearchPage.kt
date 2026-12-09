@@ -1,7 +1,12 @@
 package com.ianmusica.android.ui.search
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.SnapPosition
@@ -10,6 +15,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -27,6 +33,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
@@ -61,8 +68,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -91,7 +99,6 @@ import com.ianmusica.android.ui.components.IanProgressIndicator
 import com.ianmusica.android.ui.components.LiquidDropletPresence
 import com.ianmusica.android.ui.components.SongListItem
 import com.ianmusica.android.ui.components.SpringPresets
-import com.ianmusica.android.ui.components.adaptiveGridColumns
 import com.ianmusica.android.ui.components.adaptiveHorizontalPaddingDp
 import com.ianmusica.android.ui.components.homeArtworkBorder
 import com.ianmusica.android.ui.components.rememberWindowWidthSizeClass
@@ -116,6 +123,7 @@ import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
 import io.github.neoruaa.glasmio.glass.trackBackdropPosition
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.icons.SfSymbol
+import io.github.neoruaa.glasmio.scaffold.LocalGlasmioSidebarExpanded
 import io.github.neoruaa.glasmio.scaffold.LocalGlasmioSidebarInsets
 import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalContentPadding
 import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalEdgeToEdge
@@ -153,10 +161,22 @@ private val ExploreCategories = listOf(
 )
 
 /**
- * 搜索页（底部悬浮液态玻璃自然展开形态）：
- * - 点击底部导航栏搜索球进入本页后，底部悬浮液态玻璃搜索胶囊从右侧搜索球方向自然展开并随键盘平滑上浮；
- * - 取消固定顶栏放大镜按钮，空态展示「热门推荐（真实 QQ 歌单）」「历史搜索」与「浏览类别」；
- * - 滑动内容时自动收起键盘，搜索胶囊优雅回落至底栏安全区上方并实时折射背后滚动内容。
+ * 按当前搜索内容区的真实可用宽度（已扣除分栏侧边栏宽度）计算「浏览类别」网格列数，
+ * 避免侧边栏展开后仍按全屏宽硬塞 5 列导致卡片过窄。
+ */
+internal fun computeSearchCategoryColumns(availableWidthDp: Int): Int = when {
+    availableWidthDp >= 1020 -> 5
+    availableWidthDp >= 720 -> 4
+    availableWidthDp >= 520 -> 3
+    else -> 2
+}
+
+/**
+ * 搜索页（底部悬浮液态玻璃 / 平板顶部搜索胶囊 / 分栏侧边栏无缝适配）：
+ * - 手机端：底部悬浮液态玻璃搜索胶囊由 MainScreen overlay 承载并与底栏搜索球同步形变；
+ * - 平板 TopTabs 态：顶部展示固定液态搜索胶囊与关闭球，位于 TabBar 正下方；
+ * - 平板分栏侧边栏态（[isSplitSidebar] && 侧边栏展开）：左侧侧边栏搜索框直接托管输入并实时同步，
+ *   右侧搜索内容区隐藏重复搜索栏、展示原生 iOS 大标题「搜索」并按实际剩余宽度自适应列数。
  */
 @Composable
 fun SearchPage(
@@ -177,6 +197,10 @@ fun SearchPage(
     hasMiniPlayerAbove: Boolean = false,
     /** MiniPlayer 实际高度（手机 44dp / 平板 LandscapeMiniPlayer 58dp），用于列表尾部预留。 */
     miniPlayerHeight: Dp = IanMiniPlayerHeight,
+    /** 平板是否处于常驻分栏侧边栏形态（展开侧边栏时由侧边栏搜索框直接承接输入）。 */
+    isSplitSidebar: Boolean = false,
+    /** 在平板顶部 TabBar 再次点按放大镜时自增，主动重聚焦顶部搜索栏。 */
+    focusRequestKey: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val searchTitle = stringResource(R.string.nav_search)
@@ -187,22 +211,27 @@ fun SearchPage(
     val retryText = stringResource(R.string.action_retry)
     val noResultsText = stringResource(R.string.search_no_results)
     val colors = LocalGlassColors.current
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val widthSizeClass = rememberWindowWidthSizeClass()
     val useTabletLayout = shouldUseTabletLayout(widthSizeClass)
-    val screenWidthDp = LocalConfiguration.current.screenWidthDp
-    val categoryColumns = if (screenWidthDp >= 1080) 5 else adaptiveGridColumns(widthSizeClass).coerceIn(2, 4)
+    val sidebarExpanded = LocalGlasmioSidebarExpanded.current
+    val sidebarInsets = LocalGlasmioSidebarInsets.current
+    // 分栏侧边栏展开时，左侧 GlasmioSidebarSearchField 已常驻承接输入，右侧不重复渲染顶部搜索胶囊
+    val sidebarHostedSearch = useTabletLayout && sidebarExpanded && isSplitSidebar
+    val showTabletTopSearchBar = useTabletLayout && !sidebarHostedSearch
     val horizontalPadding = maxOf(IanHomeRowHorizontalPadding, adaptiveHorizontalPaddingDp(widthSizeClass).dp)
 
     val listState = rememberLazyListState()
     val focusRequester = remember { FocusRequester() }
     var queryField by remember { mutableStateOf(TextFieldValue(uiState.query, TextRange(uiState.query.length))) }
 
-    // 平板顶部搜索栏自动聚焦（手机端由 MainScreen overlay 的 PhoneFloatingSearchBarOverlay 统一驱动与底栏形变）
-    LaunchedEffect(useTabletLayout) {
-        if (useTabletLayout && uiState.query.isBlank()) {
-            delay(180L)
+    // 仅在展示平板顶部搜索胶囊时自动聚焦，避免分栏侧边栏模式下抢走左侧侧边栏搜索框焦点
+    LaunchedEffect(showTabletTopSearchBar, focusRequestKey) {
+        if (showTabletTopSearchBar && (uiState.query.isBlank() || focusRequestKey > 0)) {
+            delay(160L)
             runCatching {
                 focusRequester.requestFocus()
                 keyboard?.show()
@@ -252,8 +281,7 @@ fun SearchPage(
         onSearch(trimmed)
     }
 
-    // 平板顶部固定搜索栏专用光学背板（手机端悬浮搜索条挂载在 MainScreen overlay 层直接采样 bottomControlsBackdrop，
-    // 手机端跳过内部二次 LayerBackdrop 录制，省去整屏离屏拷贝开销）
+    // 平板顶部固定搜索栏专用光学背板（手机端及分栏侧边栏托管态跳过内部二次 LayerBackdrop 录制）
     val pageBackdrop = rememberLayerBackdrop()
     val pageCanvas = if (colors.isDark) colors.groupedBackground else Color.White
     val baseBackdrop = rememberCanvasBackdrop { drawRect(pageCanvas) }
@@ -261,30 +289,37 @@ fun SearchPage(
 
     val miniPlayerReserve = if (hasMiniPlayerAbove) miniPlayerHeight + 10.dp else 0.dp
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    // 平板顶部自上而下：状态栏 → TabBar（6dp + 44dp）→ 搜索胶囊（50dp）→ 列表；
-    // 手机：没有顶栏按钮，大标题直接贴着状态栏下方，不再吃 GlasmioPinnedPage 预留的 62dp 工具条。
+    // - 平板 TopTabs 态：状态栏 → TabBar（6dp + 44dp）→ 顶部搜索胶囊（50dp）→ 列表；
+    // - 平板分栏侧边栏态 & 手机端：大标题「搜索」直接位于状态栏下方，消除顶部死空白。
     val tabletTabBarReserve = 6.dp + GlasmioTabBarDefaults.Height
     val tabletSearchBarTopGap = 10.dp
     val tabletSearchBarHeight = PhoneSearchBarExpandedHeight
     val tabletSearchBarTop = statusBarTop + tabletTabBarReserve + tabletSearchBarTopGap
-    val listTopPadding = if (useTabletLayout) {
+    val listTopPadding = if (showTabletTopSearchBar) {
         tabletSearchBarTop + tabletSearchBarHeight + 12.dp
     } else {
         statusBarTop + 20.dp
     }
-    // 平板：搜索输入框固定在页面顶部，不再使用底部悬浮条，列表尾部也不再预留悬浮条高度
+    // 平板：搜索输入框位于顶部或侧边栏，列表尾部不预留手机底部悬浮条高度
     val listBottomPadding = if (useTabletLayout) {
         searchBarRestBottomPadding + miniPlayerReserve + 16.dp
     } else {
         PhoneSearchBarExpandedHeight + searchBarRestBottomPadding + miniPlayerReserve + 16.dp
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val sidebarInsetDp = with(density) {
+            (sidebarInsets.getLeft(density, layoutDirection) +
+                sidebarInsets.getRight(density, layoutDirection)).toDp()
+        }
+        val availableWidthDp = (maxWidth - sidebarInsetDp).value.toInt().coerceAtLeast(320)
+        val categoryColumns = computeSearchCategoryColumns(availableWidthDp)
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .then(
-                    if (useTabletLayout) {
+                    if (showTabletTopSearchBar) {
                         Modifier
                             .layerBackdrop(pageBackdrop)
                             .trackBackdropPosition(pageBackdrop)
@@ -295,10 +330,11 @@ fun SearchPage(
         ) {
             IanPinnedListPage(
                 title = searchTitle,
-                // 平板顶部已被固定搜索胶囊占据，不再重复渲染大标题/折叠标题
-                showsLargeTitle = !useTabletLayout,
-                forceLargeTitle = !useTabletLayout,
-                collapsedTitle = if (useTabletLayout) "" else searchTitle,
+                // 平板 TopTabs 态顶部由固定搜索胶囊占据，隐藏大标题；
+                // 手机端与平板分栏侧边栏态展示原生大标题「搜索」，与首页/发现/资料库保持一致。
+                showsLargeTitle = !showTabletTopSearchBar,
+                forceLargeTitle = !showTabletTopSearchBar,
+                collapsedTitle = if (showTabletTopSearchBar) "" else searchTitle,
                 listState = listState,
                 bottomPadding = listBottomPadding,
                 horizontalContentPadding = 0.dp,
@@ -622,8 +658,19 @@ fun SearchPage(
             }
         }
 
-        // ── 平板顶部固定搜索栏（手机端悬浮搜索栏由 MainScreen overlay 层的 PhoneFloatingSearchBarOverlay 承载，与底栏同步形变）──
-        if (useTabletLayout) {
+        // ── 平板顶部固定搜索栏（仅在 TopTabs / 覆盖抽屉态显示；分栏侧边栏展开时由左侧 GlasmioSidebarSearchField 托管输入）──
+        AnimatedVisibility(
+            visible = showTabletTopSearchBar,
+            enter = fadeIn(tween(150)) + scaleIn(
+                animationSpec = SpringPresets.liquidDroplet(),
+                initialScale = 0.96f,
+            ),
+            exit = fadeOut(tween(110)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(sidebarInsets)
+                .padding(top = tabletSearchBarTop),
+        ) {
             TabletSearchBar(
                 queryField = queryField,
                 onQueryChange = { next ->
@@ -646,10 +693,7 @@ fun SearchPage(
                 focusRequester = focusRequester,
                 horizontalPadding = horizontalPadding,
                 backdrop = floatingBarBackdrop,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .windowInsetsPadding(LocalGlasmioSidebarInsets.current)
-                    .padding(top = tabletSearchBarTop),
+                modifier = Modifier.widthIn(max = 760.dp),
             )
         }
     }
