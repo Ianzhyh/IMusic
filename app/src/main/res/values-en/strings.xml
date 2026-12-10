@@ -687,4 +687,56 @@
     <string name="sheet_music_source_engine">AI generated</string>
     <string name="sheet_music_source_chongchong">Chongchong Piano</string>
     <string name="sheet_music_retry">Retry</string>
+    <!-- Lyrics settings (parity with values/strings.xml) -->
+    <string name="lyrics_settings_title">Lyrics</string>
+    <string name="lyrics_settings_desc">Per-syllable rendering, size, weight and follow behavior</string>
+    <string name="lyrics_style">Lyrics style</string>
+    <string name="lyrics_style_desc">Karaoke = per-syllable sweep + lift + glow; Jelly = whole-line wave displacement</string>
+    <string name="lyrics_style_karaoke">Karaoke</string>
+    <string name="lyrics_style_jelly">Jelly wave</string>
+    <string name="lyrics_font_scale">Font scale</string>
+    <string name="lyrics_font_scale_desc">Scales the active line, inactive lines and translation together</string>
+    <string name="lyrics_active_size">Active line size</string>
+    <string name="lyrics_active_size_desc">In sp, default 30</string>
+    <string name="lyrics_inactive_size">Inactive line size</string>
+    <string name="lyrics_inactive_size_desc">In sp, default 30 like the active line; depth is conveyed by brightness and blur instead</string>
+    <string name="lyrics_inactive_brightness">Inactive line brightness</string>
+    <string name="lyrics_inactive_brightness_desc">0–100%. Uses a color matrix to darken rather than alpha, staying crisp on dark and colorful backgrounds</string>
+    <string name="lyrics_inactive_scale">Inactive line scale</string>
+    <string name="lyrics_inactive_scale_desc" formatted="false">90–100%, default 96%, paired with depth blur for hierarchy; set 100% to disable scaling</string>
+    <string name="lyrics_translation_size">Translation size</string>
+    <string name="lyrics_translation_size_desc">In sp, default 18</string>
+    <string name="lyrics_weight">Font weight</string>
+    <string name="lyrics_weight_active">Active line weight</string>
+    <string name="lyrics_weight_inactive">Inactive line weight</string>
+    <string name="lyrics_weight_thin">Regular</string>
+    <string name="lyrics_weight_medium">Medium</string>
+    <string name="lyrics_weight_semibold">Semibold</string>
+    <string name="lyrics_weight_bold">Bold</string>
+    <string name="lyrics_weight_extrabold">Extra bold</string>
+    <string name="lyrics_weight_black">Black</string>
+    <string name="lyrics_line_height">Line height</string>
+    <string name="lyrics_line_height_desc">Multiple of the font size, default 1.24</string>
+    <string name="lyrics_animation">Lyrics animation</string>
+    <string name="lyrics_glow">Per-syllable glow</string>
+    <string name="lyrics_glow_desc">Syllables already sung get a soft white glow</string>
+    <string name="lyrics_lift">Per-syllable lift</string>
+    <string name="lyrics_lift_desc">Sung syllables float up slightly</string>
+    <string name="lyrics_long_tone">Sustained tones</string>
+    <string name="lyrics_long_tone_desc">Held notes get extra movement</string>
+    <string name="lyrics_blur">Blur inactive lines</string>
+    <string name="lyrics_blur_desc">The focused line stays sharp; lines above and below blur by distance</string>
+    <string name="lyrics_blur_delta">Blur strength</string>
+    <string name="lyrics_blur_delta_desc">Blur radius added per line of distance (dp), default 1.8</string>
+    <string name="lyrics_content">Lyrics content</string>
+    <string name="lyrics_show_translation">Show translation</string>
+    <string name="lyrics_show_phonetic">Show romanization</string>
+    <string name="lyrics_layout">Lyrics layout</string>
+    <string name="lyrics_auto_follow">Auto follow</string>
+    <string name="lyrics_auto_follow_desc">Scroll the active line to the reading position during playback</string>
+    <string name="lyrics_offset">Top and bottom padding</string>
+    <string name="lyrics_offset_desc">Blank space at the start and end of the list, in dp, default 32</string>
+    <string name="lyrics_reading_position">Reading position</string>
+    <string name="lyrics_reading_position_desc">Where the active line sits as a percentage of screen height; smaller is higher</string>
+    <string name="lyrics_reset">Reset lyrics settings to defaults</string>
 </resources>
