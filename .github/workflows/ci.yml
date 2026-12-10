@@ -1,0 +1,231 @@
+name: CI
+
+# IMusic 持续集成：单测闸门 + 双包编译闸门 + Lint 闸门。
+#
+# 设计取舍：
+# - **不做 git 提交**，只跑校验；发布走单独的 release 工作流。
+# - 单测与 Lint 并行（互不依赖），编译在单测之后（编译失败时单测本来也不会通过）。
+# - Glasmio 是 `includeBuild` 复合构建（如果缺失，则走 Maven Central 的已发布版本。
+#   本地开发用 `glasmio.sourceDir` 指源码；CI 上关闭复合构建，避免依赖工作区外的目录。
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+    branches: [master, main]
+  workflow_dispatch:
+
+concurrency:
+  # 同一分支的新 push 取消上一次未完成的运行，避免排队浪费额度。
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # AGP 9 需要 JDK 21；Gradle 9.6 对应 wrapper 版本。
+  JAVA_VERSION: '21'
+  GRADLE_OPTS: >-
+    -Dorg.gradle.jvmargs=-Xmx4g
+    -Dorg.gradle.daemon=false
+    -Dorg.gradle.configuration-cache=true
+
+jobs:
+  unit-test:
+    name: 单元测试
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: 缓存 Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle.kts', 'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: 准备 Android SDK 许可与 local.properties
+        run: |
+          # CI 上不提供 SM 签名，也不需要 QRC 解密密钥；留空时相关功能按设计降级。
+          chmod +x gradlew
+          if [ -f local.properties ]; then echo "local.properties 已存在，跳过生成"; else
+            echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
+          fi
+
+      - name: 运行单元测试
+        run: |
+          ./gradlew :app:testDebugUnitTest \
+            --console=plain \
+            -Pglasmio.source=false
+
+      - name: 汇总测试结果
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          total = fail = err = skip = 0
+          files = glob.glob('app/build/test-results/testDebugUnitTest/*.xml')
+          for f in files:
+              suite = ET.parse(f).getroot()
+              total += int(suite.get('tests', 0))
+              fail += int(suite.get('failures', 0))
+              err += int(suite.get('errors', 0))
+              skip += int(suite.get('skipped', 0))
+          print(f'测试汇总: total={total} failures={fail} errors={err} skipped={skip} files={len(files)}')
+          if fail or err:
+              raise SystemExit(1)
+          PY
+
+      - name: 上传测试报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-results
+          path: |
+            app/build/test-results/testDebugUnitTest
+            app/build/reports/tests/testDebugUnitTest
+          if-no-files-found: warn
+
+  assemble:
+    name: 编译 Debug + Release
+    needs: unit-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: 缓存 Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle.kts', 'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: 准备构建环境
+        run: |
+          chmod +x gradlew
+          if [ -f local.properties ]; then echo "local.properties 已存在，跳过生成"; else
+            echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
+          fi
+          # CI 无签名材料：生成一次性 debug keystore 让 release 变体能完成编译校验
+          # （只验证代码可编译与 R8 规则成立，产物不作分发）。
+          keytool -genkeypair -v \
+            -keystore ci-release.jks \
+            -storepass ci_only_pass \
+            -keypass ci_only_pass \
+            -alias key0 \
+            -keyalg RSA -keysize 2048 -validity 1 \
+            -dname "CN=CI, OU=IMusic, O=CI, L=CI, S=CI, C=CN"
+
+      - name: 编译校验
+        env:
+          IMUSIC_STORE_FILE: ci-release.jks
+          IMUSIC_STORE_PASSWORD: ci_only_pass
+          IMUSIC_KEY_ALIAS: key0
+          IMUSIC_KEY_PASSWORD: ci_only_pass
+        run: |
+          ./gradlew :app:assembleDebug :app:assembleRelease \
+            --console=plain \
+            -Pglasmio.source=false
+
+      - name: 上传 APK（用于人工复核）
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-debug
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: warn
+
+  lint:
+    name: Lint 静态检查
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: 缓存 Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle.kts', 'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: 准备构建环境
+        run: |
+          chmod +x gradlew
+          if [ -f local.properties ]; then echo "local.properties 已存在，跳过生成"; else
+            echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
+          fi
+
+      - name: 运行 Lint
+        # 首次接入只卡 error，warning 先观测（存量 UI 文件有大量既有 warning）。
+        run: |
+          ./gradlew :app:lintDebug \
+            --console=plain \
+            -Pglasmio.source=false
+
+      - name: 上传 Lint 报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lint-report
+          path: app/build/reports/lint-results-debug.*
+          if-no-files-found: warn
+
+  i18n-parity:
+    name: 多语言 key 对齐
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 检查 values / values-en key 对齐
+        run: |
+          python3 - <<'PY'
+          import re, sys
+          from pathlib import Path
+
+          base = Path('app/src/main/res')
+          zh = sorted(re.findall(r'<string name="([^"]+)"', (base / 'values/strings.xml').read_text(encoding='utf-8')))
+          en = sorted(re.findall(r'<string name="([^"]+)"', (base / 'values-en/strings.xml').read_text(encoding='utf-8')))
+          missing = sorted(set(zh) - set(en))
+          extra = sorted(set(en) - set(zh))
+          print(f'zh={len(zh)} en={len(en)} missing_in_en={len(missing)} extra_in_en={len(extra)}')
+          if missing:
+              print('缺失的英文 key:')
+              for key in missing:
+                  print('  -', key)
+          if extra:
+              print('英文多出的 key:')
+              for key in extra:
+                  print('  +', key)
+          # 硬闸门：英文键不得多于中文（防止拼错 key 后静默失效）
+          if extra:
+              raise SystemExit(1)
+          PY
