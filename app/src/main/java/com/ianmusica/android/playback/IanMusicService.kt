@@ -1,4 +1,4 @@
-﻿package com.ianmusica.android.playback
+package com.ianmusica.android.playback
 
 import android.app.PendingIntent
 import android.content.Context
@@ -11,6 +11,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.datasource.cache.CacheDataSink
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -82,6 +83,15 @@ class IanMusicService : MediaSessionService() {
 
         /** 播放通知渠道 id（与 App 品牌一致）。 */
         const val NOTIFICATION_CHANNEL_ID = "com.ianmusica.android.playback"
+
+        /**
+         * 缓存落盘分片大小。
+         *
+         * CacheDataSink 默认会把不足分片大小的数据先攒在内存里，
+         * 高码率音频在 loader 被暂停时可能丢掉尚未落盘的部分。
+         * 512KB 在「减少磁盘碎片」与「及时持久化」之间取平衡。
+         */
+        private const val CACHE_FRAGMENT_SIZE_BYTES = 512L * 1024L
     }
 
     override fun onCreate() {
@@ -99,7 +109,24 @@ class IanMusicService : MediaSessionService() {
         val upstreamFactory = mediaDownloadCache.cache?.let { cache ->
             CacheDataSource.Factory()
                 .setCache(cache)
+                // 显式指定 CacheDataSink：默认 sink 会把小于 512KB 的片段先攒在内存里，
+                // 短视频/高码率音频在 loader 被暂停时容易丢掉还没落盘的部分。
+                // 用 512KB 分片在「减少磁盘碎片」与「及时落盘」之间取平衡
+                // （对齐 MeiloX 的 CacheManager 做法）。
+                .setCacheWriteDataSinkFactory(
+                    CacheDataSink.Factory()
+                        .setCache(cache)
+                        .setFragmentSize(CACHE_FRAGMENT_SIZE_BYTES)
+                )
                 .setUpstreamDataSourceFactory(dataSourceFactory)
+                // 显式 cache key：默认用完整 URL（含每次都变的 vkey 与 guid），
+                // 导致同一首歌每次播放都算不同 key，缓存永远命不中、白白占盘。
+                // 这里只取「文件名」部分（即 {prefix}{mediaMid}.{ext}），
+                // vkey 之类的查询参数一律丢弃，让同一歌曲+音质始终命中同一条缓存。
+                .setCacheKeyFactory { dataSpec ->
+                    val path = dataSpec.uri.lastPathSegment.orEmpty()
+                    if (path.isBlank()) dataSpec.uri.toString() else path
+                }
                 .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         } ?: dataSourceFactory
 
