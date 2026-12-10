@@ -28,11 +28,39 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
-class QqLoginDataSourceImpl @Inject constructor() : QqLoginDataSource {
+class QqLoginDataSourceImpl @Inject constructor(
+    private val jsonParser: QQMusicJsonParser,
+    private val qimeiProvider: QimeiProvider,
+    private val sessionProvider: AndroidSessionProvider,
+) : QqLoginDataSource {
+
+    /**
+     * 登录链路专用 Android 公参。
+     *
+     * 登录请求发生在「尚未持有有效 `musickey`」的阶段，因此 [QQMusicJsonParser.buildAndroidCommJson]
+     * 里依赖 cookie 的字段（uin/authst/g_tk）会是空的，但设备指纹（QIMEI / OpenUDID / aid /
+     * phonetype）必须真实下发 —— 这是服务端判定「官方客户端」的核心依据。
+     */
+    internal fun buildLoginComm(
+        tmeLoginMethod: Int? = null,
+        tmeLoginType: Int? = null,
+        ct: Int = 11,
+        cv: Int = QimeiProvider.APP_VERSION_CODE,
+    ): JSONObject = jsonParser.buildAndroidCommJson(
+        tmeLoginMethod = tmeLoginMethod,
+        tmeLoginType = tmeLoginType,
+        cv = cv,
+    ).apply {
+        put("ct", ct)
+        if (ct == 11) put("v", QimeiProvider.APP_VERSION_CODE)
+        put("format", "json")
+    }
+
+    /** 官方 Android 客户端 UA（真实系统版本，不再写死 `android 14`）。 */
+    private val androidUserAgent: String get() = qimeiProvider.device.userAgent
 
     companion object {
         private const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-        private const val ANDROID_UA = "QQMusic 13020508(android 14)"
         private const val S_URL = "https://graph.qq.com/oauth2.0/login_jump"
         private const val MUSICU_URL = "https://u.y.qq.com/cgi-bin/musicu.fcg"
         private val XLOGIN_URL = "https://xui.ptlogin2.qq.com/cgi-bin/xlogin?appid=716027609&daid=383&style=33&login_text=%E7%99%BB%E5%BD%95&hide_title_bar=1&hide_border=1&target=self&s_url=${java.net.URLEncoder.encode(S_URL)}&pt_3rd_aid=100497308&pt_feedback_link=${java.net.URLEncoder.encode("https://support.qq.com/products/77942?customInfo=.appid100497308")}&theme=2&verify_theme="
@@ -75,14 +103,7 @@ class QqLoginDataSourceImpl @Inject constructor() : QqLoginDataSource {
         }
         try {
             val payload = JSONObject().apply {
-                put("comm", JSONObject().apply {
-                    put("ct", 11)
-                    put("cv", 13020508)
-                    put("tmeAppID", "qqmusic")
-                    put("tmeLoginMethod", 3)
-                    put("QIMEI36", "8888888888888888")
-                    put("format", "json")
-                })
+                put("comm", buildLoginComm(tmeLoginMethod = 3))
                 put("req_0", JSONObject().apply {
                     put("module", "music.login.LoginServer")
                     put("method", "SendPhoneAuthCode")
@@ -95,7 +116,7 @@ class QqLoginDataSourceImpl @Inject constructor() : QqLoginDataSource {
             }
             val req = Request.Builder()
                 .url(MUSICU_URL)
-                .header("User-Agent", ANDROID_UA)
+                .header("User-Agent", androidUserAgent)
                 .header("Referer", "https://y.qq.com/")
                 .header("Content-Type", "application/json; charset=utf-8")
                 .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -139,15 +160,7 @@ class QqLoginDataSourceImpl @Inject constructor() : QqLoginDataSource {
         }
         try {
             val payload = JSONObject().apply {
-                put("comm", JSONObject().apply {
-                    put("ct", 11)
-                    put("cv", 13020508)
-                    put("tmeAppID", "qqmusic")
-                    put("tmeLoginMethod", 3)
-                    put("tmeLoginType", 0)
-                    put("QIMEI36", "8888888888888888")
-                    put("format", "json")
-                })
+                put("comm", buildLoginComm(tmeLoginMethod = 3, tmeLoginType = 0))
                 put("req_0", JSONObject().apply {
                     put("module", "music.login.LoginServer")
                     put("method", "Login")
@@ -160,7 +173,7 @@ class QqLoginDataSourceImpl @Inject constructor() : QqLoginDataSource {
             }
             val req = Request.Builder()
                 .url(MUSICU_URL)
-                .header("User-Agent", ANDROID_UA)
+                .header("User-Agent", androidUserAgent)
                 .header("Referer", "https://y.qq.com/")
                 .header("Content-Type", "application/json; charset=utf-8")
                 .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -230,70 +243,20 @@ class QqLoginDataSourceImpl @Inject constructor() : QqLoginDataSource {
 
     // ========== 2.2. QQ 音乐官方 App 直接跳转 / MQTT 实时授权登录（对齐 MeiloX 完整三步协议） ==========
 
-    private data class AndroidSession(val uid: String, val sid: String, val fetchedAtMs: Long)
-
-    @Volatile
-    private var cachedAndroidSession: AndroidSession? = null
-
-    private fun ensureAndroidSession(): AndroidSession? {
-        val existing = cachedAndroidSession
-        val now = System.currentTimeMillis()
-        if (existing != null && now - existing.fetchedAtMs < 12 * 3600_000L) {
-            return existing
-        }
-        return runCatching {
-            val payload = JSONObject().apply {
-                put("comm", JSONObject().apply {
-                    put("ct", "11")
-                    put("cv", "20090008")
-                    put("v", "20090008")
-                    put("chid", "10003505")
-                    put("tmeAppID", "qqmusic")
-                })
-                put("req_0", JSONObject().apply {
-                    put("module", "music.getSession.session")
-                    put("method", "GetSession")
-                    put("param", JSONObject().apply {
-                        put("uid", "")
-                        put("vkey", 0)
-                        put("caller", 2)
-                    })
-                })
-            }
-            val req = Request.Builder()
-                .url(MUSICU_URL)
-                .header("User-Agent", "QQMusic 20090008(android 14)")
-                .header("Referer", "https://y.qq.com/")
-                .header("Content-Type", "application/json; charset=utf-8")
-                .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                val session = JSONObject(raw)
-                    .optJSONObject("req_0")
-                    ?.optJSONObject("data")
-                    ?.optJSONObject("session")
-                    ?: return@use null
-                val uid = session.optString("uid", "").takeIf { it.isNotBlank() && it != "0" }
-                    ?: return@use null
-                val sid = session.optString("sid", "").takeIf { it.isNotBlank() }
-                    ?: return@use null
-                AndroidSession(uid, sid, now).also { cachedAndroidSession = it }
-            }
-        }.onFailure {
-            Log.w("QQLogin", "GetSession failed", it)
-        }.getOrNull()
-    }
+    /**
+     * 委派给共享的 [AndroidSessionProvider]（按自然日刷新 + 落盘持久化）。
+     *
+     * 原来这里有一份 12 小时滚动过期、且只在内存里的私有实现，与 [AndroidSessionProvider]
+     * 并存会导致同一设备在两处拿到不同 `uid/sid`，上报与登录看到的「设备会话」对不上。
+     */
+    private suspend fun ensureAndroidSession(): AndroidSessionProvider.AndroidSession? =
+        sessionProvider.ensure()
 
     override suspend fun requestQQMusicAppQr(): QQMusicAppQrSession = withContext(Dispatchers.IO) {
         val session = ensureAndroidSession()
         val payload = JSONObject().apply {
-            put("comm", JSONObject().apply {
-                put("ct", "23")
-                put("cv", "0")
-                put("v", "20090008")
-                put("chid", "10003505")
-                put("tmeAppID", "qqmusic")
+            // ct=23 是扫码入口专用的客户端类型；指纹字段仍需真实下发。
+            put("comm", buildLoginComm(ct = 23, cv = 0).apply {
                 if (session != null) {
                     put("uid", session.uid)
                     put("sid", session.sid)
@@ -305,13 +268,13 @@ class QqLoginDataSourceImpl @Inject constructor() : QqLoginDataSource {
                 put("param", JSONObject().apply {
                     put("tmeAppID", "qqmusic")
                     put("ct", 11)
-                    put("cv", 20090008)
+                    put("cv", QimeiProvider.APP_VERSION_CODE)
                 })
             })
         }
         val req = Request.Builder()
             .url(MUSICU_URL)
-            .header("User-Agent", "QQMusic 20090008(android 14)")
+            .header("User-Agent", androidUserAgent)
             .header("Referer", "https://y.qq.com/")
             .header("Content-Type", "application/json; charset=utf-8")
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -347,19 +310,13 @@ class QqLoginDataSourceImpl @Inject constructor() : QqLoginDataSource {
      * 第三步：使用 MQTT 推送回来的临时 `(musicId, token)` 调 `music.login.LoginServer.Login`
      * 换取正式长期可用的 `musickey` / `encryptUin` / `refresh_token` / `loginType`。
      */
-    private fun exchangeQQMusicQrLogin(musicId: String, qrcodeId: String, token: String): String {
+    private suspend fun exchangeQQMusicQrLogin(musicId: String, qrcodeId: String, token: String): String {
         val cleanId = musicId.filter(Char::isDigit).trimStart('0')
         if (cleanId.isEmpty()) return ""
         val session = ensureAndroidSession()
         return runCatching {
             val payload = JSONObject().apply {
-                put("comm", JSONObject().apply {
-                    put("ct", "11")
-                    put("cv", "20090008")
-                    put("v", "20090008")
-                    put("chid", "10003505")
-                    put("tmeAppID", "qqmusic")
-                    put("tmeLoginType", "6")
+                put("comm", buildLoginComm(tmeLoginType = 6).apply {
                     if (session != null) {
                         put("uid", session.uid)
                         put("sid", session.sid)
@@ -378,7 +335,7 @@ class QqLoginDataSourceImpl @Inject constructor() : QqLoginDataSource {
             }
             val req = Request.Builder()
                 .url(MUSICU_URL)
-                .header("User-Agent", "QQMusic 20090008(android 14)")
+                .header("User-Agent", androidUserAgent)
                 .header("Referer", "https://y.qq.com/")
                 .header("Content-Type", "application/json; charset=utf-8")
                 .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -491,13 +448,7 @@ class QqLoginDataSourceImpl @Inject constructor() : QqLoginDataSource {
         if (wxCode.isBlank()) return@withContext ""
         try {
             val payload = JSONObject().apply {
-                put("comm", JSONObject().apply {
-                    put("ct", 11)
-                    put("cv", 13020508)
-                    put("tmeAppID", "qqmusic")
-                    put("tmeLoginType", 1)
-                    put("format", "json")
-                })
+                put("comm", buildLoginComm(tmeLoginType = 1))
                 put("req_0", JSONObject().apply {
                     put("module", "music.login.LoginServer")
                     put("method", "Login")
@@ -509,7 +460,7 @@ class QqLoginDataSourceImpl @Inject constructor() : QqLoginDataSource {
             }
             val req = Request.Builder()
                 .url(MUSICU_URL)
-                .header("User-Agent", ANDROID_UA)
+                .header("User-Agent", androidUserAgent)
                 .header("Referer", "https://y.qq.com/")
                 .header("Content-Type", "application/json; charset=utf-8")
                 .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))

@@ -2,6 +2,7 @@ package com.ianmusica.android.playback
 
 import android.util.Log
 import com.ianmusica.android.di.ApplicationScope
+import com.ianmusica.android.network.AndroidSessionProvider
 import com.ianmusica.android.network.PlayDurationReporter
 import com.ianmusica.android.network.QQMusicJsonParser
 import com.ianmusica.android.network.StreamProtocol
@@ -32,6 +33,7 @@ class PlayDurationTracker @Inject constructor(
     private val reporter: PlayDurationReporter,
     private val streamProtocol: StreamProtocol,
     private val jsonParser: QQMusicJsonParser,
+    private val sessionProvider: AndroidSessionProvider,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
     private companion object {
@@ -104,6 +106,8 @@ class PlayDurationTracker @Inject constructor(
         reportJob = scope.launch {
             delay(300)
             val vkey = streamProtocol.cachedVkey(current.songmid)
+            // uid 来自官方匿名会话：上报网关用它关联本次播放，缺它会变成无归属流水。
+            val sessionUid = runCatching { sessionProvider.ensure()?.uid.orEmpty() }.getOrDefault("")
             val ok = reporter.report(
                 songmid = current.songmid,
                 songId = current.songId,
@@ -112,8 +116,13 @@ class PlayDurationTracker @Inject constructor(
                 vkey = vkey,
                 singerId = current.singerId,
                 coSinger = current.coSinger,
+                uid = sessionUid,
             )
-            Log.i(TAG, "reported ${current.songmid} ${playSeconds}s ok=$ok vkeyBlank=${vkey.isBlank()}")
+            Log.i(
+                TAG,
+                "reported ${current.songmid} ${playSeconds}s ok=$ok " +
+                    "vkeyBlank=${vkey.isBlank()} uidBlank=${sessionUid.isBlank()}",
+            )
         }
     }
 }

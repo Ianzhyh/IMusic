@@ -32,11 +32,11 @@ import javax.inject.Singleton
 class PlayDurationReporter @Inject constructor(
     private val transport: HttpTransport,
     private val jsonParser: QQMusicJsonParser,
+    private val qimeiProvider: QimeiProvider,
 ) {
     private companion object {
         const val TAG = "PlayReport"
         const val REPORT_URL = "https://stat6.y.qq.com/android/fcgi-bin/imusic_tj"
-        const val USER_AGENT = "QQMusic 13020508(android 14)"
         const val REPORT_CID = 228
 
         /** timekey 盐值，取自官方 Android 客户端。 */
@@ -67,6 +67,7 @@ class PlayDurationReporter @Inject constructor(
         singerId: Long = 0L,
         coSinger: String = "",
         uid: String = "",
+        vipLevel: Int = 0,
     ): Boolean = withContext(Dispatchers.IO) {
         if (!jsonParser.isLoggedIn()) return@withContext false
         if (songId <= 0L || playSeconds < MIN_REPORT_SECONDS || vkey.isBlank()) {
@@ -87,21 +88,27 @@ class PlayDurationReporter @Inject constructor(
                 """"start_playtype":0,"start_playtime":0}"""
         )
 
+        val device = qimeiProvider.device
         val item = buildString {
             append("""<item cmd="1" optime="$optime" nettype="1030" QQ="$qq" uid="$uid" """)
-            append("""os="14" model="24129RT7CC" version="20.8.0.8" songtype="1" playtype="5" from="8," """)
+            // 设备字段取真实 Build，不再写死 `os="14" model="24129RT7CC"`。
+            append(
+                """os="${escapeXml(device.osRelease)}" model="${escapeXml(device.model)}" """ +
+                    """version="${QimeiProvider.APP_VERSION_NAME}" songtype="1" playtype="5" from="8," """,
+            )
             append("""openstore="0" crytype="2" paytype="1" hijackflag="1001" desktoplyric="0" """)
             append("""playdevice="0" playlist_mode="0" outdev="0" url="16" playmode="1" repeat_times="-1" """)
             append("""string25="free" string26="n" string29="0" supersound="5" cdn="" cdnip="" """)
             append("""hasFirstBuffer="3" filetype="4" err="0" time2="161" issoftdecode="1" component_type="-1" """)
             append("""wait_time="325" player_retry="0" audiotime="$audioTimeMs" timekey="$timekey" """)
-            append("""co_singer="${escapeXml(coSinger)}" vkey="$vkey" time="$playSeconds" """)
-            append("""play_duration_mi="${playSeconds * 1000}" errcode="" play_speed="1.0" vip_level="69632" """)
+            append("""co_singer="${escapeXml(coSinger)}" vkey="${escapeXml(vkey)}" time="$playSeconds" """)
+            // vip_level 由真实会员信息决定；未知时上报 0，绝不伪造成 69632（VIP 8）。
+            append("""play_duration_mi="${playSeconds * 1000}" errcode="" play_speed="1.0" vip_level="$vipLevel" """)
             append("""audio_effect="0:0" string27="$string27" """)
             append("""songid="$songId" singerid="$singerId" fversion="0" buildver="1"/>""")
         }
 
-        val comm = jsonParser.buildAndroidCommJson(cv = 13020508)
+        val comm = jsonParser.buildAndroidCommJson()
         val xml = buildString {
             append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<root>\r\n")
             comm.keys().forEach { key -> append("    <$key>${escapeXml(comm.opt(key)?.toString().orEmpty())}</$key>\r\n") }
@@ -111,7 +118,7 @@ class PlayDurationReporter @Inject constructor(
         val gzipped = gzip(xml.toByteArray(Charsets.UTF_8))
         val request = Request.Builder()
             .url(REPORT_URL)
-            .header("User-Agent", USER_AGENT)
+            .header("User-Agent", device.userAgent)
             .header("Content-Encoding", "gzip")
             .header("Host", "stat6.y.qq.com")
             .header("Accept", "*/*")

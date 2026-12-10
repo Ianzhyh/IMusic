@@ -12,11 +12,23 @@ import javax.inject.Singleton
  *
  * 收拢公共 JSON 解析逻辑（singer list、albumMid、带真实登录态的 comm JSON、cookie 提取）
  * 以及 songmid→songId 缓存，供各 Protocol 共享注入。
+ *
+ * Android 公参的指纹字段（`QIMEI36`/`OpenUDID`/`aid`/`phonetype` 等）统一由
+ * [QimeiProvider] 提供；取不到真实 QIMEI 时**省略该字段**而不是写入伪造值 ——
+ * 伪造的 `QIMEI36=8888888888888888` 会被服务端识别为非官方设备。
  */
 @Singleton
 class QQMusicJsonParser @Inject constructor(
-    private val appPreferences: AppPreferences
+    private val appPreferences: AppPreferences,
+    private val qimeiProvider: QimeiProvider?,
 ) {
+    /**
+     * 无设备指纹的构造重载，仅供纯 JVM 单测构造（生产路径始终由 Hilt 注入 [QimeiProvider]）。
+     *
+     * 缺少指纹时 [buildAndroidCommJson] 会退化为「只带帐号身份、不带设备字段」，
+     * 不会抛异常，也不会写入伪造值。
+     */
+    internal constructor(appPreferences: AppPreferences) : this(appPreferences, null)
     /** songmid → songId 映射缓存，由 StreamProtocol / Detail 查询写入，供歌词和云端写操作复用 */
     private val songIdCache = ConcurrentHashMap<String, Int>()
     /** songmid → songType 映射缓存（部分单曲 type != 0，云端写红心必须传准确 songType） */
@@ -115,11 +127,18 @@ class QQMusicJsonParser @Inject constructor(
         return match?.groupValues?.get(1).orEmpty()
     }
 
-    /** Android 客户端公参（手机验证码发送/登录、音响力/勋章/音乐基因等 Android 通道接口使用）。 */
+    /**
+     * Android 客户端公参（手机验证码发送/登录、音响力/勋章/音乐基因、听歌流水等 Android 通道接口使用）。
+     *
+     * 与之前的差异（对齐 `qqmusic_api/core/versioning.py::build_comm`）：
+     * - `cv` 默认取官方 Android 版本 `20090008`，不再是 `13020508`；
+     * - 补齐设备指纹 `QIMEI36`/`QIMEI`/`OpenUDID`/`OpenUDID2`/`udid`/`aid`/`os_ver`/`phonetype`/`traceid`；
+     * - QIMEI 缺失时**省略字段**，绝不写 `8888888888888888` 之类的伪造值。
+     */
     fun buildAndroidCommJson(
         tmeLoginMethod: Int? = null,
         tmeLoginType: Int? = null,
-        cv: Int = 13020508,
+        cv: Int = QimeiProvider.APP_VERSION_CODE,
     ): JSONObject = buildCommJson(
         ct = 11,
         cv = cv,
@@ -128,7 +147,25 @@ class QQMusicJsonParser @Inject constructor(
     ).apply {
         put("v", cv)
         put("tmeAppID", "qqmusic")
-        put("QIMEI36", "8888888888888888")
+        put("chid", "10003505")
+        val device = qimeiProvider?.device
+        if (device != null) {
+            put("OpenUDID", device.openUdid)
+            put("OpenUDID2", device.openUdid2)
+            put("udid", device.openUdid)
+            put("aid", device.androidId)
+            put("os_ver", device.osVersion)
+            put("phonetype", device.phoneType)
+        }
+        val uidPart = extractUin().takeIf { it.isNotEmpty() && it != "0" }
+            ?: device?.openUdid
+            ?: ""
+        if (uidPart.isNotEmpty()) {
+            put("traceid", "10002_${uidPart}_${System.currentTimeMillis() / 1000L}")
+        }
+        // QIMEI 只在真实取到时下发，避免伪造指纹触发服务端风控。
+        qimeiProvider?.q36?.takeIf { it.isNotBlank() }?.let { put("QIMEI36", it) }
+        qimeiProvider?.q16?.takeIf { it.isNotBlank() }?.let { put("QIMEI", it) }
     }
 
     fun isLoggedIn(): Boolean {
