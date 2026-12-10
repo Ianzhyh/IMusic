@@ -42,13 +42,26 @@ enum class AudioQuality(
     val encrypted: Boolean = false,
     val playable: Boolean = true,
     val selectable: Boolean = true,
+    /**
+     * 该档位音频流的声道数（0 表示未知/普通立体声）。
+     *
+     * 用于按**设备输出能力**决定是否可用，而不是一刀切禁用：
+     * 实测臻品全景声 7.1(`Q003`) 是 **12 声道 / 44100Hz Ogg Vorbis**，
+     * 而手机/平板音频 HAL 通常只有 2 声道（`Channel count: 2`），
+     * 12→2 的降混在设备上会直接出杂音。
+     * 5.1(`Q001`) 是普通 flac，降混正常，所以它保留可用。
+     *
+     * 判断逻辑见 [isSupportedByOutputChannels]。
+     */
+    val channels: Int = 2,
 ) {
     // ── 高阶（非加密） ──
     DTS_X("DTS:X", "DT03", "mp4", 10, "dts_x", playable = false),
     MASTER("臻品母带", "AI00", "flac", 9, "master"),
-    ATMOS_71("臻品全景声 7.1", "Q003", "ogg", 8, "atmos_71"),
-    ATMOS("臻品全景声 5.1", "Q001", "flac", 7, "atmos"),
-    ATMOS_DB("杜比全景声", "D004", "mp4", 6, "atmos_db", playable = false),
+    // 实测 Q003 是 12 声道 Ogg Vorbis：设备只有 2 声道输出时降混出杂音
+    ATMOS_71("臻品全景声 7.1", "Q003", "ogg", 8, "atmos_71", channels = 12),
+    ATMOS("臻品全景声 5.1", "Q001", "flac", 7, "atmos", channels = 6),
+    ATMOS_DB("杜比全景声", "D004", "mp4", 6, "atmos_db", playable = false, channels = 6),
     NAC("NAC 品质", "TL01", "nac", 5, "nac", playable = false),
     HIRES("Hi-Res", "RS01", "flac", 4, "hires"),
     OGG_640("SQ 无损", "O801", "ogg", 3, "ogg_640"),
@@ -128,6 +141,48 @@ enum class AudioQuality(
             return tiers.filter { it.level <= quality.level }.maxByOrNull { it.level }
                 ?: tiers.minByOrNull { it.level }
                 ?: STANDARD
+        }
+
+        /**
+         * 按**设备输出声道数**判断该档位能否正常播放。
+         *
+         * 背景（实测）：臻品全景声 7.1 的文件是 12 声道 Ogg Vorbis，
+         * 而手机/平板的音频 HAL 通常是 2 声道。12→2 的降混在设备上
+         * 会直接出杂音 —— 这不是文件坏了，是「没有对应的输出能力」。
+         *
+         * 正确处理不是永久禁用，而是：
+         * - 设备声道数 >= 该档声道数 → 允许（例如接了 HDMI 功放 / 多声道外放）；
+         * - 否则视为当前设备不可用，由 UI 隐藏、由 [clampToDeviceCapability] 降级。
+         *
+         * @param deviceOutputChannels 设备一次能输出的声道数（2 = 立体声）
+         */
+        fun isSupportedByOutputChannels(
+            quality: AudioQuality,
+            deviceOutputChannels: Int,
+        ): Boolean {
+            if (!quality.playable || quality.encrypted) return false
+            // channels 为 0 视为普通立体声，任何设备都能放
+            if (quality.channels <= 0) return true
+            return deviceOutputChannels >= quality.channels
+        }
+
+        /**
+         * 把偏好档位夹到「设备声道能力之内」的最高档。
+         *
+         * 用户选了 7.1 但设备只有 2 声道时，应落到 5.1（同为空间音频，
+         * 但文件是可正常降混的 flac），而不是报杂音或直接跳到 128k。
+         */
+        fun clampToDeviceCapability(
+            preferred: AudioQuality,
+            deviceOutputChannels: Int,
+        ): AudioQuality {
+            if (isSupportedByOutputChannels(preferred, deviceOutputChannels)) return preferred
+            val supported = SELECTABLE_TIERS.filter {
+                isSupportedByOutputChannels(it, deviceOutputChannels)
+            }
+            if (supported.isEmpty()) return STANDARD
+            return supported.filter { it.level <= preferred.level }.maxByOrNull { it.level }
+                ?: supported.minByOrNull { it.level }!!
         }
 
         /**

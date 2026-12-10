@@ -49,7 +49,14 @@ class StreamProtocolTest {
         every { mockJsonParser.extractAuthst() } returns "fake_authst"
         coEvery { mockLinkResolver.resolve(any(), any()) } returns null
 
-        streamProtocol = StreamProtocol(mockTransport, mockAppPreferences, mockJsonParser, mockLinkResolver)
+        streamProtocol = StreamProtocol(
+            mockTransport,
+            mockAppPreferences,
+            mockJsonParser,
+            mockLinkResolver,
+            musicuClient = io.mockk.mockk(relaxed = true),
+            outputChannelProbe = com.ianmusica.android.audio.OutputChannelProbe(2),
+        )
     }
 
     @Test

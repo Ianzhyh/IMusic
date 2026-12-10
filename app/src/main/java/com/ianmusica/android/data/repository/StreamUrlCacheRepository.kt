@@ -109,7 +109,11 @@ class StreamUrlCacheRepository @Inject constructor(
                         songmid = songmid,
                         mediaMid = effectiveMediaMid,
                         url = url,
-                        quality = cacheQualityKey,
+                        // 必须用**实际命中**的档位做 key，不能用用户偏好。
+                        // 否则用户选了 atmos_71 但只拿到 RS01(Hi-Res) 时，会把
+                        // Hi-Res 的地址存进 atmos_71 行 —— 之后读缓存就会
+                        // 把 Hi-Res 当成 7.1 播放/显示，档位与文件彻底错位。
+                        quality = actualQuality.prefKey,
                         fetchedAt = System.currentTimeMillis()
                     )
                 )

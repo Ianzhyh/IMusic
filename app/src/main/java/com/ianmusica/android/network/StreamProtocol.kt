@@ -38,6 +38,7 @@ class StreamProtocol @Inject constructor(
     private val jsonParser: QQMusicJsonParser,
     private val linkResolver: QqMusicLinkResolver,
     private val musicuClient: MusicuClient = MusicuClient(transport),
+    private val outputChannelProbe: com.ianmusica.android.audio.OutputChannelProbe,
 ) {
     /** 最近一次成功取流时返回的 vkey（songmid → vkey），供听歌流水上报回查。 */
     private val lastVkeyBySongmid = java.util.concurrent.ConcurrentHashMap<String, String>()
@@ -184,7 +185,20 @@ class StreamProtocol @Inject constructor(
 
         // 用户偏好可能高于这首歌的最高档（例如选了全景声但只有 128k）：
         // 先夹到可用档，避免请求注定拿不到地址的 filename 再白等降级。
-        val effectiveQuality = SongQualityAvailability.clampToAvailable(targetQuality, availableQualities)
+        // 先按**设备输出声道能力**夹取：7.1 是 12 声道 Ogg Vorbis，
+        // 而手机/平板 HAL 只有 2 声道，12→2 降混会出杂音。
+        // 接了 HDMI/USB 多声道设备时声道数够，7.1 会正常保留。
+        val deviceChannels = outputChannelProbe.currentOutputChannels()
+        val deviceCapable = AudioQuality.clampToDeviceCapability(targetQuality, deviceChannels)
+        if (deviceCapable != targetQuality) {
+            Log.i(
+                "StreamProtocol",
+                "音质 ${targetQuality.label} 需要 ${targetQuality.channels} 声道，" +
+                    "设备仅 $deviceChannels 声道输出，自动降级为 ${deviceCapable.label}",
+            )
+        }
+        // 再按「本曲是否提供该档」夹取
+        val effectiveQuality = SongQualityAvailability.clampToAvailable(deviceCapable, availableQualities)
 
         val allQualities = AudioQuality.ALL_QUALITIES_DESC
         // 只在「非加密」档位里按 level 过滤：加密格式需要本地解密才能播，
