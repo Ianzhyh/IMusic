@@ -53,6 +53,14 @@ class SongActionsHost(
     val onPlaySimilar: ((Song) -> Unit)? = null,
     val onToggleFavorite: ((Song) -> Unit)? = null,
     val onDislikeSong: ((Song) -> Unit)? = null,
+    /**
+     * 打开曲谱查看器。
+     *
+     * 为 null 表示当前歌曲没有可用曲谱（或宿主未接入曲谱能力），菜单项自动隐藏。
+     * 判定由宿主侧预先完成（`SheetMusicRepository.checkAvailability`），
+     * 避免在菜单展开时再发一次网络请求。
+     */
+    val onOpenSheetMusic: ((Song) -> Unit)? = null,
     val favoriteSongmids: Set<String> = emptySet(),
 )
 
@@ -104,6 +112,7 @@ fun SongMoreMenuButton(
     val viewAlbumText = stringResource(R.string.track_view_album)
     val viewArtistText = stringResource(R.string.track_view_artist)
     val favoriteText = stringResource(if (isFavorited) R.string.track_unfavorite else R.string.track_favorite)
+    val sheetMusicText = stringResource(R.string.track_view_sheet_music)
     val dislikeText = stringResource(R.string.track_dislike)
     val shareText = stringResource(R.string.action_share)
     val removeText = removeLabel ?: stringResource(R.string.selection_remove)
@@ -219,6 +228,21 @@ fun SongMoreMenuButton(
                     onClick = { playSimilar(song) },
                 ),
             )
+        }
+        // 曲谱：结合「用户上传 / AI 引擎 / 虫虫钢琴」三个来源，
+        // 宿主侧已做可用性预判，不可用时 onOpenSheetMusic 为 null，菜单项自动隐藏。
+        host?.onOpenSheetMusic?.let { openSheet ->
+            if (song.id.isNotBlank() && !song.id.startsWith("local_")) {
+                add(
+                    GlasmioCascadingMenuItem(
+                        title = sheetMusicText,
+                        systemName = "music.note.list",
+                        separatorBefore = !addedNavigationSection && isNotEmpty(),
+                        onClick = { openSheet(song) },
+                    ),
+                )
+                addedNavigationSection = true
+            }
         }
         val toggleFav = host?.onToggleFavorite
         if (canToggleFav && toggleFav != null) {

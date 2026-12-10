@@ -394,6 +394,11 @@ class QimeiProvider @Inject constructor(
         val body = buildQimeiRequestBody(device, newCryptKey(), newNonce(), timestampMs)
         val headers = buildQimeiHeaders(timestampMs / 1000L)
         val raw = post(QIMEI_URL, headers, body.toString())
+        if (com.ianmusica.android.BuildConfig.DEBUG) {
+            // 仅 debug 构建打印原始报文：QIMEI 响应层级在不同版本间变过两次，
+            // 解析写错时 q16/q36 会退化成同一个值，必须能看到真报文才定位得了。
+            Log.d(TAG, "QIMEI raw response: ${raw.take(1200)}")
+        }
         val outer = JSONObject(raw)
         val inner = outer.optString("data", "")
         if (inner.isEmpty()) throw IllegalStateException("QIMEI 响应缺少 data")

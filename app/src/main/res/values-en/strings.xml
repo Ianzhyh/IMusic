@@ -680,4 +680,10 @@
     <string name="lib_playlists_collected_full">Saved Playlist</string>
     <string name="playback_quality_fallback_toast">Quality unavailable, switched to %1$s</string>
     <string name="search_history_delete_item">Delete search history item</string>
+    <string name="track_view_sheet_music">View Sheet Music</string>
+    <string name="sheet_music_title">Sheet Music</string>
+    <string name="sheet_music_empty">No sheet music available for this song yet</string>
+    <string name="sheet_music_source_user">User upload</string>
+    <string name="sheet_music_source_engine">AI generated</string>
+    <string name="sheet_music_source_chongchong">Chongchong Piano</string>
 </resources>
