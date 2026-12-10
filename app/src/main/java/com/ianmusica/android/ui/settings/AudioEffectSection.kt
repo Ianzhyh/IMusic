@@ -115,18 +115,22 @@ fun AudioEffectSection(
             }
         }
 
-        if (bands.isNotEmpty()) {
+        // 固定 10 段：与 TenBandEqualizerProcessor 的频段完全一致。
+        // 不用系统 Equalizer 暴露的频段（多数设备只有 5 段），否则
+        // 「设置页显示 5 段、实际处理 10 段」会对不上。
+        if (true) {
             GlasmioSectionTitle(stringResource(R.string.effects_bands))
+            val frequencies = AudioEffectDefaults.CURVE_FREQUENCIES
             val currentGains = if (settings.preset == EqPreset.CUSTOM &&
-                settings.customBandGainsDb.size == bands.size
+                settings.customBandGainsDb.size == frequencies.size
             ) {
                 settings.customBandGainsDb
             } else {
-                AudioEffectDefaults.gainsFor(settings.preset, bands.map { it.centerHz }.toIntArray())
+                AudioEffectDefaults.gainsFor(settings.preset, frequencies)
             }
 
             GlasmioGroupedList {
-                bands.forEachIndexed { index, band ->
+                frequencies.forEachIndexed { index, centerHz ->
                     val gainDb = currentGains.getOrElse(index) { 0f }
                     Row(
                         modifier = Modifier
@@ -136,7 +140,7 @@ fun AudioEffectSection(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = formatFrequencyLabel(band.centerHz),
+                            text = formatFrequencyLabel(centerHz),
                             style = IosTypography.caption,
                             color = colors.secondaryContent,
                             modifier = Modifier.width(50.dp),

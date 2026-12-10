@@ -269,6 +269,14 @@ class IanMusicService : MediaSessionService() {
             audioEffectsController.attach(it)
         }
 
+        // 把音效设置同步给十段均衡器（AudioProcessor 侧无锁读取快照）。
+        // 放在 serviceScope 里持续收集：设置页改动后无需重启播放即可生效。
+        serviceScope.launch {
+            appPreferences.audioEffectsStateFlow.collect { settings ->
+                equalizerState.update(settings)
+            }
+        }
+
         castPlayerManager.initialize(this, mediaSession!!, forwardingPlayer!!)
 
         // 「无缝播放」设置生效。
