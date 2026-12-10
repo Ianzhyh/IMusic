@@ -1,6 +1,11 @@
 package com.ianmusica.android.domain
 
 interface SearchRepository {
+    companion object {
+        /** 类型搜索（歌单 / 用户）每页默认条数。 */
+        const val DEFAULT_SEARCH_PAGE_SIZE = 10
+    }
+
     /** 单曲搜索（腾讯 t=0）。 */
     suspend fun search(query: String): List<Song>
 
@@ -15,4 +20,39 @@ interface SearchRepository {
 
     /** 输入联想补全（`music.smartboxCgi.SmartBoxCgi.GetSmartBoxResult`）。 */
     suspend fun suggestions(query: String): List<String>
+
+    // ------------------------------------------------------------ 类型搜索（可翻页）
+
+    /**
+     * 歌单搜索（CGI `DoSearchForQQMusicMobile`，`search_type=3`）。
+     *
+     * 返回 [SearchPage] 信封：调用方拿 [SearchPage.searchId] 与 [SearchPage.nextPage]
+     * 原样回传即可连续翻页，[SearchPage.hasNext] 为 `false` 时终止。
+     *
+     * 默认实现返回空页 —— 既有的实现类与 mock 无需改动即可编译。
+     */
+    suspend fun searchPlaylists(
+        query: String,
+        page: Int = 1,
+        num: Int = DEFAULT_SEARCH_PAGE_SIZE,
+        searchId: String = "",
+    ): SearchPage<PlaylistPreview> = SearchPage()
+
+    /**
+     * 用户搜索（CGI `DoSearchForQQMusicMobile`，`search_type=8`）。
+     *
+     * 默认实现返回空页，理由同上。
+     */
+    suspend fun searchUsers(
+        query: String,
+        page: Int = 1,
+        num: Int = DEFAULT_SEARCH_PAGE_SIZE,
+        searchId: String = "",
+    ): SearchPage<SearchUserPreview> = SearchPage()
+
+    /** 歌单搜索首页快捷方式（只要条目，丢弃翻页游标）。 */
+    suspend fun searchPlaylistPreviews(query: String): List<PlaylistPreview> = emptyList()
+
+    /** 用户搜索首页快捷方式（只要条目，丢弃翻页游标）。 */
+    suspend fun searchUserPreviews(query: String): List<SearchUserPreview> = emptyList()
 }
