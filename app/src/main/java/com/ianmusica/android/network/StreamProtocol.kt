@@ -82,7 +82,9 @@ class StreamProtocol @Inject constructor(
         val songType = songData.type ?: 0
 
         val allQualities = AudioQuality.ALL_QUALITIES_DESC
-        val qualityList = allQualities.filter { it.level <= targetQuality.level }
+        // 只在「非加密」档位里按 level 过滤：加密格式需要本地解密才能播，
+        // 混进来会让服务端返回 .mflac 直链，ExoPlayer 直接解不出声。
+        val qualityList = allQualities.filter { !it.encrypted && it.level <= targetQuality.level }
 
         val songmidArr = JSONArray()
         val filenameArr = JSONArray()

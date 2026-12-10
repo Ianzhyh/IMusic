@@ -241,7 +241,9 @@ class UserExperienceFixesTest {
     // ── 4. 自动音质降级阶梯与错误判定 ──
 
     @Test
-    fun nextLowerQuality_stepsStrictlyDownFromMasterToLowestAndStops() {
+    fun nextLowerQuality_stepsStrictlyDownFromMasterToLowAndStops() {
+        // 从最高非加密档 MASTER 一路降级到最低档 LOW。
+        // 注意：新档位里 DTS_X 等更高档不在 MASTER 之下，因此链路从 MASTER 开始。
         val chain = buildList {
             var q: AudioQuality? = AudioQuality.MASTER
             while (q != null) {
@@ -252,18 +254,22 @@ class UserExperienceFixesTest {
         assertEquals(
             listOf(
                 AudioQuality.MASTER,
+                AudioQuality.ATMOS_71,
                 AudioQuality.ATMOS,
+                AudioQuality.ATMOS_DB,
+                AudioQuality.NAC,
                 AudioQuality.HIRES,
-                AudioQuality.LOSSLESS,
+                AudioQuality.OGG_640,
                 AudioQuality.VERY_HIGH,
                 AudioQuality.HIGH,
                 AudioQuality.STANDARD,
                 AudioQuality.LOW,
-                AudioQuality.LOWEST,
             ),
             chain,
         )
-        assertNull(AudioQuality.nextLowerQuality(AudioQuality.LOWEST))
+        assertNull(AudioQuality.nextLowerQuality(AudioQuality.LOW))
+        // 降级链中不得出现加密档（加密文件解不出来）
+        assertTrue(chain.none { it.encrypted })
     }
 
     @Test
@@ -286,6 +292,10 @@ class UserExperienceFixesTest {
         assertEquals(listOf(13, 11, 10, 8, 6, 4), resolver.vkeysQualityWaterfall(AudioQuality.ATMOS))
         assertEquals(listOf(11, 10, 8, 6, 4), resolver.vkeysQualityWaterfall(AudioQuality.HIRES))
         assertEquals(listOf(10, 8, 6, 4), resolver.vkeysQualityWaterfall(AudioQuality.LOSSLESS))
+        assertEquals(listOf(8, 6, 4), resolver.vkeysQualityWaterfall(AudioQuality.VERY_HIGH))
+        assertEquals(listOf(6, 4), resolver.vkeysQualityWaterfall(AudioQuality.HIGH))
+        // 加密档第三方无法解密，直接走无损链条
+        assertEquals(listOf(10, 8, 6, 4), resolver.vkeysQualityWaterfall(AudioQuality.VINYL))
     }
 
     // ── 5. 搜索历史单条删除 ──

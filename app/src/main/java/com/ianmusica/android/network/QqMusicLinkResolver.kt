@@ -102,23 +102,44 @@ class QqMusicLinkResolver @Inject constructor() {
 
     /** 档位失败时逐级下降直至标准音质，确保高阶音质不可用时仍能自动换档播放。 */
     internal fun vkeysQualityWaterfall(target: AudioQuality): List<Int> = when (target) {
+        AudioQuality.DTS_X -> listOf(14, 11, 10, 8, 6, 4)
         AudioQuality.MASTER -> listOf(14, 11, 10, 8, 6, 4)
+        AudioQuality.ATMOS_71 -> listOf(13, 11, 10, 8, 6, 4)
         AudioQuality.ATMOS -> listOf(13, 11, 10, 8, 6, 4)
+        AudioQuality.ATMOS_DB -> listOf(13, 11, 10, 8, 6, 4)
+        AudioQuality.NAC -> listOf(11, 10, 8, 6, 4)
         AudioQuality.HIRES -> listOf(11, 10, 8, 6, 4)
+        AudioQuality.OGG_640 -> listOf(10, 8, 6, 4)
         AudioQuality.LOSSLESS -> listOf(10, 8, 6, 4)
         AudioQuality.VERY_HIGH -> listOf(8, 6, 4)
         AudioQuality.HIGH -> listOf(6, 4)
         AudioQuality.STANDARD -> listOf(4, 6)
-        AudioQuality.LOW, AudioQuality.LOWEST -> listOf(4)
+        AudioQuality.LOW -> listOf(4)
+        // 加密档：第三方解析无法解密，直接回落到无损档位尝试。
+        AudioQuality.VINYL, AudioQuality.MASTER_ENC, AudioQuality.ATMOS_71_ENC,
+        AudioQuality.ATMOS_ENC, AudioQuality.LOSSLESS_ENC, AudioQuality.OGG_640_ENC,
+        -> listOf(10, 8, 6, 4)
     }
 
     private fun tangFieldWaterfall(target: AudioQuality): List<String> = when (target) {
-        AudioQuality.MASTER -> listOf("song_play_url_sq", "song_play_url_pq", "song_play_url_hq", "song_play_url_standard")
-        AudioQuality.ATMOS -> listOf("song_play_url_pq", "song_play_url_sq", "song_play_url_hq", "song_play_url_standard")
-        AudioQuality.HIRES -> listOf("song_play_url_sq", "song_play_url_pq", "song_play_url_hq", "song_play_url_standard")
-        AudioQuality.LOSSLESS -> listOf("song_play_url_sq", "song_play_url_hq", "song_play_url_standard")
+        AudioQuality.DTS_X, AudioQuality.MASTER -> listOf(
+            "song_play_url_sq", "song_play_url_pq", "song_play_url_hq", "song_play_url_standard",
+        )
+        AudioQuality.ATMOS_71, AudioQuality.ATMOS, AudioQuality.ATMOS_DB -> listOf(
+            "song_play_url_pq", "song_play_url_sq", "song_play_url_hq", "song_play_url_standard",
+        )
+        AudioQuality.NAC, AudioQuality.HIRES -> listOf(
+            "song_play_url_sq", "song_play_url_pq", "song_play_url_hq", "song_play_url_standard",
+        )
+        AudioQuality.OGG_640, AudioQuality.LOSSLESS -> listOf(
+            "song_play_url_sq", "song_play_url_hq", "song_play_url_standard",
+        )
         AudioQuality.VERY_HIGH, AudioQuality.HIGH -> listOf("song_play_url_hq", "song_play_url", "song_play_url_standard")
         AudioQuality.STANDARD -> listOf("song_play_url_standard", "song_play_url_hq")
-        AudioQuality.LOW, AudioQuality.LOWEST -> listOf("song_play_url_fq", "song_play_url_standard")
+        AudioQuality.LOW -> listOf("song_play_url_fq", "song_play_url_standard")
+        // 加密档：第三方解析只给明文，直接走无损链条。
+        AudioQuality.VINYL, AudioQuality.MASTER_ENC, AudioQuality.ATMOS_71_ENC,
+        AudioQuality.ATMOS_ENC, AudioQuality.LOSSLESS_ENC, AudioQuality.OGG_640_ENC,
+        -> listOf("song_play_url_sq", "song_play_url_hq", "song_play_url_standard")
     }
 }
