@@ -45,6 +45,28 @@ class PlaybackErrorHandler @Inject constructor() {
         }
     }
 
+    /**
+     * 判断当前播放错误是否值得尝试「自动降级换音质」恢复：
+     * - 高阶音质解码器初始化/解码失败（例如设备不支持臻品母带/全景声/高码率 FLAC 或 AudioTrack 采样率不支持）；
+     * - 媒体容器格式不支持/损坏；
+     * - 流地址 HTTP 403/404/410、无效 Content-Type 或流解析失败（该档位不可用或已失效）。
+     *
+     * 纯断网（`ERROR_CODE_IO_NETWORK_CONNECTION_FAILED` / `TIMEOUT`）不盲目降质，仍走原网络重试策略。
+     */
+    fun shouldAttemptQualityFallback(errorCode: Int): Boolean = when (errorCode) {
+        PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+        PlaybackException.ERROR_CODE_DECODING_FAILED,
+        PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
+        PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED,
+        PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+        PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+        PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE,
+        PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
+        PlaybackException.ERROR_CODE_IO_UNSPECIFIED -> true
+        else -> false
+    }
+
     fun resetSkipCounter() {
         consecutiveSkips = 0
     }

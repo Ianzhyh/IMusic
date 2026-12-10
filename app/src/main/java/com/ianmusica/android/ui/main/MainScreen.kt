@@ -636,9 +636,11 @@ fun MainScreen(
     }
     val songActionsHost = remember(
         musicPlayerViewModel,
+        libraryViewModel,
         addedNextText,
         addedToQueueText,
         favoriteSongmids,
+        userProfile,
     ) {
         SongActionsHost(
             onPlayNext = { item ->
@@ -667,6 +669,9 @@ fun MainScreen(
             onToggleFavorite = { song ->
                 musicPlayerViewModel.toggleFavorite(song.toPlaylistItem())
             },
+            onDislikeSong = if (libraryViewModel.isDislikeFeatureReady && userProfile != null) {
+                { song -> libraryViewModel.dislikeSong(song.id) }
+            } else null,
             favoriteSongmids = favoriteSongmids,
         )
     }
@@ -707,11 +712,10 @@ fun MainScreen(
                 lastMainTab = lastMainTab,
             )
 
-            // 侧边栏里只有「我喜欢 / 最近播放 / 本地音乐」有子项；
+            // 侧边栏里「我喜欢 / 最近播放」有资料库子项，「本地与下载」独立路由高亮；
             // 歌单 / 专辑 / 歌手打开时仍高亮「资料库」主行，保证任何时候只亮一项。
             val librarySectionHasSidebarRow = librarySection == LibrarySection.FAVORITES ||
-                librarySection == LibrarySection.RECENT ||
-                librarySection == LibrarySection.LOCAL
+                librarySection == LibrarySection.RECENT
 
             GlasmioAdaptiveNavigationScaffold(
                 state = adaptiveNavigation,
@@ -729,7 +733,20 @@ fun MainScreen(
                 modifier = Modifier.fillMaxSize(),
                 sidebar = {
                     val hideSidebarLabel = stringResource(R.string.sidebar_hide)
-                    val totalPlaylistCount = customPlaylists.size + cloudCreatedPlaylists.size + cloudCollectedPlaylists.size
+                    val unifiedSidebarPlaylists = remember(
+                        userProfile != null,
+                        customPlaylists,
+                        cloudCreatedPlaylists,
+                        cloudCollectedPlaylists,
+                    ) {
+                        com.ianmusica.android.domain.UnifiedPlaylistMerger.resolveVisiblePlaylists(
+                            isLoggedIn = userProfile != null,
+                            localPlaylists = customPlaylists,
+                            cloudCreated = cloudCreatedPlaylists,
+                            cloudCollected = cloudCollectedPlaylists,
+                        )
+                    }
+                    val totalPlaylistCount = unifiedSidebarPlaylists.totalCount
                     val sidebarSearchUiState by searchViewModel.uiState.collectAsStateWithLifecycle()
                     val sidebarFocusManager = LocalFocusManager.current
                     fun finishSidebarNavigation() {
@@ -865,23 +882,11 @@ fun MainScreen(
                                     },
                                 )
                                 GlasmioSidebarRow(
-                                    title = stringResource(R.string.sidebar_downloads),
+                                    title = stringResource(R.string.offline_merged_title),
                                     symbol = SfSymbol.Download,
                                     selected = currentRoute is Screen.Downloads,
                                     onClick = {
                                         navigateTo(Screen.Downloads, fromSidebar = true)
-                                        finishSidebarNavigation()
-                                    },
-                                )
-                                GlasmioSidebarRow(
-                                    title = stringResource(R.string.sidebar_local_music),
-                                    symbol = SfSymbol.MusicNote,
-                                    selected = currentRoute == Screen.Library &&
-                                        librarySection == LibrarySection.LOCAL,
-                                    onClick = {
-                                        sidebarLibraryTransition = true
-                                        librarySection = LibrarySection.LOCAL
-                                        selectMainTab(Screen.Library, fromSidebar = true)
                                         finishSidebarNavigation()
                                     },
                                 )
@@ -894,20 +899,7 @@ fun MainScreen(
                                     detail = totalPlaylistCount.toString(),
                                 )
                                 if (sidebarPlaylistsExpanded) {
-                                    customPlaylists.forEach { playlist ->
-                                        val selected = (currentRoute as? Screen.PlaylistDetail)?.playlistId == playlist.id
-                                        GlasmioSidebarRow(
-                                            title = playlist.name,
-                                            symbol = SfSymbol.MusicNoteList,
-                                            selected = selected,
-                                            detail = playlist.songCount.takeIf { it > 0 }?.toString(),
-                                            onClick = {
-                                                navigateTo(Screen.PlaylistDetail(playlist.id, playlist.name), fromSidebar = true)
-                                                finishSidebarNavigation()
-                                            },
-                                        )
-                                    }
-                                    cloudCreatedPlaylists.forEach { playlist ->
+                                    unifiedSidebarPlaylists.createdCloud.forEach { playlist ->
                                         val selected = (currentRoute as? Screen.OnlinePlaylist)?.dissId == playlist.dissId
                                         GlasmioSidebarRow(
                                             title = playlist.title,
@@ -920,7 +912,20 @@ fun MainScreen(
                                             },
                                         )
                                     }
-                                    cloudCollectedPlaylists.forEach { playlist ->
+                                    unifiedSidebarPlaylists.unmergedLocal.forEach { playlist ->
+                                        val selected = (currentRoute as? Screen.PlaylistDetail)?.playlistId == playlist.id
+                                        GlasmioSidebarRow(
+                                            title = playlist.name,
+                                            symbol = SfSymbol.MusicNoteList,
+                                            selected = selected,
+                                            detail = playlist.songCount.takeIf { it > 0 }?.toString(),
+                                            onClick = {
+                                                navigateTo(Screen.PlaylistDetail(playlist.id, playlist.name), fromSidebar = true)
+                                                finishSidebarNavigation()
+                                            },
+                                        )
+                                    }
+                                    unifiedSidebarPlaylists.collectedCloud.forEach { playlist ->
                                         val selected = (currentRoute as? Screen.OnlinePlaylist)?.dissId == playlist.dissId
                                         GlasmioSidebarRow(
                                             title = playlist.title,
@@ -1364,6 +1369,7 @@ fun MainScreen(
                                                 onPlaylistClick = { dissId, name, coverUrl ->
                                                     navigateTo(Screen.OnlinePlaylist(dissId, name, coverUrl))
                                                 },
+                                                onRemoveHistoryItem = { searchViewModel.removeSearchHistory(it) },
                                                 onClearHistory = { searchViewModel.clearSearchHistory() },
                                                 onSearchTypeChange = { searchViewModel.setSearchType(it) },
                                                 onArtistClick = { artist ->
@@ -1456,6 +1462,12 @@ fun MainScreen(
                                             val lastSyncTimeMs by libraryViewModel.lastSyncTimeMs.collectAsStateWithLifecycle()
                                             val weekListenRank by libraryViewModel.weekListenRank.collectAsStateWithLifecycle()
                                             val monthListenRank by libraryViewModel.monthListenRank.collectAsStateWithLifecycle()
+                                            val isCredentialExpired by libraryViewModel.isCredentialExpired.collectAsStateWithLifecycle()
+                                            val soundPower by libraryViewModel.soundPower.collectAsStateWithLifecycle()
+                                            val musicGene by libraryViewModel.musicGene.collectAsStateWithLifecycle()
+                                            val isLoadingInsights by libraryViewModel.isLoadingInsights.collectAsStateWithLifecycle()
+                                            val dislikeOverview by libraryViewModel.dislikeOverview.collectAsStateWithLifecycle()
+                                            val isLoadingDislikes by libraryViewModel.isLoadingDislikes.collectAsStateWithLifecycle()
                                             val allCloudPlaylists = remember(cloudCreatedPlaylists, cloudCollectedPlaylists) {
                                                 cloudCreatedPlaylists + cloudCollectedPlaylists
                                             }
@@ -1472,6 +1484,17 @@ fun MainScreen(
                                                 cloudPlaylists = allCloudPlaylists,
                                                 weekListenRank = weekListenRank,
                                                 monthListenRank = monthListenRank,
+                                                isCredentialExpired = isCredentialExpired,
+                                                soundPower = soundPower,
+                                                musicGene = musicGene,
+                                                isLoadingInsights = isLoadingInsights,
+                                                dislikeOverview = dislikeOverview,
+                                                isLoadingDislikes = isLoadingDislikes,
+                                                onCheckCredential = { libraryViewModel.checkCredentialStatus() },
+                                                onRefreshInsights = { libraryViewModel.refreshAccountInsights() },
+                                                onRefreshDislikes = { category -> libraryViewModel.refreshDislikeList(category) },
+                                                onRemoveDislikeItem = { category, id -> libraryViewModel.removeDislikeItem(category, id) },
+                                                onClearAllDislikedSongs = { libraryViewModel.clearAllDislikedSongs() },
                                                 onPlaySongs = { items, index ->
                                                     musicPlayerViewModel.playSongs(items, index)
                                                 },
@@ -1498,23 +1521,17 @@ fun MainScreen(
 
                                         is Screen.Downloads -> {
                                             val downloadsViewModel: DownloadsViewModel = hiltViewModel()
+                                            val localMusicViewModel: LocalMusicViewModel = hiltViewModel()
                                             DownloadsPage(
                                                 viewModel = downloadsViewModel,
+                                                localMusicViewModel = localMusicViewModel,
                                                 onBack = {
                                                     navBackStack = navBackStack.dropLast(1)
                                                     currentRoute = navBackStack.lastOrNull() ?: Screen.Library
                                                 },
-                                                onPlay = { download ->
-                                                    val list = downloadsViewModel.downloads.value
-                                                    val index = list.indexOfFirst { it.songmid == download.songmid }.coerceAtLeast(0)
+                                                onPlaySongs = { songs, index ->
                                                     musicPlayerViewModel.playPlaylist(
-                                                        list.map { downloadsViewModel.toPlayableSong(it).toPlaylistItem() },
-                                                        index,
-                                                    )
-                                                },
-                                                onPlayAll = { downloads, index ->
-                                                    musicPlayerViewModel.playPlaylist(
-                                                        downloads.map { downloadsViewModel.toPlayableSong(it).toPlaylistItem() },
+                                                        songs.map { it.toPlaylistItem() },
                                                         index,
                                                     )
                                                 },
@@ -1698,10 +1715,18 @@ fun MainScreen(
 
                                         is Screen.AlbumDetail -> {
                                             val albumArtistViewModel: AlbumArtistViewModel = hiltViewModel()
+                                            val cloudAlbums by libraryViewModel.cloudAlbums.collectAsStateWithLifecycle()
+                                            val isSavedAlbum = remember(cloudAlbums, screen.albummid) {
+                                                cloudAlbums.any { it.albumMid == screen.albummid }
+                                            }
                                             AlbumDetailPage(
                                                 albummid = screen.albummid,
                                                 albumName = screen.albumName,
                                                 viewModel = albumArtistViewModel,
+                                                isSaved = isSavedAlbum,
+                                                onToggleSaveAlbum = { albumId, save ->
+                                                    libraryViewModel.toggleCollectAlbum(albumId, save)
+                                                },
                                                 onBack = {
                                                     navBackStack = navBackStack.dropLast(1)
                                                     currentRoute = navBackStack.lastOrNull() ?: Screen.Listen
@@ -2177,21 +2202,22 @@ fun MainScreen(
                 }
 
                 showAddToPlaylistDialog?.let { song ->
+                    val item = PlaylistItem(song.id, song.title, song.artist, song.albumUrl, streamUrl = "")
                     AddToPlaylistDialog(
                         playlists = customPlaylists,
+                        cloudPlaylists = cloudCreatedPlaylists,
+                        isLoggedIn = userProfile != null,
                         onDismiss = { showAddToPlaylistDialog = null },
                         onPlaylistSelected = { playlistId ->
-                            libraryViewModel.addSongToPlaylist(
-                                playlistId,
-                                PlaylistItem(song.id, song.title, song.artist, song.albumUrl, streamUrl = ""),
-                            )
+                            libraryViewModel.addSongToPlaylist(playlistId, item)
+                            showAddToPlaylistDialog = null
+                        },
+                        onCloudPlaylistSelected = { cloudPlaylist ->
+                            libraryViewModel.addSongToCloudPlaylist(cloudPlaylist, item)
                             showAddToPlaylistDialog = null
                         },
                         onCreatePlaylist = { name ->
-                            libraryViewModel.createPlaylistWithSong(
-                                name,
-                                PlaylistItem(song.id, song.title, song.artist, song.albumUrl, streamUrl = ""),
-                            )
+                            libraryViewModel.createPlaylistWithSong(name, item)
                             showAddToPlaylistDialog = null
                         },
                     )

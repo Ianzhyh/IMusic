@@ -20,7 +20,76 @@ data class QQUserProfile(
     val fansCount: Int = 0,
     val totalListenedSongs: Int = 0,
     val loginType: Int = 2,
+    val vipExpireDate: String = "",
+    val vipScore: Int = 0,
+    val backgroundImageUrl: String = "",
+    val maxCloudPlaylists: Int = 0,
+    val maxCloudSongs: Int = 0,
 )
+
+/** 听歌勋章条目（来自 `music.medalHall.MedalHallEntrySrv.GetSoundPowerEntry`）。 */
+@Immutable
+data class SoundPowerMedal(
+    val picUrl: String,
+    val scheme: String = "",
+)
+
+/** QQ 音乐音响力等级、今日听歌时长与听歌勋章概览。 */
+@Immutable
+data class SoundPowerProfile(
+    val level: Int,
+    val levelName: String,
+    val levelIconUrl: String = "",
+    val totalValue: Int = 0,
+    val currentLevelValue: Int = 0,
+    val nextLevelValue: Int = 0,
+    val reachMaxLevel: Boolean = false,
+    val isHugeVipBoost: Boolean = false,
+    val todayListenSeconds: Int = 0,
+    val medalCount: Int = 0,
+    val medals: List<SoundPowerMedal> = emptyList(),
+)
+
+/** 个人音乐基因标签与听歌报告摘要（来自 `music.recommend.UserProfileSettingSvr.GetProfileReport`）。 */
+@Immutable
+data class UserMusicGeneSummary(
+    val tags: List<String> = emptyList(),
+    val reportHighlights: List<Pair<String, String>> = emptyList(),
+)
+
+/** 推荐屏蔽 / 不喜欢分类（对照 `music.feedback.FeedbackBlack`）。 */
+enum class DislikeCategory(val idType: Int, val queryCmd: Int) {
+    SONGS(idType = 1, queryCmd = 3),
+    ARTISTS(idType = 2, queryCmd = 2),
+    STYLES(idType = 3, queryCmd = 4),
+}
+
+/** 单条不喜欢 / 推荐屏蔽项。 */
+@Immutable
+data class DislikeEntry(
+    val id: Long,
+    val title: String,
+    val subtitle: String = "",
+    val coverUrl: String = "",
+    val category: DislikeCategory,
+)
+
+/** 不喜欢内容三分类聚合状态。 */
+@Immutable
+data class DislikeOverview(
+    val songs: List<DislikeEntry> = emptyList(),
+    val artists: List<DislikeEntry> = emptyList(),
+    val styles: List<DislikeEntry> = emptyList(),
+) {
+    fun itemsFor(category: DislikeCategory): List<DislikeEntry> = when (category) {
+        DislikeCategory.SONGS -> songs
+        DislikeCategory.ARTISTS -> artists
+        DislikeCategory.STYLES -> styles
+    }
+
+    val totalCount: Int
+        get() = songs.size + artists.size + styles.size
+}
 
 /** 云端听歌排行单条曲目（来自 `music.individuation.ListenReportSvr.GetRank`）。 */
 @Immutable

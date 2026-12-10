@@ -1,5 +1,8 @@
 package com.ianmusica.android.ui.lyrics
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseInOut
@@ -51,20 +54,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.LookaheadScope
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
@@ -80,6 +86,7 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.LyricSettings
+import com.ianmusica.android.ui.components.AppToastManager
 import com.ianmusica.android.ui.components.IanProgressIndicator
 import com.ianmusica.android.ui.components.SpringPresets
 import com.kyant.capsule.ContinuousRoundedRectangle
@@ -97,6 +104,8 @@ import com.mocharealm.accompanist.lyrics.ui.utils.modifier.springPlacement
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.icons.SfIcon
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -109,31 +118,22 @@ import kotlin.math.absoluteValue
 import kotlin.math.roundToInt
 
 /**
- * 1:1 对齐 MeiloX `PlayerLyricsView` + `LyricScreen` 的逐字卡拉 OK 歌词引擎：
- * - 60Hz `withFrameNanos` 独立渲染时钟（仅在可见逐字或呼吸等待球活动时运行，低功耗且丝滑）；
- * - 真实唱段间奏检测 `lyricQuietIntervals`（>= 4s 自动浮现三点呼吸等待球 `KaraokeBreathingDots`）；
- * - `activeMainLyricLineIndices` 唱段结束即柔和压暗，不再死亮上一句；
- * - 距离加权弹簧刚度（`240f - distance * 26f`）+ `keepAliveZone` 视口扩展 + `scrollBy` 丝滑波浪跟进；
- * - 96 级 `ColorMatrix` 亮度分层 + 缓存 `BlurEffect` + `BlendMode.Plus` 叠加混色 + 顶部 20dp / 底部 100dp 渐变淡出。
+ * 1:1 对齐参考软件 `PlayerLyricsView` + `LyricScreen` 的逐字卡拉 OK 歌词引擎：
+ * - 按需 60Hz `withFrameNanos` 独立渲染时钟（仅在可见逐字或呼吸等待球活动时高速运行，空闲自动降频省电）；
+ * - 整屏 `keepAliveZone` 视口扩展 + 距离加权弹簧刚度（`240f - distance * 26f`）+ `shouldSnapLyricScroll` 动态行数波浪跟进；
+ * - `runInterruptibleLyricJump` 跳行中断保护（手指介入立即恢复透明度，杜绝卡隐）；
+ * - 首像素 `NestedScrollConnection` 即时进入浏览态（瞬清模糊提亮非焦点行 + 联动控制区自动收显）；
+ * - 底部基线 `TransformOrigin(x, 1f)` 焦点呼吸缩放 + 长按复制单句歌词（含译文）+ 顶部/底部丝滑渐变淡出。
  */
 private const val BROWSING_LYRIC_BRIGHTNESS = 0.72f
-private const val MANUAL_SCROLL_RETURN_DELAY_MS = 4_000L
+private const val MANUAL_SCROLL_RETURN_DELAY_MS = 4_500L
 private const val MIN_QUIET_INTERVAL_MS = 4_000L
-private const val LYRIC_BRIGHTNESS_STEPS = 96
-private const val MAX_LYRIC_BLUR_DISTANCE = 5
+private const val MAX_LYRIC_BLUR_DISTANCE = 4
 private const val LYRIC_BLUR_STEPS_PER_PX = 2
 private const val MAX_CACHED_LYRIC_BLUR_PX = 40
 private const val RENDER_FRAME_INTERVAL_NANOS = 16_666_667L
 private val LyricFocusTransition = tween<Float>(300)
 private val LyricRowShape = ContinuousRoundedRectangle(8.dp)
-
-private val lyricBrightnessFilters: Array<ColorFilter> by lazy {
-    Array(LYRIC_BRIGHTNESS_STEPS) { index ->
-        val gain = (index + 1).toFloat() / LYRIC_BRIGHTNESS_STEPS
-        // 仅缩放 Alpha 通道而非 RGB：在 SrcOver 合成下始终保持纯净半透白字，彻底杜绝进入歌词首帧变深灰/发黑闪烁
-        ColorFilter.colorMatrix(ColorMatrix().apply { setToScale(1f, 1f, 1f, gain) })
-    }
-}
 
 private val lyricBlurEffects: Array<BlurEffect> by lazy {
     Array(MAX_CACHED_LYRIC_BLUR_PX * LYRIC_BLUR_STEPS_PER_PX) { index ->
@@ -205,6 +205,13 @@ private class LyricManualScrollState {
         returnToPlaybackPending = true
     }
 
+    fun onHidden() {
+        followRequest.value = null
+        isBrowsing = false
+        isDragging = false
+        returnToPlaybackPending = true
+    }
+
     fun onPlaybackPositioned() {
         if (!isBrowsing) returnToPlaybackPending = false
     }
@@ -221,6 +228,7 @@ fun KaraokeLyrics(
     isVisible: Boolean = true,
     bottomPadding: Dp = 40.dp,
     entryAlphaProvider: () -> Float = { 1f },
+    onControlsVisibilityChange: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     if (lyrics.isEmpty()) {
@@ -269,6 +277,19 @@ fun KaraokeLyrics(
 
     val synced: SyncedLyrics = remember(lyrics) { LyricMapping.toSyncedLyrics(lyrics) }
     val latestPosition by rememberUpdatedState(positionMs)
+    val latestControlsCallback by rememberUpdatedState(onControlsVisibilityChange)
+    val context = LocalContext.current
+    val copiedToastText = stringResource(R.string.lyric_copied_toast)
+
+    fun copyLineToClipboard(line: ISyncedLine) {
+        val text = formatCopyableLyricText(line, includeTranslation = settings.showTranslation)
+        if (text.isBlank()) return
+        runCatching {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            clipboard?.setPrimaryClip(ClipData.newPlainText("lyric", text))
+            AppToastManager.show(copiedToastText)
+        }
+    }
 
     key(System.identityHashCode(synced)) {
         val lines = synced.lines
@@ -291,7 +312,14 @@ fun KaraokeLyrics(
         var focusPosition by remember { mutableIntStateOf(initialPos) }
         var renderPosition by remember { mutableIntStateOf(initialPos) }
         var placementGeneration by remember { mutableIntStateOf(0) }
-        val lyricAlpha = remember { Animatable(1f) }
+        val fadeInOnSongSwitch = remember { isVisible }
+        val lyricAlpha = remember { Animatable(if (fadeInOnSongSwitch) 0f else 1f) }
+        LaunchedEffect(fadeInOnSongSwitch) {
+            if (fadeInOnSongSwitch) {
+                withFrameNanos { }
+                lyricAlpha.animateTo(1f, tween(200))
+            }
+        }
 
         val activeStyle = remember(settings) {
             TextStyle(
@@ -367,51 +395,47 @@ fun KaraokeLyrics(
             }
         }
 
-        // 拖拽监听（区分手势拖拽与自动滚动）
-        LaunchedEffect(listState, manualScroll) {
-            launch {
-                listState.interactionSource.interactions.collect { interaction ->
-                    when (interaction) {
-                        is DragInteraction.Start -> manualScroll.onDragStarted()
-                        is DragInteraction.Stop, is DragInteraction.Cancel -> manualScroll.onDragStopped()
+        // 拖拽监听（区分手势拖拽与自动滚动；歌词隐藏时重置浏览态）
+        LaunchedEffect(listState, manualScroll, isVisible) {
+            if (!isVisible) {
+                manualScroll.onHidden()
+                return@LaunchedEffect
+            }
+            try {
+                coroutineScope {
+                    launch {
+                        listState.interactionSource.interactions.collect { interaction ->
+                            when (interaction) {
+                                is DragInteraction.Start -> manualScroll.onDragStarted()
+                                is DragInteraction.Stop, is DragInteraction.Cancel -> manualScroll.onDragStopped()
+                            }
+                        }
+                    }
+                    manualScroll.followAfterManualScroll {
+                        snapshotFlow { listState.isScrollInProgress }.first { !it }
                     }
                 }
-            }
-            manualScroll.followAfterManualScroll {
-                snapshotFlow { listState.isScrollInProgress }.first { !it }
+            } finally {
+                manualScroll.onHidden()
             }
         }
 
-        // 60Hz 平滑渲染时钟 + 边界焦点驱动（进入歌词首帧即同步当前进度，杜绝旧焦点停滞导致的首帧变暗跳闪）
-        LaunchedEffect(isVisible, isPlaying, hasFrameMotion) {
-            if (!isVisible) return@LaunchedEffect
-            val entryPos = latestPosition().toSafeInt()
-            focusPosition = entryPos
-            renderPosition = entryPos
-            var publishedBoundary = lyricMotionBoundaryIndex(motionBoundaries, entryPos)
-            fun syncTime(pos: Int) {
-                val boundary = lyricMotionBoundaryIndex(motionBoundaries, pos)
-                if (boundary != publishedBoundary) {
-                    publishedBoundary = boundary
-                    focusPosition = pos
-                }
-                renderPosition = pos
-            }
-
-            if (isPlaying && hasFrameMotion) {
-                var lastTickNanos = 0L
-                while (isActive) {
-                    withFrameNanos { frameNanos ->
-                        if (lastTickNanos == 0L || frameNanos - lastTickNanos >= RENDER_FRAME_INTERVAL_NANOS) {
-                            lastTickNanos = frameNanos
-                            syncTime(latestPosition().toSafeInt())
+        // 首像素跟手滚动拦截（对照参考软件 LyricScreen：第一像素即解除模糊提亮非焦点行，并联动控制区收显）
+        val nestedScrollConnection = remember(manualScroll) {
+            object : NestedScrollConnection {
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    if (source == NestedScrollSource.UserInput) {
+                        val delta = available.y
+                        if (delta != 0f) {
+                            manualScroll.onUserScroll()
+                        }
+                        if (delta < -10f) {
+                            latestControlsCallback?.invoke(false)
+                        } else if (delta > 10f) {
+                            latestControlsCallback?.invoke(true)
                         }
                     }
-                }
-            } else {
-                // 暂停或纯 LRC 模式：仅在播放进度实际变化时刷新（拖动进度条即时响应）
-                snapshotFlow { latestPosition().toSafeInt() }.collect { pos ->
-                    syncTime(pos)
+                    return Offset.Zero
                 }
             }
         }
@@ -431,14 +455,68 @@ fun KaraokeLyrics(
             settings.inactiveBrightness
         }
 
-        BoxWithConstraints(modifier = modifier.fillMaxSize().clipToBounds()) {
+        BoxWithConstraints(
+            modifier = modifier
+                .fillMaxSize()
+                .clipToBounds()
+                .nestedScroll(nestedScrollConnection),
+        ) {
             val density = LocalDensity.current
-            val keepAliveZone = 160.dp
+            // 整屏 keepAliveZone（对照 LyricScreen）：屏幕外一整屏行提前进入 LookaheadScope，切行/点句底部新行零闪现
+            val keepAliveZone = maxHeight.coerceAtLeast(320.dp)
             val keepAliveZonePx = with(density) { keepAliveZone.roundToPx() }
             val topAnchorOffset = (maxHeight * settings.readingPosition).coerceAtLeast(settings.offsetDp.dp)
             val topAnchorOffsetPx = with(density) { topAnchorOffset.roundToPx() }
 
-            // MeiloX 丝滑波浪自动跟进：近距 scrollBy 交给 springPlacement 弹簧波浪，远距淡出瞬移防飞屏
+            // 按需 60Hz 平滑渲染时钟（仅在可见逐字扫光或呼吸等待球活动时 60Hz 驱动，间隙低频等待省电不卡顿）
+            LaunchedEffect(isVisible, isPlaying, hasFrameMotion, keepAliveZonePx) {
+                if (!isVisible) return@LaunchedEffect
+                val entryPos = latestPosition().toSafeInt()
+                focusPosition = entryPos
+                renderPosition = entryPos
+                var publishedBoundary = lyricMotionBoundaryIndex(motionBoundaries, entryPos)
+                fun syncTime(pos: Int) {
+                    val boundary = lyricMotionBoundaryIndex(motionBoundaries, pos)
+                    if (boundary != publishedBoundary) {
+                        publishedBoundary = boundary
+                        focusPosition = pos
+                    }
+                    renderPosition = pos
+                }
+
+                if (isPlaying && hasFrameMotion) {
+                    var lastTickNanos = 0L
+                    while (isActive) {
+                        val pos = latestPosition().toSafeInt()
+                        syncTime(pos)
+                        val activeMotion = lyricQuietIntervalAt(quietIntervals, pos) != null ||
+                            (hasKaraoke && hasVisibleTimedVocals(
+                                lines = lines,
+                                listState = listState,
+                                keepAliveZonePx = keepAliveZonePx,
+                                renderWindows = renderWindows,
+                                positionMs = pos,
+                            ))
+                        if (activeMotion) {
+                            withFrameNanos { frameNanos ->
+                                if (lastTickNanos == 0L || frameNanos - lastTickNanos >= RENDER_FRAME_INTERVAL_NANOS) {
+                                    lastTickNanos = frameNanos
+                                    syncTime(latestPosition().toSafeInt())
+                                }
+                            }
+                        } else {
+                            lastTickNanos = 0L
+                            delay(42L)
+                        }
+                    }
+                } else {
+                    snapshotFlow { latestPosition().toSafeInt() }.collect { pos ->
+                        syncTime(pos)
+                    }
+                }
+            }
+
+            // 丝滑波浪自动跟进：按真实可见完整行数判定 shouldSnapLyricScroll + 中断安全淡入淡出防卡隐
             LaunchedEffect(
                 settings.autoFollowEnabled,
                 isVisible,
@@ -447,48 +525,88 @@ fun KaraokeLyrics(
             ) {
                 if (!settings.autoFollowEnabled || !isVisible) return@LaunchedEffect
                 var lastFocusIndex: Int? = null
-                snapshotFlow {
-                    Triple(
-                        lyricsFocusState.value.firstIndex,
-                        manualScroll.isBrowsing,
-                        manualScroll.returnToPlaybackPending,
-                    )
-                }.collect { (focusIndex, isBrowsing, returnPending) ->
-                    if (isBrowsing || listState.isScrollInProgress) return@collect
-                    if (focusIndex == lastFocusIndex && !returnPending) return@collect
-                    if (lines.isEmpty()) return@collect
+                try {
+                    snapshotFlow {
+                        listOf(
+                            lyricsFocusState.value.firstIndex,
+                            manualScroll.isBrowsing,
+                            manualScroll.returnToPlaybackPending,
+                            listState.isScrollInProgress,
+                        )
+                    }.collect {
+                        val focusIndex = lyricsFocusState.value.firstIndex
+                        val isBrowsing = manualScroll.isBrowsing
+                        val returnPending = manualScroll.returnToPlaybackPending
+                        if (isBrowsing || listState.isScrollInProgress) return@collect
+                        if (focusIndex == lastFocusIndex && !returnPending) return@collect
+                        if (lines.isEmpty()) return@collect
 
-                    val layout = listState.layoutInfo
-                    val target = layout.visibleItemsInfo.firstOrNull { it.index == focusIndex }
-                    val firstVisible = layout.visibleItemsInfo
-                        .firstOrNull {
-                            it.index < lines.size &&
-                                it.offset + it.size > layout.viewportStartOffset + keepAliveZonePx
-                        }?.index
-                    val distance = firstVisible?.let { (focusIndex - it).absoluteValue } ?: Int.MAX_VALUE
-                    val shouldSnap = target == null || distance > 8
+                        val layout = listState.layoutInfo
+                        val viewportStart = layout.viewportStartOffset + keepAliveZonePx
+                        val viewportEnd = layout.viewportEndOffset - keepAliveZonePx
+                        var firstVisibleIndex: Int? = null
+                        var firstFullIndex: Int? = null
+                        var fullLineCount = 0
+                        for (item in layout.visibleItemsInfo) {
+                            if (item.index >= lines.size || !isLyricLineVisible(
+                                    item.offset,
+                                    item.size,
+                                    layout.viewportStartOffset,
+                                    layout.viewportEndOffset,
+                                    keepAliveZonePx,
+                                )
+                            ) continue
+                            if (firstVisibleIndex == null) firstVisibleIndex = item.index
+                            if (item.offset >= viewportStart && item.offset + item.size <= viewportEnd) {
+                                if (firstFullIndex == null) firstFullIndex = item.index
+                                fullLineCount++
+                            }
+                        }
+                        val firstIndex = firstFullIndex ?: firstVisibleIndex
+                        val target = layout.visibleItemsInfo.firstOrNull { it.index == focusIndex }
+                        val shouldSnap = target == null || firstIndex == null || shouldSnapLyricScroll(
+                            lines = lines,
+                            fromIndex = firstIndex,
+                            toIndex = focusIndex,
+                            visibleLineCount = fullLineCount.coerceAtLeast(1),
+                        )
 
-                    if (shouldSnap) {
-                        if (lastFocusIndex != null && lyricAlpha.value > 0f) {
-                            lyricAlpha.animateTo(0f, tween(110))
+                        val positioned = runInterruptibleLyricJump(
+                            restoreVisibility = { lyricAlpha.snapTo(1f) },
+                        ) {
+                            if (shouldSnap && lastFocusIndex != null && lyricAlpha.value > 0f) {
+                                lyricAlpha.animateTo(0f, tween(120))
+                            }
+                            if (manualScroll.isBrowsing || listState.isScrollInProgress) {
+                                return@runInterruptibleLyricJump false
+                            }
+                            if (shouldSnap) {
+                                listState.scrollToItem(focusIndex.coerceIn(0, lines.lastIndex), 0)
+                                placementGeneration++
+                                withFrameNanos { }
+                                launch { lyricAlpha.animateTo(1f, tween(180)) }
+                            } else {
+                                val currentLayout = listState.layoutInfo
+                                val currentTarget = currentLayout.visibleItemsInfo.firstOrNull { it.index == focusIndex }
+                                if (currentTarget != null) {
+                                    val anchor = currentLayout.viewportStartOffset + topAnchorOffsetPx + keepAliveZonePx
+                                    val delta = (currentTarget.offset - anchor).toFloat()
+                                    if (delta.absoluteValue > 1f) {
+                                        listState.scrollBy(delta)
+                                    }
+                                } else {
+                                    listState.scrollToItem(focusIndex.coerceIn(0, lines.lastIndex), 0)
+                                }
+                            }
+                            true
                         }
-                        if (!manualScroll.isBrowsing) {
-                            listState.scrollToItem(focusIndex.coerceIn(0, lines.lastIndex), 0)
-                            placementGeneration++
-                            withFrameNanos { }
-                            launch { lyricAlpha.animateTo(1f, tween(180)) }
-                        } else {
-                            lyricAlpha.snapTo(1f)
-                        }
-                    } else {
-                        val anchor = layout.viewportStartOffset + topAnchorOffsetPx + keepAliveZonePx
-                        val delta = (target.offset - anchor).toFloat()
-                        if (delta.absoluteValue > 1f) {
-                            listState.scrollBy(delta)
+                        if (positioned) {
+                            lastFocusIndex = focusIndex
+                            manualScroll.onPlaybackPositioned()
                         }
                     }
-                    lastFocusIndex = focusIndex
-                    manualScroll.onPlaybackPositioned()
+                } finally {
+                    withContext(NonCancellable) { lyricAlpha.snapTo(1f) }
                 }
             }
 
@@ -642,8 +760,7 @@ fun KaraokeLyrics(
                                             onSeekTo(line.start.toLong())
                                         },
                                         onLinePressed = {
-                                            manualScroll.onLineSelected()
-                                            onSeekTo(line.start.toLong())
+                                            copyLineToClipboard(line)
                                         },
                                         blurRadius = targetBlurRadius,
                                         inactiveBrightness = rowInactiveBrightness,
@@ -697,14 +814,18 @@ fun KaraokeLyrics(
                                             onSeekTo(line.start.toLong())
                                         },
                                         onLinePressed = {
-                                            manualScroll.onLineSelected()
-                                            onSeekTo(line.start.toLong())
+                                            copyLineToClipboard(line)
                                         },
                                         blurRadius = targetBlurRadius,
                                         inactiveBrightness = rowInactiveBrightness,
                                         inactiveScale = settings.inactiveScale,
                                         blendMode = BlendMode.SrcOver,
                                     ) {
+                                        val syncedTransAlphaState = animateFloatAsState(
+                                            targetValue = if (isCurrentFocusLine) 0.72f else 0.44f,
+                                            animationSpec = tween(320),
+                                            label = "SyncedTransAlpha",
+                                        )
                                         Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -723,8 +844,11 @@ fun KaraokeLyrics(
                                                     Text(
                                                         text = trans,
                                                         style = translationStyle,
-                                                        color = Color.White.copy(alpha = 0.48f),
+                                                        color = Color.White,
                                                         textAlign = if (isLineRtl) TextAlign.End else TextAlign.Start,
+                                                        modifier = Modifier.graphicsLayer {
+                                                            alpha = syncedTransAlphaState.value
+                                                        },
                                                     )
                                                 }
                                             }
@@ -763,7 +887,7 @@ private fun PlayerLyricsLineItem(
     val scaleState = animateFloatAsState(
         targetValue = if (isFocused) 1f else inactiveScale,
         animationSpec = if (isFocused) {
-            tween(520, easing = LinearOutSlowInEasing)
+            tween(560, easing = LinearOutSlowInEasing)
         } else {
             tween(280, easing = EaseInOut)
         },
@@ -791,7 +915,8 @@ private fun PlayerLyricsLineItem(
                 val s = scaleState.value * pressScaleState.value
                 scaleX = s
                 scaleY = s
-                transformOrigin = TransformOrigin(if (isRightAligned) 1f else 0f, 0.5f)
+                // 底部基线锚点（对照参考软件）：聚焦放大像歌词从基线自然向上生长呼吸
+                transformOrigin = TransformOrigin(if (isRightAligned) 1f else 0f, 1f)
                 this.blendMode = blendMode
                 // 直接通过纯净离屏 Alpha 表达远近明暗（纯白字叠加任意流光背景，0 深灰发黑帧且零 ColorMatrix 开销）
                 compositingStrategy = CompositingStrategy.Offscreen
@@ -977,4 +1102,94 @@ internal fun lyricMotionBoundaries(lines: List<ISyncedLine>): List<Int> = buildS
 internal fun lyricMotionBoundaryIndex(boundaries: List<Int>, positionMs: Int): Int {
     val index = boundaries.binarySearch(positionMs)
     return if (index >= 0) index else -index - 2
+}
+
+internal fun isLyricLineVisible(
+    itemOffset: Int,
+    itemSize: Int,
+    viewportStart: Int,
+    viewportEnd: Int,
+    keepAliveZonePx: Int,
+): Boolean = itemSize > 0 &&
+    itemOffset + itemSize > viewportStart + keepAliveZonePx &&
+    itemOffset < viewportEnd - keepAliveZonePx
+
+internal fun shouldSnapLyricScroll(
+    lines: List<ISyncedLine>,
+    fromIndex: Int,
+    toIndex: Int,
+    visibleLineCount: Int,
+): Boolean {
+    if (visibleLineCount <= 0 || lines.isEmpty()) return false
+    val low = minOf(fromIndex, toIndex).coerceIn(0, lines.lastIndex)
+    val high = maxOf(fromIndex, toIndex).coerceIn(0, lines.lastIndex)
+    var remaining = visibleLineCount + 2
+    for (index in low until high) {
+        if (lines[index] !is KaraokeLine.AccompanimentKaraokeLine && --remaining == 0) return true
+    }
+    return false
+}
+
+internal suspend fun runInterruptibleLyricJump(
+    restoreVisibility: suspend () -> Unit,
+    jump: suspend () -> Boolean,
+): Boolean = coroutineScope {
+    var completed = false
+    launch {
+        try {
+            completed = jump()
+        } finally {
+            if (!completed) {
+                withContext(NonCancellable) { restoreVisibility() }
+            }
+        }
+    }.join()
+    completed
+}
+
+private fun hasVisibleTimedVocals(
+    lines: List<ISyncedLine>,
+    listState: LazyListState,
+    keepAliveZonePx: Int,
+    renderWindows: List<KaraokeRenderTimeWindow?>,
+    positionMs: Int,
+): Boolean {
+    val layout = listState.layoutInfo
+    return layout.visibleItemsInfo.any { item ->
+        isLyricLineVisible(
+            item.offset,
+            item.size,
+            layout.viewportStartOffset,
+            layout.viewportEndOffset,
+            keepAliveZonePx,
+        ) && (renderWindows.getOrNull(item.index)?.canChangeAt(positionMs)
+            ?: (lines.getOrNull(item.index)?.hasTimedVocals() == true))
+    }
+}
+
+internal fun formatCopyableLyricText(
+    line: ISyncedLine,
+    includeTranslation: Boolean,
+): String = when (line) {
+    is KaraokeLine -> buildString {
+        append(line.syllables.joinToString("") { it.content }.trim())
+        if (includeTranslation) {
+            line.translation?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                if (isNotEmpty()) append('\n')
+                append(it)
+            }
+        }
+    }
+
+    is SyncedLine -> buildString {
+        append(line.content.trim())
+        if (includeTranslation) {
+            line.translation?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                if (isNotEmpty()) append('\n')
+                append(it)
+            }
+        }
+    }
+
+    else -> ""
 }

@@ -107,6 +107,15 @@ internal object AlbumArtistJson {
         }
         if (songs.isEmpty() && name.isEmpty()) return null
 
+        val firstSongItem = data.optJSONArray("getSongInfo")?.optJSONObject(0)
+            ?: data.optJSONArray("list")?.optJSONObject(0)
+        val numericAlbumId = sequenceOf(
+            albumInfo.optLong("Falbum_id", 0L),
+            albumInfo.optLong("albumID", 0L),
+            firstSongItem?.optJSONObject("album")?.optLong("id", 0L) ?: 0L,
+            firstSongItem?.optLong("albumid", 0L) ?: 0L,
+        ).firstOrNull { it > 0L } ?: 0L
+
         return AlbumDetail(
             id = albummid,
             name = name,
@@ -116,7 +125,8 @@ internal object AlbumArtistJson {
             date = albumInfo.optString("Fpublic_time"),
             company = companyInfo?.optString("name").orEmpty(),
             desc = data.optJSONObject("getAlbumDesc")?.optString("Falbum_desc").orEmpty().trim(),
-            songs = songs
+            songs = songs,
+            numericAlbumId = numericAlbumId,
         )
     }
 

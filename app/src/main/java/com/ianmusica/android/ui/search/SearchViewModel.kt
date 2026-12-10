@@ -187,6 +187,13 @@ class SearchViewModel @Inject constructor(
         }
     }
 
+    fun removeSearchHistory(query: String) {
+        if (query.isBlank()) return
+        viewModelScope.launch {
+            appPreferences.removeSearchHistory(query)
+        }
+    }
+
     fun clearSearchHistory() {
         viewModelScope.launch {
             appPreferences.clearSearchHistory()

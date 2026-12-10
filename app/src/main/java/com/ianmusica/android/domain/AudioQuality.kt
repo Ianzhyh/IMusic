@@ -25,6 +25,13 @@ enum class AudioQuality(val label: String, val prefix: String, val ext: String, 
             MASTER,
         )
 
+        /**
+         * 返回严格低于 [current] 的下一档可用音质；已到最低档（LOWEST）时返回 null。
+         * 用于播放报错（解码失败、容器不支持或 CDN 403/404）时逐级自动降级重试。
+         */
+        fun nextLowerQuality(current: AudioQuality): AudioQuality? =
+            ALL_QUALITIES_DESC.firstOrNull { it.level < current.level }
+
         fun fromPrefKey(key: String?): AudioQuality = when (key) {
             "master" -> MASTER
             "atmos" -> ATMOS

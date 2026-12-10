@@ -85,6 +85,10 @@ class MusicPlayerViewModel @Inject constructor(
     private var insightSongmid: String = ""
     private var insightJob: Job? = null
 
+    /** 每首曲目在播放报错后已降级到的最高尝试音质，防止同一坏档位死循环；换歌或手动切换音质时清空。 */
+    private val qualityFallbackFloorBySongmid = mutableMapOf<String, AudioQuality>()
+    private var qualityFallbackJob: Job? = null
+
     /**
      * 按需加载当前歌曲的扩展资料（打开「歌曲信息 / 关联」抽屉时调用）。
      * 同一首歌只请求一次；换歌后旧结果立即清空，避免串歌。
@@ -293,6 +297,9 @@ class MusicPlayerViewModel @Inject constructor(
             val currentIndex = mediaController?.currentMediaItemIndex ?: 0
             val currentItem = queueManager.playlist.value.getOrNull(currentIndex)
             if (currentItem != null) {
+                // 切到新歌时清理上一首的音质降级记录，避免影响新曲目
+                qualityFallbackJob?.cancel()
+                qualityFallbackFloorBySongmid.keys.retainAll(setOf(currentItem.songmid))
                 viewModelScope.launch {
                     musicRepository.addRecentSong(currentItem)
                     musicRepository.incrementPlayCount(currentItem.songmid)
@@ -311,6 +318,7 @@ class MusicPlayerViewModel @Inject constructor(
         override fun onPlaybackStateChanged(playbackState: Int) {
             _uiState.update { it.copy(isBuffering = playbackState == Player.STATE_BUFFERING) }
             if (playbackState == Player.STATE_READY) {
+                errorHandler.resetSkipCounter()
                 updateState()
             }
             if (playbackState == Player.STATE_ENDED) {
@@ -331,26 +339,116 @@ class MusicPlayerViewModel @Inject constructor(
 
         override fun onPlayerError(error: PlaybackException) {
             android.util.Log.e("MusicPlayerVM", "Player error: ${error.errorCodeName} - ${error.message}", error)
-            val hasMore = mediaController?.hasNextMediaItem() == true
-            when (val action = errorHandler.handle(error, hasMore)) {
-                is PlaybackErrorHandler.Action.Retry -> {
-                    _uiState.update { it.copy(playbackError = action.message) }
-                    viewModelScope.launch {
-                        delay(action.delayMs)
-                        reloadCurrentTrack()
-                    }
+            val player = mediaController
+            val hasMore = player?.hasNextMediaItem() == true
+            val currentIndex = player?.currentMediaItemIndex ?: -1
+            val currentPlaylistItem = queueManager.playlist.value.getOrNull(currentIndex)
+            val currentMediaItem = player?.currentMediaItem
+            val songmid = currentMediaItem?.mediaId?.takeIf { it.isNotBlank() }
+                ?: currentPlaylistItem?.songmid.orEmpty()
+            val isLocalTrack = MediaUriResolver.isLocalUri(currentPlaylistItem?.streamUrl.orEmpty()) ||
+                songmid.startsWith("local_")
+
+            // 在线曲目遇到音质/解码/HTTP 不可用错误时，先自动逐级降级换音质重试，不再直接报错或跳歌
+            if (!isLocalTrack && songmid.isNotBlank() && errorHandler.shouldAttemptQualityFallback(error.errorCode)) {
+                val failedQuality = qualityFallbackFloorBySongmid[songmid]
+                    ?: streamUrlCacheRepository.getActualQuality(songmid)
+                    ?: AudioQuality.fromPrefKey(appPreferences.audioQualityStateFlow.value)
+                val nextQuality = AudioQuality.nextLowerQuality(failedQuality)
+                if (nextQuality != null) {
+                    val resumePos = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
+                    attemptQualityFallbackAndReload(
+                        songmid = songmid,
+                        mediaMid = currentPlaylistItem?.mediaMid,
+                        startQuality = nextQuality,
+                        resumePositionMs = resumePos,
+                        originalError = error,
+                        hasMore = hasMore,
+                    )
+                    return
                 }
-                is PlaybackErrorHandler.Action.SkipToNext -> {
-                    _uiState.update { it.copy(playbackError = action.message) }
-                    if (action.hasMore) {
-                        mediaController?.seekToNextMediaItem()
-                    }
+            }
+
+            dispatchPlaybackErrorAction(error, hasMore)
+        }
+    }
+
+    private fun dispatchPlaybackErrorAction(error: PlaybackException, hasMore: Boolean) {
+        when (val action = errorHandler.handle(error, hasMore)) {
+            is PlaybackErrorHandler.Action.Retry -> {
+                _uiState.update { it.copy(playbackError = action.message) }
+                viewModelScope.launch {
+                    delay(action.delayMs)
+                    reloadCurrentTrack(bypassCache = true)
                 }
-                is PlaybackErrorHandler.Action.Stop -> {
-                    _uiState.update { it.copy(playbackError = action.message) }
-                    mediaController?.stop()
-                    errorHandler.resetSkipCounter()
+            }
+            is PlaybackErrorHandler.Action.SkipToNext -> {
+                _uiState.update { it.copy(playbackError = action.message) }
+                if (action.hasMore) {
+                    mediaController?.seekToNextMediaItem()
                 }
+            }
+            is PlaybackErrorHandler.Action.Stop -> {
+                _uiState.update { it.copy(playbackError = action.message) }
+                mediaController?.stop()
+                errorHandler.resetSkipCounter()
+            }
+        }
+    }
+
+    private fun attemptQualityFallbackAndReload(
+        songmid: String,
+        mediaMid: String?,
+        startQuality: AudioQuality,
+        resumePositionMs: Long,
+        originalError: PlaybackException,
+        hasMore: Boolean,
+    ) {
+        qualityFallbackJob?.cancel()
+        qualityFallbackJob = viewModelScope.launch {
+            streamUrlCacheRepository.invalidateCache(songmid)
+            var candidate: AudioQuality? = startQuality
+            var resolvedUrl: String? = null
+            var resolvedQuality: AudioQuality = startQuality
+
+            while (candidate != null) {
+                qualityFallbackFloorBySongmid[songmid] = candidate
+                val url = streamUrlCacheRepository.getStreamUrl(
+                    songmid = songmid,
+                    mediaMid = mediaMid,
+                    maxQualityOverride = candidate,
+                    bypassCache = true,
+                )
+                if (!url.isNullOrBlank()) {
+                    resolvedUrl = url
+                    resolvedQuality = streamUrlCacheRepository.getActualQuality(songmid) ?: candidate
+                    // 记录实际落盘音质，确保若该档位仍播放失败，下次会严格低于它继续降级
+                    qualityFallbackFloorBySongmid[songmid] = resolvedQuality
+                    break
+                }
+                candidate = AudioQuality.nextLowerQuality(candidate)
+            }
+
+            val player = mediaController
+            val currentItem = player?.currentMediaItem
+            if (resolvedUrl != null && player != null && currentItem != null && currentItem.mediaId == songmid) {
+                val newItem = currentItem.buildUpon()
+                    .setUri(android.net.Uri.parse(resolvedUrl))
+                    .build()
+                player.replaceMediaItem(player.currentMediaItemIndex, newItem)
+                player.prepare()
+                if (resumePositionMs > 0L) player.seekTo(resumePositionMs)
+                player.playWhenReady = true
+                _uiState.update {
+                    it.copy(
+                        playbackError = null,
+                        audioQualityLabel = resolvedQuality.label,
+                    )
+                }
+                AppToastManager.show("当前音质不可用，已自动切换为 ${resolvedQuality.label}")
+            } else {
+                // 所有可降级音质均无可用流地址时，回退常规错误恢复（重试 / 跳下一首 / 停止）
+                dispatchPlaybackErrorAction(originalError, hasMore)
             }
         }
     }
@@ -460,20 +558,36 @@ class MusicPlayerViewModel @Inject constructor(
         positionTracker.setPosition(positionMs)
     }
 
-    fun reloadCurrentTrack() {
+    fun reloadCurrentTrack(
+        maxQualityOverride: AudioQuality? = null,
+        bypassCache: Boolean = true,
+    ) {
         val player = mediaController ?: return
         val pos = player.currentPosition
         val currentItem = player.currentMediaItem ?: return
         val songmid = currentItem.mediaId
+        val mediaMid = queueManager.playlist.value.getOrNull(player.currentMediaItemIndex)?.mediaMid
+        if (maxQualityOverride == null) {
+            qualityFallbackFloorBySongmid.remove(songmid)
+        }
 
         viewModelScope.launch {
-            val url = streamUrlCacheRepository.getStreamUrl(songmid) ?: return@launch
+            if (bypassCache) {
+                streamUrlCacheRepository.invalidateCache(songmid)
+            }
+            val url = streamUrlCacheRepository.getStreamUrl(
+                songmid = songmid,
+                mediaMid = mediaMid,
+                maxQualityOverride = maxQualityOverride,
+                bypassCache = bypassCache,
+            ) ?: return@launch
             val newItem = currentItem.buildUpon().setUri(android.net.Uri.parse(url)).build()
 
             player.replaceMediaItem(player.currentMediaItemIndex, newItem)
             player.prepare()
             player.seekTo(pos)
             player.playWhenReady = true
+            updateState()
         }
     }
 
@@ -511,6 +625,7 @@ class MusicPlayerViewModel @Inject constructor(
         albumName: String = "",
     ) {
         if (isDuplicatePlayRequest("song:$songmid")) return
+        qualityFallbackFloorBySongmid.remove(songmid)
         val player = mediaController
         if (player == null) {
             // 首帧后 500ms 内点播放：控制器还没连上，先把这次请求排队
@@ -599,6 +714,7 @@ class MusicPlayerViewModel @Inject constructor(
         // 防连点：首页横幅 / 「播放全部」连点两下会整份重建队列并重头播放
         val requestKey = "playlist:${items.size}:$startIndex:${items.getOrNull(startIndex)?.songmid.orEmpty()}"
         if (isDuplicatePlayRequest(requestKey)) return
+        qualityFallbackFloorBySongmid.clear()
         val player = mediaController
         if (player == null) {
             withController { playPlaylist(items, startIndex) }

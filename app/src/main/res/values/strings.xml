@@ -117,7 +117,7 @@
     <string name="toast_cookie_saved">Cookie 已保存</string>
     <string name="toast_cache_cleared">缓存已清除</string>
     <string name="toast_search_history_cleared">搜索历史已清除</string>
-    <string name="toast_already_latest">IMusic 已是最新版本 (1.0.0)</string>
+    <string name="toast_already_latest">IMusic 已是最新版本 (%1$s)</string>
 
     <!-- Settings -->
     <string name="settings_title">设置</string>
@@ -493,13 +493,13 @@
     <string name="account_login_benefit_desc">同步我喜欢、歌单、专辑与关注歌手，解锁个性推荐与臻品音质</string>
     <string name="account_login_primary_cta">登录 QQ 音乐</string>
     <string name="account_login_sync_short">同步 QQ 音乐</string>
-    <string name="account_last_sync_at">上次云同步：%1$s</string>
-    <string name="account_sync_now">立即同步云端曲库</string>
+    <string name="account_last_sync_at">上次同步：%1$s</string>
+    <string name="account_sync_now">立即同步</string>
     <string name="account_syncing">同步中…</string>
     <string name="account_switch">切换账号</string>
-    <string name="account_cloud_library_section">云端曲库概览</string>
-    <string name="account_cloud_created_playlists">云端自建歌单</string>
-    <string name="account_cloud_collected_playlists">云端收藏歌单</string>
+    <string name="account_cloud_library_section">我的曲库</string>
+    <string name="account_cloud_created_playlists">自建歌单</string>
+    <string name="account_cloud_collected_playlists">收藏歌单</string>
     <string name="account_sync_footer_hint">已登录状态下，点赞、新建或删除歌单将自动双向同步至 QQ 音乐云端。</string>
     <string name="account_logout">退出当前账号</string>
     <string name="account_logout_confirm_title">退出 QQ 音乐账号？</string>
@@ -578,7 +578,7 @@
     <string name="account_metric_favorites">我喜欢</string>
     <string name="account_metric_recent">最近播放</string>
     <string name="account_metric_playlists">歌单</string>
-    <string name="account_cloud_playlists_header">云端歌单 (%1$d)</string>
+    <string name="account_cloud_playlists_header">我的歌单 (%1$d)</string>
     <string name="account_open_settings">应用设置</string>
     <string name="settings_show_settings_tab">底栏显示「设置」</string>
     <string name="settings_show_settings_tab_desc">关闭后底栏仅保留首页、发现与资料库，可随时从顶栏进入设置</string>
@@ -589,7 +589,7 @@
     <string name="account_listen_rank_week">本周</string>
     <string name="account_listen_rank_month">本月</string>
     <string name="account_listen_rank_see_all">查看全部</string>
-    <string name="account_listen_rank_empty">暂无云端听歌排行数据，下拉可重新同步</string>
+    <string name="account_listen_rank_empty">暂无听歌排行数据，下拉可重新刷新</string>
     <string name="account_listen_count_times">%1$d 次</string>
     <string name="search_popular_recommendations">热门推荐</string>
     <string name="search_browse_categories">浏览类别</string>
@@ -677,4 +677,59 @@
     <string name="tablet_player_queue">待播清单</string>
     <string name="tablet_player_not_playing">未在播放</string>
     <string name="tablet_player_close_panel">收起右侧面板</string>
+    <!-- Account Center Extended Insights, VIP Meta & Dislike Management -->
+    <string name="account_vip_expire_date">有效期至 %1$s</string>
+    <string name="account_cloud_quota_footer">云端歌单上限 %1$d 个 · 单歌单上限 %2$d 首。已登录状态下，点赞、新建或删除歌单将自动双向同步至 QQ 音乐云端。</string>
+    <string name="account_credential_expired_title">登录凭证已失效</string>
+    <string name="account_credential_expired_desc">重新登录后可继续同步云端曲库与会员权益</string>
+    <string name="account_relogin_action">重新登录</string>
+    <string name="account_sound_power_section">听歌成就</string>
+    <string name="account_sound_power_value">音响力 %1$s</string>
+    <string name="account_sound_power_boost">超会加速</string>
+    <string name="account_sound_power_max_level">已达最高等级</string>
+    <string name="account_sound_power_next_progress">距下一级还差 %1$s</string>
+    <string name="account_today_listen_seconds">今日已听 %1$d 秒</string>
+    <string name="account_today_listen_minutes">今日已听 %1$d 分钟</string>
+    <string name="account_today_listen_hours_minutes">今日已听 %1$d 小时 %2$d 分</string>
+    <string name="account_today_listen_hours">今日已听 %1$d 小时</string>
+    <string name="account_medals_title">听歌勋章</string>
+    <string name="account_medals_count">%1$d 枚</string>
+    <string name="account_music_gene_section">音乐基因</string>
+    <string name="account_music_gene_tags_title">常听风格与偏好</string>
+    <string name="account_dislike_entry_title">不喜欢的内容</string>
+    <string name="account_dislike_title">不喜欢的内容</string>
+    <string name="account_dislike_tab_songs">歌曲</string>
+    <string name="account_dislike_tab_artists">歌手</string>
+    <string name="account_dislike_tab_styles">风格</string>
+    <string name="account_dislike_remove">移除</string>
+    <string name="account_dislike_clear_all">清空</string>
+    <string name="account_dislike_clear_confirm_title">清空全部不喜欢歌曲？</string>
+    <string name="account_dislike_clear_confirm_msg">清空后这些歌曲将恢复参与个性推荐，歌手与风格屏蔽不受影响。</string>
+    <string name="account_dislike_empty_songs_title">暂无不喜欢的歌曲</string>
+    <string name="account_dislike_empty_songs_hint">标记为不喜欢的单曲会显示在这里，下拉可刷新云端列表</string>
+    <string name="account_dislike_empty_artists_title">暂无不喜欢的歌手</string>
+    <string name="account_dislike_empty_artists_hint">屏蔽推荐的歌手会显示在这里，随时可以移出恢复推荐</string>
+    <string name="account_dislike_empty_styles_title">暂无不喜欢的风格</string>
+    <string name="account_dislike_empty_styles_hint">屏蔽的曲风标签会显示在这里，下拉可刷新云端记录</string>
+    <string name="account_dislike_footer_hint">不喜欢列表与 QQ 音乐云端同步，列表内的歌曲、歌手与风格将减少在个性推荐中出现。</string>
+    <string name="track_dislike">不喜欢 / 减少推荐</string>
+    <!-- Unified Local & Downloads Library + Lyric Copy -->
+    <string name="offline_merged_title">本地与下载</string>
+    <string name="offline_tab_all">全部</string>
+    <string name="offline_tab_downloaded">已下载</string>
+    <string name="offline_tab_local">本地歌曲</string>
+    <string name="offline_summary_all">%1$d 首歌曲 · 已下载 %2$s</string>
+    <string name="offline_summary_count_only">共 %1$d 首本地歌曲</string>
+    <string name="offline_source_local">本地音频</string>
+    <string name="offline_rescan_local">重新扫描本地音乐</string>
+    <string name="offline_local_permission_inline_title">读取设备本地音频</string>
+    <string name="offline_local_permission_inline_desc">授权后将设备中的本地歌曲一并整合到此页面</string>
+    <string name="offline_empty_all_title">暂无本地与下载歌曲</string>
+    <string name="offline_empty_all_hint">在任意歌曲或播放器「···」菜单中选择下载，或授权扫描设备本地音频</string>
+    <string name="lyric_copied_toast">已复制歌词</string>
+    <string name="account_insights_loading">正在加载听歌成就与音乐基因…</string>
+    <string name="lib_playlists_created_full">自建歌单</string>
+    <string name="lib_playlists_collected_full">收藏歌单</string>
+    <string name="playback_quality_fallback_toast">当前音质不可用，已自动切换为 %1$s</string>
+    <string name="search_history_delete_item">删除此条搜索历史</string>
 </resources>

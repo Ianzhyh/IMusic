@@ -44,20 +44,38 @@ class StreamUrlCacheRepository @Inject constructor(
 
     fun getActualQuality(songmid: String): AudioQuality? = actualQualityBySongmid[songmid]
 
-    suspend fun getStreamUrl(songmid: String, mediaMid: String? = null): String? {
-        val currentQuality = prefs.audioQualityStateFlow.value
+    /** 播放失败或音质降级前清除该曲目的流地址缓存，避免重试命中同一条坏链接。 */
+    suspend fun invalidateCache(songmid: String) {
+        if (songmid.isBlank()) return
+        actualQualityBySongmid.remove(songmid)
+        runCatching { dao.deleteStreamUrlCacheForSong(songmid) }
+    }
+
+    suspend fun getStreamUrl(
+        songmid: String,
+        mediaMid: String? = null,
+        maxQualityOverride: AudioQuality? = null,
+        bypassCache: Boolean = false,
+    ): String? {
+        val cacheQualityKey = maxQualityOverride?.prefKey ?: prefs.audioQualityStateFlow.value
         val effectiveMediaMid = mediaMid ?: songmid
-        val cached = dao.getStreamUrlCache(songmid, effectiveMediaMid, currentQuality)
         var url: String? = null
-        if (cached != null) {
-            val ageMs = System.currentTimeMillis() - cached.fetchedAt
-            if (ageMs < STREAM_URL_CACHE_TTL_MS) {
-                url = cached.url
+        if (!bypassCache && maxQualityOverride == null) {
+            val cached = dao.getStreamUrlCache(songmid, effectiveMediaMid, cacheQualityKey)
+            if (cached != null) {
+                val ageMs = System.currentTimeMillis() - cached.fetchedAt
+                if (ageMs < STREAM_URL_CACHE_TTL_MS) {
+                    url = cached.url
+                }
             }
         }
 
         if (url == null) {
-            val result: StreamResult = streamProtocol.getStreamUrl(songmid, mediaMid)
+            val result: StreamResult = streamProtocol.getStreamUrl(
+                songmid = songmid,
+                mediaMid = mediaMid,
+                maxQualityOverride = maxQualityOverride,
+            )
             url = result.url
             val actualQuality = AudioQuality.fromStreamUrl(url) ?: result.quality
             actualQualityBySongmid[songmid] = actualQuality
@@ -69,14 +87,14 @@ class StreamUrlCacheRepository @Inject constructor(
                         songmid = songmid,
                         mediaMid = effectiveMediaMid,
                         url = url,
-                        quality = currentQuality,
+                        quality = cacheQualityKey,
                         fetchedAt = System.currentTimeMillis()
                     )
                 )
             }
         } else {
             // 缓存命中：优先从缓存流地址文件名前缀解析真实落盘音质，再回退到 prefKey 映射
-            val actualQuality = AudioQuality.fromStreamUrl(url) ?: AudioQuality.fromPrefKey(currentQuality)
+            val actualQuality = AudioQuality.fromStreamUrl(url) ?: AudioQuality.fromPrefKey(cacheQualityKey)
             actualQualityBySongmid[songmid] = actualQuality
             _currentActualQuality.value = actualQuality
             _qualityUpdates.tryEmit(songmid to actualQuality)

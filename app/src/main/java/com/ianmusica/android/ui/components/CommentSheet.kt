@@ -81,6 +81,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -107,6 +108,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.compose.SubcomposeAsyncImage
+import coil.request.ImageRequest
 import com.ianmusica.android.ui.components.IanAsyncImage
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.Comment
@@ -379,6 +381,7 @@ fun CommentSheet(
                                     replies = s.replies,
                                     loadingReplies = s.loadingReplies,
                                     repliesHasMore = s.repliesHasMore,
+                                    collapsedReplyIds = s.collapsedReplyIds,
                                     replyErrors = s.replyErrors,
                                     sheetBackdrop = sheetBackdrop,
                                     onLoadMore = { viewModel.loadMore(songmid) },
@@ -729,6 +732,7 @@ private fun CommentList(
     replies: Map<String, List<Comment>> = emptyMap(),
     loadingReplies: Set<String> = emptySet(),
     repliesHasMore: Set<String> = emptySet(),
+    collapsedReplyIds: Set<String> = emptySet(),
     replyErrors: Map<String, String> = emptyMap(),
     sheetBackdrop: Backdrop,
     onLoadMore: () -> Unit,
@@ -760,9 +764,11 @@ private fun CommentList(
         ),
     ) {
         comments.forEachIndexed { index, comment ->
-            val expandedList = replies[comment.id]
-            val isExpanded = expandedList != null
-            val displayReplies = if (isExpanded) expandedList else comment.previewReplies
+            val cachedReplies = replies[comment.id]
+            // 展开态由 collapsedReplyIds 决定：收起时保留缓存（replies 仍在），
+            // 所以不能再用「replies 里有 key」推断是否展开。
+            val isExpanded = cachedReplies != null && comment.id !in collapsedReplyIds
+            val displayReplies = if (isExpanded) cachedReplies!! else comment.previewReplies
             val hasMoreReplies = isExpanded && comment.id in repliesHasMore
             val isLoadingReplies = comment.id in loadingReplies
 
@@ -1181,6 +1187,7 @@ private fun CommentAvatar(
             .homeArtworkBorder(CircleShape),
         contentAlignment = Alignment.Center,
     ) {
+        // 首字母 / 占位图标永远垫底
         if (initial.isNotEmpty()) {
             Text(
                 text = initial,
@@ -1198,8 +1205,15 @@ private fun CommentAvatar(
             )
         }
         if (avatarUrl.isNotBlank()) {
-            IanAsyncImage(
-                model = avatarUrl,
+            // 头像图片盖在首字母之上。
+            // 关键：不能用 IanAsyncImage —— 它的 loading/error 槽画不透明圆形弧线，
+            // 会把底下的首字母和「已加载好的图」都盖住，表现就是折叠态只看到转圈、点展开才出头像。
+            // 这里用 AsyncImage（无 loading 槽 → 加载中完全透明，露出底层首字母）+ Crossfade 淡入。
+            AsyncImage(
+                model = ImageRequest.Builder(LocalContext.current)
+                    .data(avatarUrl)
+                    .crossfade(180)
+                    .build(),
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,

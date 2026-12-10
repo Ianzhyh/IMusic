@@ -160,7 +160,6 @@ fun SettingsPage(
     val cookieSavedToast = stringResource(R.string.toast_cookie_saved)
     val cacheClearedToast = stringResource(R.string.toast_cache_cleared)
     val searchHistoryClearedToast = stringResource(R.string.toast_search_history_cleared)
-    val alreadyLatestToast = stringResource(R.string.toast_already_latest)
     val easterEggNoUpdateClicked = stringResource(R.string.easter_egg_no_update_clicked)
     val easterEggNoUpdateRemaining = stringResource(R.string.easter_egg_no_update_remaining)
     val backText = stringResource(R.string.action_back)
@@ -247,6 +246,10 @@ fun SettingsPage(
     // 这里只负责触发检查；弹窗由 MainScreen 统一渲染，避免双弹窗
     val updateViewModel: AppUpdateViewModel = hiltViewModel()
     val updateState by updateViewModel.state.collectAsStateWithLifecycle()
+    val alreadyLatestToast = stringResource(
+        R.string.toast_already_latest,
+        updateViewModel.currentVersionName,
+    )
     // 检查到「已是最新」时用 Toast 提示（弹窗只留给有新版 / 失败）
     LaunchedEffect(updateState) {
         if (updateState is com.ianmusica.android.update.UpdateUiState.UpToDate) {

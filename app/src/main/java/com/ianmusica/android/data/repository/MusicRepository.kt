@@ -21,6 +21,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import com.ianmusica.android.domain.PlaylistCard
+import com.ianmusica.android.domain.TimedSongMid
+import com.ianmusica.android.domain.UnifiedPlaylistMerger
 
 import com.ianmusica.android.data.local.MusicDao
 import com.ianmusica.android.data.local.PendingLikeSyncEntity
@@ -131,8 +133,16 @@ class MusicRepository @Inject constructor(
         }
     }
 
-    /** 将云端最近播放合并到本地历史缓存（云端按最新优先，分批事务落库，支持 2500+ 首无压力）。 */
-    suspend fun mergeRecentSongs(items: List<PlaylistItem>) {
+    /**
+     * 将云端最近播放合并到本地历史缓存（按真实最新播放时间降序合并，确保云端与本地始终以最新数据为准）。
+     *
+     * @param items 云端最近播放（最新在前）
+     * @param timestampsMs 可选的云端真实播放时间戳（毫秒，key=songmid），用于与本地 `addedAt` 精确比新
+     */
+    suspend fun mergeRecentSongs(
+        items: List<PlaylistItem>,
+        timestampsMs: Map<String, Long> = emptyMap(),
+    ) {
         if (items.isEmpty()) return
         initJob.join()
         val id = _recentPlaylistId.value
@@ -140,23 +150,43 @@ class MusicRepository @Inject constructor(
             val cloudClean = items.filter { it.songmid.isNotBlank() }.distinctBy { it.songmid }
             if (cloudClean.isEmpty()) return@withTransaction
             cloudClean.chunked(SQLITE_BATCH_SIZE).forEach { chunk ->
-                dao.insertSongsIfAbsent(chunk.map { it.toEntity() })
+                dao.insertSongsIfAbsent(
+                    chunk.map { item ->
+                        val ts = timestampsMs[item.songmid]?.takeIf { it > 0L } ?: 0L
+                        item.toEntity(addedAt = ts)
+                    },
+                )
+            }
+            if (timestampsMs.isNotEmpty()) {
+                for ((mid, ts) in timestampsMs) {
+                    if (mid.isNotBlank() && ts > 0L) {
+                        dao.updateSongTimestampAtLeast(mid, ts)
+                    }
+                }
             }
 
-            // 本地已有历史按「最新在前」展开，与云端最新在前合并去重，再反转为 position 升序分批落库
-            val localNewestFirst = dao.getSongsInPlaylist(id).map { it.songmid }.reversed()
-            val mergedNewestFirst = LinkedHashSet<String>(minOf(cloudClean.size + localNewestFirst.size, MAX_RECENT_SONGS))
-            for (mid in cloudClean.map { it.songmid }) {
-                if (mergedNewestFirst.size >= MAX_RECENT_SONGS) break
-                mergedNewestFirst.add(mid)
+            // 本地已有历史按「最新在前」展开，携带本地真实时间戳与云端最新时间合并排序
+            val localNewestFirst = dao.getSongsInPlaylist(id).reversed()
+            val cloudTimed = cloudClean.map { item ->
+                TimedSongMid(
+                    songmid = item.songmid,
+                    timestampMs = timestampsMs[item.songmid] ?: 0L,
+                )
             }
-            for (mid in localNewestFirst) {
-                if (mergedNewestFirst.size >= MAX_RECENT_SONGS) break
-                mergedNewestFirst.add(mid)
+            val localTimed = localNewestFirst.map { entity ->
+                TimedSongMid(
+                    songmid = entity.songmid,
+                    timestampMs = entity.addedAt,
+                )
             }
+            val mergedNewestFirst = UnifiedPlaylistMerger.mergeRecentByNewestTimestamp(
+                cloudEntries = cloudTimed,
+                localEntries = localTimed,
+                maxCount = MAX_RECENT_SONGS,
+            )
 
             dao.clearPlaylist(id)
-            val oldestFirst = mergedNewestFirst.toList().reversed()
+            val oldestFirst = mergedNewestFirst.reversed()
             oldestFirst.chunked(SQLITE_BATCH_SIZE).forEachIndexed { chunkIdx, chunk ->
                 val offset = chunkIdx * SQLITE_BATCH_SIZE
                 dao.insertPlaylistSongCrossRefs(
@@ -171,9 +201,11 @@ class MusicRepository @Inject constructor(
     suspend fun addRecentSong(item: PlaylistItem) {
         initJob.join()
         val id = _recentPlaylistId.value
+        val now = System.currentTimeMillis()
 
         db.withTransaction {
-            dao.insertSongIfAbsent(item.toEntity())
+            dao.insertSongIfAbsent(item.toEntity(addedAt = now))
+            dao.updateSongTimestampAtLeast(item.songmid, now)
             val remaining = dao.getSongsInPlaylist(id)
                 .map { it.songmid }
                 .filter { it != item.songmid }
@@ -337,11 +369,12 @@ class MusicRepository @Inject constructor(
         playCount = playCount
     )
 
-    private fun PlaylistItem.toEntity() = SongEntity(
+    private fun PlaylistItem.toEntity(addedAt: Long = System.currentTimeMillis()) = SongEntity(
         songmid = songmid,
         title = title,
         artist = artist,
-        albumUrl = albumUrl
+        albumUrl = albumUrl,
+        addedAt = addedAt,
     )
 
     suspend fun incrementPlayCount(songmid: String) {
@@ -385,6 +418,8 @@ class MusicRepository @Inject constructor(
         id = playlist.id,
         name = playlist.name,
         coverUrl = coverUrl ?: "",
-        songCount = songs.size
+        songCount = songs.size,
+        cloudDirId = playlist.cloudDirId,
+        cloudDissId = playlist.cloudDissId,
     )
 }

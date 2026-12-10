@@ -68,6 +68,7 @@ import com.ianmusica.android.domain.CloudArtist
 import com.ianmusica.android.domain.CloudPlaylist
 import com.ianmusica.android.domain.PlaylistCard
 import com.ianmusica.android.domain.PlaylistItem
+import com.ianmusica.android.domain.UnifiedPlaylistMerger
 import com.ianmusica.android.domain.Song
 import com.ianmusica.android.ui.components.IanAsyncImage
 import com.ianmusica.android.ui.components.AppToastManager
@@ -143,7 +144,7 @@ private sealed interface GalleryTile {
                 if (isNotEmpty()) append(" · ")
                 append(playlist.creatorName)
             } else if (isEmpty()) {
-                append(if (playlist.isOwned) "云端自建" else "云端收藏")
+                append(if (playlist.isOwned) "自建歌单" else "收藏歌单")
             }
         }
         override val coverUrl: String = playlist.coverUrl
@@ -277,13 +278,11 @@ fun LibraryPage(
         localMusicViewModel.onPermissionResult(isGranted)
         if (isGranted) localMusicViewModel.load()
     }
-    LifecycleResumeEffect(localPermission, openedSection) {
-        if (openedSection == LibrarySection.LOCAL) {
-            val has = ContextCompat.checkSelfPermission(context, localPermission) ==
-                android.content.pm.PackageManager.PERMISSION_GRANTED
-            localMusicViewModel.onPermissionResult(has)
-            if (has) localMusicViewModel.load()
-        }
+    LifecycleResumeEffect(localPermission) {
+        val has = ContextCompat.checkSelfPermission(context, localPermission) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        localMusicViewModel.onPermissionResult(has)
+        if (has && localSongs.isEmpty()) localMusicViewModel.load()
         onPauseOrDispose {}
     }
 
@@ -294,7 +293,21 @@ fun LibraryPage(
     val cancelLabel = stringResource(R.string.action_cancel)
     val backLabel = stringResource(R.string.action_back)
 
-    val totalPlaylistsCount = customPlaylists.size + cloudCreatedPlaylists.size + cloudCollectedPlaylists.size
+    val isLoggedIn = userProfile != null
+    val unifiedPlaylists = remember(
+        isLoggedIn,
+        customPlaylists,
+        cloudCreatedPlaylists,
+        cloudCollectedPlaylists,
+    ) {
+        UnifiedPlaylistMerger.resolveVisiblePlaylists(
+            isLoggedIn = isLoggedIn,
+            localPlaylists = customPlaylists,
+            cloudCreated = cloudCreatedPlaylists,
+            cloudCollected = cloudCollectedPlaylists,
+        )
+    }
+    val totalPlaylistsCount = unifiedPlaylists.totalCount
 
     IosPushAnimatedContent(
         targetState = openedSection,
@@ -306,15 +319,13 @@ fun LibraryPage(
         if (activeSection == null) {
             // ── Level 1: Apple Music 风格清晰类目层级 + 最近添加双列封面画廊 ──
             val galleryTiles = remember(
-                cloudCreatedPlaylists,
-                cloudCollectedPlaylists,
-                customPlaylists,
+                unifiedPlaylists,
                 cloudAlbums,
             ) {
                 buildList<GalleryTile> {
-                    cloudCreatedPlaylists.forEach { add(GalleryTile.CloudPl(it)) }
-                    customPlaylists.forEach { add(GalleryTile.LocalPlaylist(it)) }
-                    cloudCollectedPlaylists.forEach { add(GalleryTile.CloudPl(it)) }
+                    unifiedPlaylists.createdCloud.forEach { add(GalleryTile.CloudPl(it)) }
+                    unifiedPlaylists.unmergedLocal.forEach { add(GalleryTile.LocalPlaylist(it)) }
+                    unifiedPlaylists.collectedCloud.forEach { add(GalleryTile.CloudPl(it)) }
                     if (size < 4) {
                         cloudAlbums.take(4).forEach { add(GalleryTile.Album(it)) }
                     }
@@ -357,16 +368,9 @@ fun LibraryPage(
                     onClick = { openSection(LibrarySection.RECENT) },
                 ),
                 LibraryCategoryItem(
-                    title = stringResource(R.string.lib_local),
-                    systemName = "iphone.gen3",
-                    count = localSongs.size,
-                    iconTint = colors.accent,
-                    onClick = { openSection(LibrarySection.LOCAL) },
-                ),
-                LibraryCategoryItem(
-                    title = stringResource(R.string.downloads_title),
+                    title = stringResource(R.string.offline_merged_title),
                     systemName = "arrow.down.circle",
-                    count = downloadedCount,
+                    count = downloadedCount + localSongs.size,
                     iconTint = colors.accent,
                     onClick = onNavigateToDownloads,
                 ),
@@ -798,9 +802,9 @@ fun LibraryPage(
                         )
 
                         LibrarySection.PLAYLISTS -> unifiedPlaylistsItems(
-                            customPlaylists = customPlaylists,
-                            cloudCreated = cloudCreatedPlaylists,
-                            cloudCollected = cloudCollectedPlaylists,
+                            customPlaylists = unifiedPlaylists.unmergedLocal,
+                            cloudCreated = unifiedPlaylists.createdCloud,
+                            cloudCollected = unifiedPlaylists.collectedCloud,
                             filterTab = playlistFilterTab,
                             onFilterTabChange = { playlistFilterTab = it },
                             query = trimmedQuery,
@@ -1184,24 +1188,6 @@ private fun LibraryArtworkTile(
                 )
             }
 
-            if (tile.isCloud) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(8.dp)
-                        .clip(Capsule())
-                        .background(Color.Black.copy(alpha = 0.45f))
-                        .padding(horizontal = 7.dp, vertical = 3.dp),
-                ) {
-                    SfIcon(
-                        systemName = "icloud.fill",
-                        contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.92f),
-                        size = 11.dp,
-                    )
-                }
-            }
-
             if (onDelete != null) {
                 Box(
                     modifier = Modifier
@@ -1499,7 +1485,7 @@ private fun LazyListScope.cloudArtistsItems(
                     modifier = Modifier
                         .size(54.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .background(colors.secondaryContent.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
                         .homeArtworkBorder(CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {

@@ -36,7 +36,9 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.ianmusica.android.ui.components.IanAsyncImage
 import com.ianmusica.android.R
+import com.ianmusica.android.domain.CloudPlaylist
 import com.ianmusica.android.domain.PlaylistCard
+import com.ianmusica.android.domain.UnifiedPlaylistMerger
 import com.kyant.capsule.ContinuousRoundedRectangle
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassColors
@@ -50,8 +52,16 @@ import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
 import io.github.neoruaa.glasmio.ui.GlasmioListRow
 import io.github.neoruaa.glasmio.ui.rememberGlasmioSheetState
 
+private data class AddToPlaylistEntry(
+    val title: String,
+    val coverUrl: String,
+    val songCount: Int,
+    val onSelect: () -> Unit,
+)
+
 /**
  * 添加歌曲到歌单弹窗（基于 [GlasmioBottomSheet] + [GlasmioAlertDialog]）。
+ * 登录态无缝展示统一自建歌单（自动去重本地副本）；未登录态展示本地自建歌单。
  */
 @Composable
 fun AddToPlaylistDialog(
@@ -59,6 +69,9 @@ fun AddToPlaylistDialog(
     onDismiss: () -> Unit,
     onPlaylistSelected: (Long) -> Unit,
     onCreatePlaylist: ((String) -> Unit)? = null,
+    cloudPlaylists: List<CloudPlaylist> = emptyList(),
+    isLoggedIn: Boolean = false,
+    onCloudPlaylistSelected: ((CloudPlaylist) -> Unit)? = null,
 ) {
     val sheetState = rememberGlasmioSheetState(skipPartiallyExpanded = true)
     val colors = LocalGlassColors.current
@@ -66,6 +79,38 @@ fun AddToPlaylistDialog(
     var newName by remember { mutableStateOf(TextFieldValue("")) }
 
     val sheetTitle = stringResource(R.string.player_add_to_playlist)
+    val unified = remember(isLoggedIn, playlists, cloudPlaylists) {
+        UnifiedPlaylistMerger.resolveVisiblePlaylists(
+            isLoggedIn = isLoggedIn && onCloudPlaylistSelected != null,
+            localPlaylists = playlists,
+            cloudCreated = cloudPlaylists.filter { it.isOwned && it.dirId > 0 },
+            cloudCollected = emptyList(),
+        )
+    }
+    val entries = remember(unified, onPlaylistSelected, onCloudPlaylistSelected) {
+        buildList {
+            unified.createdCloud.forEach { cloud ->
+                add(
+                    AddToPlaylistEntry(
+                        title = cloud.title,
+                        coverUrl = cloud.coverUrl,
+                        songCount = cloud.songCount,
+                        onSelect = { onCloudPlaylistSelected?.invoke(cloud) },
+                    ),
+                )
+            }
+            unified.unmergedLocal.forEach { local ->
+                add(
+                    AddToPlaylistEntry(
+                        title = local.name,
+                        coverUrl = local.coverUrl,
+                        songCount = local.songCount,
+                        onSelect = { onPlaylistSelected(local.id) },
+                    ),
+                )
+            }
+        }
+    }
 
     IanBottomSheet(
         onDismissRequest = onDismiss,
@@ -105,7 +150,7 @@ fun AddToPlaylistDialog(
                 Spacer(Modifier.height(12.dp))
             }
 
-            if (playlists.isEmpty()) {
+            if (entries.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -120,15 +165,17 @@ fun AddToPlaylistDialog(
                 }
             } else {
                 GlasmioGroupedList {
-                    playlists.forEachIndexed { index, item ->
+                    entries.forEachIndexed { index, entry ->
                         PlaylistOptionRow(
-                            item = item,
+                            title = entry.title,
+                            coverUrl = entry.coverUrl,
+                            songCount = entry.songCount,
                             onSelect = {
-                                onPlaylistSelected(item.id)
+                                entry.onSelect()
                                 onDismiss()
                             },
                         )
-                        if (index < playlists.lastIndex) {
+                        if (index < entries.lastIndex) {
                             HorizontalDivider(
                                 modifier = Modifier.padding(horizontal = 16.dp),
                                 thickness = 0.5.dp,
@@ -182,7 +229,9 @@ fun AddToPlaylistDialog(
 
 @Composable
 private fun PlaylistOptionRow(
-    item: PlaylistCard,
+    title: String,
+    coverUrl: String,
+    songCount: Int,
     onSelect: () -> Unit,
 ) {
     val colors = LocalGlassColors.current
@@ -208,9 +257,9 @@ private fun PlaylistOptionRow(
                 tint = colors.secondaryContent.copy(alpha = 0.6f),
                 size = 20.dp,
             )
-            if (item.coverUrl.isNotEmpty()) {
+            if (coverUrl.isNotEmpty()) {
                 IanAsyncImage(
-                    model = item.coverUrl,
+                    model = coverUrl,
                     contentDescription = null,
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop,
@@ -220,7 +269,7 @@ private fun PlaylistOptionRow(
         Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = item.name,
+                text = title,
                 style = IosTypography.body,
                 fontWeight = FontWeight.Medium,
                 color = colors.content,
@@ -228,7 +277,7 @@ private fun PlaylistOptionRow(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = stringResource(R.string.song_count_format, item.songCount),
+                text = stringResource(R.string.song_count_format, songCount),
                 style = IosTypography.caption1,
                 color = colors.secondaryContent,
             )

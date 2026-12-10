@@ -115,16 +115,18 @@ class QQMusicJsonParser @Inject constructor(
         return match?.groupValues?.get(1).orEmpty()
     }
 
-    /** Android 客户端公参（手机验证码发送/登录等仅 Android 通道支持的接口必须使用）。 */
+    /** Android 客户端公参（手机验证码发送/登录、音响力/勋章/音乐基因等 Android 通道接口使用）。 */
     fun buildAndroidCommJson(
         tmeLoginMethod: Int? = null,
         tmeLoginType: Int? = null,
+        cv: Int = 13020508,
     ): JSONObject = buildCommJson(
         ct = 11,
-        cv = 13020508,
+        cv = cv,
         tmeLoginMethod = tmeLoginMethod,
         tmeLoginTypeOverride = tmeLoginType,
     ).apply {
+        put("v", cv)
         put("tmeAppID", "qqmusic")
         put("QIMEI36", "8888888888888888")
     }

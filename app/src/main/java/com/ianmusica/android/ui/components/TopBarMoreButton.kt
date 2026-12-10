@@ -377,7 +377,7 @@ fun TopBarPillMoreMenuSlot(
             backdrop = menuBackdrop,
         )
         GlasmioMenuItem(
-            title = stringResource(R.string.downloads_title),
+            title = stringResource(R.string.offline_merged_title),
             onClick = { fastDismissClose = true; close(); onNavigateToDownloads() },
             systemName = "arrow.down.circle",
             backdrop = menuBackdrop,
@@ -574,7 +574,7 @@ fun TopBarMoreButton(
             backdrop = menuBackdrop,
         )
         GlasmioMenuItem(
-            title = stringResource(R.string.downloads_title),
+            title = stringResource(R.string.offline_merged_title),
             onClick = { fastDismissClose = true; close(); onNavigateToDownloads() },
             systemName = "arrow.down.circle",
             backdrop = menuBackdrop,

@@ -44,8 +44,6 @@ internal object CommentJson {
             .ifEmpty { c.optString("AvatarUrl", "") }
             .ifEmpty { c.optString("HeadUrl", "") }
             .ifEmpty { c.optString("avatarurl", "") }
-            // 楼中楼预览回复（主评论随包下发的 Replies）用的是 Encuin / Uin + 独立头像字段，
-            // 与展开后 GetReplyCommentList 的 Avatar 不同名；不兜底的话折叠态只显示首字母圆圈。
             .ifEmpty { c.optString("EncAvatar", "") }
             .ifEmpty { c.optString("ReplyAvatar", "") }
             .ifEmpty { c.optString("UserAvatar", "") }
@@ -173,14 +171,26 @@ internal object CommentJson {
 
         val cmId = c.optString("CmId").ifEmpty { c.optString("CommentId") }
 
-        val previewArr = c.optJSONArray("Replies")
-            ?: c.optJSONArray("SubComments")
-            ?: c.optJSONArray("PreviewReplies")
-            ?: c.optJSONArray("ReplyList")
-            ?: c.optJSONArray("SubCmListV1")
+        // 注意：**必须取第一个非空数组**，不能用 `?:` 链。
+        // 实测主评论同时带 `SubComments`（空数组）与 `SubCmListV1`（真正的预览回复），
+        // `?:` 会因 `SubComments` 非 null 而短路，导致预览回复永远是空列表 ——
+        // 表现就是折叠态既没有头像、也看不到回复摘要。
+        val previewArr = listOf("Replies", "SubComments", "PreviewReplies", "ReplyList", "SubCmListV1")
+            .asSequence()
+            .mapNotNull { c.optJSONArray(it) }
+            .firstOrNull { it.length() > 0 }
         val previews = if (previewArr != null) {
             (0 until previewArr.length()).mapNotNull { idx ->
-                previewArr.optJSONObject(idx)?.let { parseMusicuCommentObject(it) }
+                previewArr.optJSONObject(idx)?.let { sub ->
+                    // 临时诊断：预览回复子项的完整字段值（排查完删掉）
+                    android.util.Log.i(
+                        "CommentSubDiag",
+                        "nick=${sub.optString("Nick")} " +
+                            "Avatar='${sub.optString("Avatar")}' " +
+                            "keys=${sub.keys().asSequence().toList()}",
+                    )
+                    parseMusicuCommentObject(sub)
+                }
             }
         } else {
             emptyList()
@@ -193,6 +203,18 @@ internal object CommentJson {
             c.optInt("CommentReplyCnt", 0),
             previews.size,
         )
+        // 临时诊断：主评论的回复相关数组到底是什么状态（排查完删掉）
+        if (replyCount > 0) {
+            android.util.Log.i(
+                "CommentDiag",
+                "cmId=$cmId nick=${c.optString("Nick")} replyCount=$replyCount previews=${previews.size} " +
+                    "arrays=" + listOf("Replies", "SubComments", "PreviewReplies", "ReplyList", "SubCmListV1")
+                    .joinToString { k ->
+                        val a = c.optJSONArray(k)
+                        "$k=${if (a == null) "null" else a.length().toString()}"
+                    },
+            )
+        }
 
         val firstReplied = c.optJSONArray("RepliedComments")?.optJSONObject(0)
         val repliedNick = c.optString("RepliedNick", "")

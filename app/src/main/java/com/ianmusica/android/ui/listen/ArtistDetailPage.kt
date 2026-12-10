@@ -24,7 +24,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.captionBar
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,8 +35,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
@@ -51,14 +57,18 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -66,9 +76,16 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.shadow.Shadow
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -82,8 +99,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.ianmusica.android.R
@@ -181,6 +202,9 @@ fun ArtistDetailPage(
         glasmioGlassColors(dark = parentColors.isDark, accent = artistAccent)
     }
     val colors = detailColors
+    val heroTitleColor = remember(colors.accent, colors.isDark) {
+        artistHeroTitleColor(colors.accent, colors.isDark)
+    }
     val configuration = LocalConfiguration.current
     // 内容可用宽度（扣掉展开的侧边栏）：侧边栏展开时若继续双栏，右侧会被挤成 4 列小卡。
     val sidebarInsetDp = with(LocalDensity.current) {
@@ -194,6 +218,17 @@ fun ArtistDetailPage(
     )
 
     val listState = rememberLazyListState()
+    val singlePaneStretch = rememberArtistTopStretchController()
+    // 兜底：若系统弹窗等中断拖动导致 onPreFling 未触发，滚动静止时立即弹性归零
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (!listState.isScrollInProgress) {
+            singlePaneStretch.settleIfNeeded()
+        }
+    }
+    // 计算与 GlasmioPinnedPage.contentPadding.calculateTopPadding() 等价的头部安全高，
+    // 让单栏写真放在 GlasmioPinnedPage.background（GlasmioOverscrollHost 之外）也能严丝合缝对齐
+    val headerTopInset = WindowInsets.statusBars.union(WindowInsets.captionBar).asPaddingValues().calculateTopPadding()
+    val singlePaneHeroHeight = 320.dp + headerTopInset + 72.dp
     val titlePosition = remember(singermid) { IanDetailTitlePosition() }
     val titleProgress = rememberIanDetailTitleProgress(
         position = titlePosition,
@@ -247,6 +282,30 @@ fun ArtistDetailPage(
             topBarBlurProgressProvider = edgeProvider,
             backgroundColor = coverBg.color,
             backgroundBrush = coverBg.brush,
+            titleColor = heroTitleColor,
+            background = if (!useDualPane && successState != null) {
+                {
+                    // 单栏写真直接托管在 GlasmioPinnedPage.background（位于 GlasmioOverscrollHost 之外）：
+                    // 1. 严格钉死屏幕顶边 y = 0，下拉时等比拉大绝不留顶空；
+                    // 2. 正常上滑时以 0.6× 慢速视差滚出，底缘随列表 1:1 裁切与渐隐，绝不漏到歌曲背后；
+                    // 3. 位于 pageBackdrop 录制层内，顶部返回玻璃球与渐进模糊仍真实折射写真。
+                    ArtistStretchyHeroBackdrop(
+                        coverUrl = successState.detail.coverUrl,
+                        artistName = successState.detail.name,
+                        heroHeight = singlePaneHeroHeight,
+                        backgroundFadeColor = coverBg.color,
+                        pullPxProvider = { singlePaneStretch.visualPullPx },
+                        scrollOffsetProvider = {
+                            if (listState.firstVisibleItemIndex == 0) {
+                                listState.firstVisibleItemScrollOffset.toFloat()
+                            } else {
+                                Float.MAX_VALUE
+                            }
+                        },
+                        modifier = Modifier.windowInsetsPadding(LocalGlasmioSidebarInsets.current),
+                    )
+                }
+            } else null,
         ) { pageContentPadding ->
         CompositionLocalProvider(
             LocalGlassBackdrop provides detailButtonBackdrop,
@@ -374,38 +433,65 @@ fun ArtistDetailPage(
                         )
                     }
 
+                    val heroHeight = 320.dp + pageContentPadding.calculateTopPadding()
                     if (useDualPane) {
+                        val leftScrollState = rememberScrollState()
+                        val leftStretch = rememberArtistTopStretchController()
+                        LaunchedEffect(leftScrollState.isScrollInProgress) {
+                            if (!leftScrollState.isScrollInProgress) {
+                                leftStretch.settleIfNeeded()
+                            }
+                        }
                         Row(modifier = Modifier.fillMaxSize()) {
-                            Column(
+                            Box(
                                 modifier = Modifier
                                     .weight(0.38f)
                                     .fillMaxHeight()
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(bottom = pageContentPadding.calculateBottomPadding() + 16.dp),
+                                    .clipToBounds()
+                                    .nestedScroll(leftStretch.nestedScrollConnection),
                             ) {
-                                ArtistImmersiveHero(
-                                    detail = detail,
-                                    topSafePadding = pageContentPadding.calculateTopPadding(),
+                                ArtistStretchyHeroBackdrop(
+                                    coverUrl = detail.coverUrl,
+                                    artistName = detail.name,
+                                    heroHeight = heroHeight,
                                     backgroundFadeColor = coverBg.color,
-                                    isFollowed = isFollowed,
-                                    hasSongs = allSongs.isNotEmpty(),
-                                    titleModifier = Modifier,
-                                    onPlayAll = { if (allSongs.isNotEmpty()) onPlayAll(allSongs, 0) },
-                                    onToggleFollow = { onToggleFollow(!isFollowed) },
+                                    pullPxProvider = { leftStretch.visualPullPx },
+                                    scrollOffsetProvider = { leftScrollState.value.toFloat() },
                                 )
-                                ArtistThemeSegmentedTabs(
-                                    items = listOf(
-                                        0 to songsTabLabel,
-                                        1 to albumsTabLabel,
-                                        2 to wikiTabLabel,
-                                    ),
-                                    selected = selectedTab,
-                                    onSelected = { selectedTab = it },
-                                    backdrop = detailButtonBackdrop,
+                                Column(
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = IanHomeRowHorizontalPadding, vertical = 10.dp),
-                                )
+                                        .fillMaxSize()
+                                        .verticalScroll(leftScrollState)
+                                        .graphicsLayer {
+                                            translationY = leftStretch.visualPullPx
+                                        }
+                                        .padding(bottom = pageContentPadding.calculateBottomPadding() + 16.dp),
+                                ) {
+                                    ArtistHeroForeground(
+                                        detail = detail,
+                                        heroHeight = heroHeight,
+                                        heroTitleColor = heroTitleColor,
+                                        backgroundFadeColor = coverBg.color,
+                                        isFollowed = isFollowed,
+                                        hasSongs = allSongs.isNotEmpty(),
+                                        titleModifier = Modifier,
+                                        onPlayAll = { if (allSongs.isNotEmpty()) onPlayAll(allSongs, 0) },
+                                        onToggleFollow = { onToggleFollow(!isFollowed) },
+                                    )
+                                    ArtistThemeSegmentedTabs(
+                                        items = listOf(
+                                            0 to songsTabLabel,
+                                            1 to albumsTabLabel,
+                                            2 to wikiTabLabel,
+                                        ),
+                                        selected = selectedTab,
+                                        onSelected = { selectedTab = it },
+                                        backdrop = detailButtonBackdrop,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = IanHomeRowHorizontalPadding, vertical = 10.dp),
+                                    )
+                                }
                             }
                             LazyColumn(
                                 state = listState,
@@ -421,43 +507,54 @@ fun ArtistDetailPage(
                             }
                         }
                     } else {
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = pageContentPadding.calculateBottomPadding() + 16.dp),
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .nestedScroll(singlePaneStretch.nestedScrollConnection),
                         ) {
-                            // ── 1. 全幅沉浸式歌手写真 Hero 头部 ──
-                            item(key = "artist-immersive-hero", contentType = "artist_hero") {
-                                ArtistImmersiveHero(
-                                    detail = detail,
-                                    topSafePadding = pageContentPadding.calculateTopPadding(),
-                                    backgroundFadeColor = coverBg.color,
-                                    isFollowed = isFollowed,
-                                    hasSongs = allSongs.isNotEmpty(),
-                                    titleModifier = titlePosition.titleModifier,
-                                    onPlayAll = { if (allSongs.isNotEmpty()) onPlayAll(allSongs, 0) },
-                                    onToggleFollow = { onToggleFollow(!isFollowed) },
-                                )
-                            }
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        translationY = singlePaneStretch.visualPullPx
+                                    },
+                                contentPadding = PaddingValues(bottom = pageContentPadding.calculateBottomPadding() + 16.dp),
+                            ) {
+                                // ── 1. 歌手名称 / 粉丝信息 / 双胶囊操作前景（随下拉与放大后的写真底缘严丝合缝下移）──
+                                item(key = "artist-immersive-hero", contentType = "artist_hero") {
+                                    ArtistHeroForeground(
+                                        detail = detail,
+                                        heroHeight = heroHeight,
+                                        heroTitleColor = heroTitleColor,
+                                        backgroundFadeColor = coverBg.color,
+                                        isFollowed = isFollowed,
+                                        hasSongs = allSongs.isNotEmpty(),
+                                        titleModifier = titlePosition.titleModifier,
+                                        onPlayAll = { if (allSongs.isNotEmpty()) onPlayAll(allSongs, 0) },
+                                        onToggleFollow = { onToggleFollow(!isFollowed) },
+                                    )
+                                }
 
-                            // ── 2. 歌曲 / 专辑 / 百科 三分栏（使用歌手封面主题色，拒绝默认冷灰） ──
-                            item(key = "artist-tabs", contentType = "artist_tabs") {
-                                ArtistThemeSegmentedTabs(
-                                    items = listOf(
-                                        0 to songsTabLabel,
-                                        1 to albumsTabLabel,
-                                        2 to wikiTabLabel,
-                                    ),
-                                    selected = selectedTab,
-                                    onSelected = { selectedTab = it },
-                                    backdrop = detailButtonBackdrop,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = IanHomeRowHorizontalPadding, vertical = 10.dp),
-                                )
-                            }
+                                // ── 2. 歌曲 / 专辑 / 百科 三分栏（使用歌手封面主题色，拒绝默认冷灰） ──
+                                item(key = "artist-tabs", contentType = "artist_tabs") {
+                                    ArtistThemeSegmentedTabs(
+                                        items = listOf(
+                                            0 to songsTabLabel,
+                                            1 to albumsTabLabel,
+                                            2 to wikiTabLabel,
+                                        ),
+                                        selected = selectedTab,
+                                        onSelected = { selectedTab = it },
+                                        backdrop = detailButtonBackdrop,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = IanHomeRowHorizontalPadding, vertical = 10.dp),
+                                    )
+                                }
 
-                            renderArtistTabItems()
+                                renderArtistTabItems()
+                            }
                         }
                     }
                 }
@@ -830,48 +927,305 @@ private fun LazyListScope.artistDetailTabItems(
     }
 }
 
-@Composable
-private fun ArtistImmersiveHero(
-    detail: ArtistDetail,
-    topSafePadding: Dp,
-    backgroundFadeColor: Color,
-    isFollowed: Boolean,
-    hasSongs: Boolean,
-    titleModifier: Modifier,
-    onPlayAll: () -> Unit,
-    onToggleFollow: () -> Unit,
-) {
-    val colors = LocalGlassColors.current
-    val heroHeight = 320.dp + topSafePadding
-    val formattedFans = remember(detail.fanCount) { formatFansCount(detail.fanCount) }
-    // 使用轻量级取色背板替代 LazyColumn 内部整幅离屏 layerBackdrop，杜绝滚动与点击卡顿
-    val heroBackdrop = rememberCanvasBackdrop { drawRect(backgroundFadeColor) }
+private const val HeroRubberBandCoefficient = 0.55f
+internal const val HeroUpwardParallaxFactor = 0.60f
 
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(heroHeight),
-    ) {
-        if (detail.coverUrl.isNotBlank()) {
-            AsyncImage(
-                model = detail.coverUrl,
-                contentDescription = detail.name,
-                contentScale = ContentScale.Crop,
-                alignment = Alignment.TopCenter,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(backgroundFadeColor),
-            )
+/**
+ * 苹果 UIScrollView 橡皮筋阻尼公式：把原始顶边下拉距离映射为自然递减的视觉放大位移。
+ */
+internal fun computeHeroPullVisualPx(rawPullPx: Float, maxVisualPx: Float): Float {
+    if (rawPullPx <= 0f || maxVisualPx <= 0f) return 0f
+    val cRaw = HeroRubberBandCoefficient * rawPullPx
+    return (cRaw * maxVisualPx) / (maxVisualPx + cRaw)
+}
+
+/**
+ * [computeHeroPullVisualPx] 的逆函数：松手回弹中途再次接手拖动时还原等效原始位移，零跳变。
+ */
+internal fun invertHeroPullVisualPx(visualPx: Float, maxVisualPx: Float): Float {
+    if (visualPx <= 0f || maxVisualPx <= 0f) return 0f
+    val clamped = visualPx.coerceAtMost(maxVisualPx * 0.98f)
+    return (clamped * maxVisualPx) / (HeroRubberBandCoefficient * (maxVisualPx - clamped))
+}
+
+/**
+ * 根据基础高度与当前视觉下拉量计算写真等比放大倍率：
+ * 以 `TransformOrigin(0.5f, 0f)` 锁定顶边 `y = 0`，放大后底边恰好落在 `baseHeightPx + visualPullPx`。
+ */
+internal fun computeHeroBackdropScale(baseHeightPx: Float, visualPullPx: Float): Float {
+    if (baseHeightPx <= 0f || visualPullPx <= 0f) return 1f
+    return ((baseHeightPx + visualPullPx) / baseHeightPx).coerceIn(1f, 2.2f)
+}
+
+/**
+ * 正常上滑时写真的 0.6× 慢速视差偏移（<= 0f），下拉态为 0f。
+ */
+internal fun computeHeroParallaxOffsetPx(scrollOffsetPx: Float, pullPx: Float): Float {
+    if (pullPx > 0f || scrollOffsetPx <= 0f) return 0f
+    return -scrollOffsetPx * HeroUpwardParallaxFactor
+}
+
+/**
+ * 快速回顶甩动时的轻微写真弹性放大缓冲，避免甩到顶边时突然生硬截停或露空。
+ */
+internal fun computeTopFlingStretchPx(leftoverVelocityY: Float, maxBouncePx: Float): Float {
+    if (leftoverVelocityY <= 250f || maxBouncePx <= 0f) return 0f
+    return ((leftoverVelocityY - 250f) * 0.020f).coerceIn(0f, maxBouncePx)
+}
+
+/**
+ * 歌手详情页主标题主题色：基于封面提取的强调色按亮度自适应提亮/加深，
+ * 深色模式下在写真与暗角渐变上呈现温润高对比的发光主题色（类似 QQ 音乐歌手页），浅色模式保持浓郁主题色。
+ */
+internal fun artistHeroTitleColor(accent: Color, isDark: Boolean): Color {
+    val opaque = accent.copy(alpha = 1f)
+    return if (isDark) {
+        val liftFraction = (0.38f - opaque.luminance() * 0.30f).coerceIn(0.16f, 0.36f)
+        lerp(opaque, Color.White, liftFraction)
+    } else {
+        lerp(opaque, Color.Black, 0.10f)
+    }
+}
+
+/**
+ * 歌手页纯 `NestedScrollConnection` 顶边拉伸控制器：
+ * - 位于 `LazyColumn` 与外层 `GlasmioOverscrollHost` 之间，在嵌套滚动分发链**最前端**消费顶边下拉（`available.y > 0`），
+ *   使 `GlasmioOverscrollHost` 与 `MiuixOverscrollEffect` 对顶边越界均收到 `0f`，彻底杜绝整页下移露空与卡住 bug；
+ * - 保留 `LazyColumn` 自身默认的 Glasmio 原生 `OverscrollEffect`，底边上拉（`available.y < 0`）100% 原样保留橡皮筋回弹；
+ * - 松手回弹与快速甩回顶边缓冲均通过 `visualPullPx` 驱动，仅在 `graphicsLayer` 阶段读取（120fps 零重组）。
+ */
+private class ArtistTopStretchController(
+    private val scope: CoroutineScope,
+    private val maxVisualPullPx: Float,
+) {
+    var visualPullPx by mutableFloatStateOf(0f)
+        private set
+
+    private var rawPullPx: Float = 0f
+    private var settleJob: Job? = null
+
+    private fun cancelSettle() {
+        settleJob?.cancel()
+        settleJob = null
+    }
+
+    private fun syncRawPullFromActiveSettle() {
+        if (settleJob != null) {
+            cancelSettle()
+            rawPullPx = invertHeroPullVisualPx(visualPullPx, maxVisualPullPx)
+        }
+    }
+
+    private fun launchSpringToZero(initialVelocityY: Float = 0f) {
+        val startVisual = visualPullPx
+        rawPullPx = 0f
+        if (startVisual <= 0.5f) {
+            cancelSettle()
+            visualPullPx = 0f
+            return
+        }
+        cancelSettle()
+        val anim = Animatable(startVisual)
+        settleJob = scope.launch {
+            try {
+                anim.animateTo(
+                    targetValue = 0f,
+                    initialVelocity = (initialVelocityY * 0.10f).coerceIn(-600f, 600f),
+                    animationSpec = SpringPresets.liquidSheet(),
+                ) {
+                    visualPullPx = value.coerceAtLeast(0f)
+                }
+            } finally {
+                if (visualPullPx < 0.5f) visualPullPx = 0f
+                settleJob = null
+            }
+        }
+    }
+
+    fun settleIfNeeded() {
+        if (settleJob == null && (rawPullPx > 0f || visualPullPx > 0.5f)) {
+            launchSpringToZero()
+        }
+    }
+
+    private fun triggerTopFlingBounce(leftoverVelocityY: Float) {
+        val bouncePeak = computeTopFlingStretchPx(leftoverVelocityY, maxVisualPullPx * 0.24f)
+        if (bouncePeak <= 1f || rawPullPx > 0f) return
+        cancelSettle()
+        val anim = Animatable(visualPullPx)
+        settleJob = scope.launch {
+            try {
+                anim.animateTo(
+                    targetValue = bouncePeak,
+                    animationSpec = spring(dampingRatio = 1f, stiffness = 560f),
+                ) { visualPullPx = value.coerceAtLeast(0f) }
+                anim.animateTo(
+                    targetValue = 0f,
+                    animationSpec = SpringPresets.liquidSheet(),
+                ) { visualPullPx = value.coerceAtLeast(0f) }
+            } finally {
+                if (visualPullPx < 0.5f) visualPullPx = 0f
+                settleJob = null
+            }
+        }
+    }
+
+    val nestedScrollConnection: NestedScrollConnection = object : NestedScrollConnection {
+        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+            if (source == NestedScrollSource.UserInput) {
+                syncRawPullFromActiveSettle()
+            }
+            // 下拉放大状态下向上回拖：先平滑收回放大，再交回列表正常向上滚动
+            if (rawPullPx > 0f && available.y < 0f && source == NestedScrollSource.UserInput) {
+                val absorb = minOf(rawPullPx, -available.y)
+                rawPullPx = (rawPullPx - absorb).coerceAtLeast(0f)
+                visualPullPx = computeHeroPullVisualPx(rawPullPx, maxVisualPullPx)
+                return Offset(0f, -absorb)
+            }
+            return Offset.Zero
         }
 
-        // 上方轻暗角 + 下方自然融入页面取色背景的多段渐变
+        override fun onPostScroll(
+            consumed: Offset,
+            available: Offset,
+            source: NestedScrollSource,
+        ): Offset {
+            // 仅截流顶边下拉越界（available.y > 0），底边越界（available.y < 0）原样交给原生橡皮筋回弹
+            if (available.y > 0f) {
+                if (source == NestedScrollSource.UserInput) {
+                    syncRawPullFromActiveSettle()
+                    rawPullPx += available.y
+                    visualPullPx = computeHeroPullVisualPx(rawPullPx, maxVisualPullPx)
+                }
+                return Offset(0f, available.y)
+            }
+            return Offset.Zero
+        }
+
+        override suspend fun onPreFling(available: Velocity): Velocity {
+            if (rawPullPx > 0f || visualPullPx > 0.5f) {
+                launchSpringToZero(available.y)
+                return available
+            }
+            return Velocity.Zero
+        }
+
+        override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+            if (available.y > 0f) {
+                triggerTopFlingBounce(available.y)
+                return Velocity(0f, available.y)
+            }
+            return Velocity.Zero
+        }
+    }
+}
+
+@Composable
+private fun rememberArtistTopStretchController(
+    maxVisualPull: Dp = 220.dp,
+): ArtistTopStretchController {
+    val scope = rememberCoroutineScope()
+    val maxPullPx = with(LocalDensity.current) { maxVisualPull.toPx() }
+    return remember(scope, maxPullPx) {
+        ArtistTopStretchController(
+            scope = scope,
+            maxVisualPullPx = maxPullPx,
+        )
+    }
+}
+
+/**
+ * 底层沉浸式歌手写真背板（严格钉死 `y = 0`，120fps 仅在绘制/图层阶段读取滚动与下拉量）：
+ * - 下拉越界时以顶部居中（`TransformOrigin(0.5f, 0f)`）等比拉大，底部渐变同步延伸至 `heroHeight + pull`，顶部零留空；
+ * - 正常上滑时底层写真以 0.6× 慢速视差滚出，外层可视区域按 `1.0×` 实时裁切、底部融入渐变按 `1.0×` 跟随前景，
+ *   确保写真优雅退隐到升起的分栏与歌单之后，既具 Apple Music 层次感又绝不硬切或透出到歌曲背后。
+ */
+@Composable
+private fun ArtistStretchyHeroBackdrop(
+    coverUrl: String,
+    artistName: String,
+    heroHeight: Dp,
+    backgroundFadeColor: Color,
+    pullPxProvider: () -> Float,
+    scrollOffsetProvider: () -> Float,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .drawWithContent {
+                val pull = pullPxProvider().coerceAtLeast(0f)
+                val scroll = scrollOffsetProvider().coerceAtLeast(0f)
+                val baseH = (heroHeight + 1.dp).toPx()
+                val visibleBottom = if (pull > 0f) {
+                    (baseH + pull).coerceAtMost(size.height)
+                } else {
+                    (baseH - scroll).coerceIn(0f, size.height)
+                }
+                if (visibleBottom > 0.5f) {
+                    clipRect(left = 0f, top = 0f, right = size.width, bottom = visibleBottom) {
+                        this@drawWithContent.drawContent()
+                    }
+                }
+            },
+    ) {
+        // 1. 歌手写真：下拉等比拉大；上滑 0.6× 慢速视差
         Box(
             modifier = Modifier
-                .fillMaxSize()
+                .fillMaxWidth()
+                .height(heroHeight + 1.dp)
+                .graphicsLayer {
+                    val pull = pullPxProvider().coerceAtLeast(0f)
+                    val scroll = scrollOffsetProvider().coerceAtLeast(0f)
+                    val baseH = size.height.coerceAtLeast(1f)
+                    if (scroll >= baseH && pull <= 0f) {
+                        alpha = 0f
+                    } else {
+                        alpha = 1f
+                        transformOrigin = TransformOrigin(0.5f, 0f)
+                        val scale = computeHeroBackdropScale(baseH, pull)
+                        scaleX = scale
+                        scaleY = scale
+                        translationY = computeHeroParallaxOffsetPx(scroll, pull)
+                    }
+                },
+        ) {
+            if (coverUrl.isNotBlank()) {
+                AsyncImage(
+                    model = coverUrl,
+                    contentDescription = artistName,
+                    contentScale = ContentScale.Crop,
+                    alignment = Alignment.TopCenter,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(backgroundFadeColor),
+                )
+            }
+        }
+
+        // 2. 顶部暗角 + 底部融入背景的多段渐变：下拉随写真等比拉长，上滑 1:1 锁定在分栏上方无缝融色
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(heroHeight + 1.dp)
+                .graphicsLayer {
+                    val pull = pullPxProvider().coerceAtLeast(0f)
+                    val scroll = scrollOffsetProvider().coerceAtLeast(0f)
+                    val baseH = size.height.coerceAtLeast(1f)
+                    if (scroll >= baseH && pull <= 0f) {
+                        alpha = 0f
+                    } else {
+                        alpha = 1f
+                        transformOrigin = TransformOrigin(0.5f, 0f)
+                        scaleY = computeHeroBackdropScale(baseH, pull)
+                        translationY = if (pull > 0f) 0f else -scroll
+                    }
+                }
                 .background(
                     Brush.verticalGradient(
                         0.0f to Color.Black.copy(alpha = 0.28f),
@@ -881,8 +1235,32 @@ private fun ArtistImmersiveHero(
                     ),
                 ),
         )
+    }
+}
 
-        // 底部居中：大号歌手名 + 粉丝数 + 双胶囊操作按钮（播放全部 / 关注）
+@Composable
+private fun ArtistHeroForeground(
+    detail: ArtistDetail,
+    heroHeight: Dp,
+    heroTitleColor: Color,
+    backgroundFadeColor: Color,
+    isFollowed: Boolean,
+    hasSongs: Boolean,
+    titleModifier: Modifier,
+    onPlayAll: () -> Unit,
+    onToggleFollow: () -> Unit,
+) {
+    val colors = LocalGlassColors.current
+    val formattedFans = remember(detail.fanCount) { formatFansCount(detail.fanCount) }
+    // 使用轻量级取色背板替代 LazyColumn 内部整幅离屏 layerBackdrop，杜绝滚动与点击卡顿
+    val heroBackdrop = rememberCanvasBackdrop { drawRect(backgroundFadeColor) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(heroHeight),
+    ) {
+        // 底部居中：大号主题色歌手名 + 粉丝数 + 双胶囊操作按钮（播放全部 / 关注）
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -896,7 +1274,7 @@ private fun ArtistImmersiveHero(
                 fontSize = 32.sp,
                 lineHeight = 38.sp,
                 fontWeight = FontWeight.ExtraBold,
-                color = colors.content,
+                color = heroTitleColor,
                 textAlign = TextAlign.Center,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,

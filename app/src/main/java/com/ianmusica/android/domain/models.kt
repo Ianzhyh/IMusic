@@ -62,7 +62,9 @@ data class AlbumDetail(
     val date: String,
     val company: String,
     val desc: String,
-    val songs: List<Song>
+    val songs: List<Song>,
+    /** 专辑数字 ID（`AlbumFavWrite` 云端收藏接口需要传数字 ID 而非字符串 `albummid`）。 */
+    val numericAlbumId: Long = 0L,
 )
 
 /** 歌手百科结构化基础档案条目（如外文名、国籍、出生地、代表作品）。 */
@@ -140,7 +142,9 @@ data class PlaylistCard(
     val id: Long,
     val name: String,
     val coverUrl: String,
-    val songCount: Int
+    val songCount: Int,
+    val cloudDirId: Int = 0,
+    val cloudDissId: String = "",
 )
 
 @Immutable

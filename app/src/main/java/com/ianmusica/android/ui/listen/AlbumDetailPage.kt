@@ -12,6 +12,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.Song
 import com.ianmusica.android.ui.components.PlaylistDetailTemplate
+import com.ianmusica.android.ui.settings.canSaveAlbumToCloud
 
 /**
  * 专辑详情页：复用 [PlaylistDetailTemplate] 的封面取色背景与 MeiloX 英雄布局。
@@ -29,6 +30,10 @@ fun AlbumDetailPage(
     onAddToPlaylist: (Song) -> Unit,
     /** 点击曲目行内的歌手名 → 跳转歌手页。 */
     onOpenArtist: (String, String) -> Unit = { _, _ -> },
+    /** 当前专辑是否已被收藏至 QQ 音乐云端。 */
+    isSaved: Boolean = false,
+    /** 云端收藏 / 取消收藏专辑回调（参数为数字 albumId 与目标收藏状态）。 */
+    onToggleSaveAlbum: ((Long, Boolean) -> Unit)? = null,
     bottomPadding: Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
@@ -80,6 +85,9 @@ fun AlbumDetailPage(
                 if (detail.date.isNotEmpty()) append(" · ").append(detail.date)
                 if (detail.company.isNotEmpty()) append(" · ").append(detail.company)
             }
+            val toggleSaveCallback = if (canSaveAlbumToCloud(detail.numericAlbumId, onToggleSaveAlbum != null)) {
+                { onToggleSaveAlbum?.invoke(detail.numericAlbumId, !isSaved) ?: Unit }
+            } else null
             PlaylistDetailTemplate(
                 title = detail.name.ifEmpty { albumName },
                 subtitle = subtitle,
@@ -90,6 +98,8 @@ fun AlbumDetailPage(
                 onPlayAll = { onPlayAll(detail.songs, 0) },
                 onShuffleAll = { onShuffleAll(detail.songs.shuffled()) },
                 onAddAllToPlaylist = { onAddAllToPlaylist(detail.songs) },
+                isSaved = isSaved,
+                onToggleSavePlaylist = toggleSaveCallback,
                 onSongClick = onSongClick,
                 onAddToPlaylist = onAddToPlaylist,
                 onArtistClick = { song ->

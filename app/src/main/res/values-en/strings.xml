@@ -117,7 +117,7 @@
     <string name="toast_cookie_saved">Cookie saved</string>
     <string name="toast_cache_cleared">Cache cleared</string>
     <string name="toast_search_history_cleared">Search history cleared</string>
-    <string name="toast_already_latest">IMusic is already up to date (1.0.0)</string>
+    <string name="toast_already_latest">IMusic is already up to date (%1$s)</string>
 
     <!-- Settings -->
     <string name="settings_title">Settings</string>
@@ -440,12 +440,12 @@
     <string name="account_login_primary_cta">Sign In to QQ Music</string>
     <string name="account_login_sync_short">Sync QQ Music</string>
     <string name="account_last_sync_at">Last synced: %1$s</string>
-    <string name="account_sync_now">Sync Cloud Library</string>
+    <string name="account_sync_now">Sync Now</string>
     <string name="account_syncing">Syncing…</string>
     <string name="account_switch">Switch</string>
-    <string name="account_cloud_library_section">Cloud Library Summary</string>
-    <string name="account_cloud_created_playlists">Cloud Created Playlists</string>
-    <string name="account_cloud_collected_playlists">Cloud Saved Playlists</string>
+    <string name="account_cloud_library_section">My Library</string>
+    <string name="account_cloud_created_playlists">Created Playlists</string>
+    <string name="account_cloud_collected_playlists">Saved Playlists</string>
     <string name="account_sync_footer_hint">When signed in, likes and playlist changes sync automatically with QQ Music.</string>
     <string name="account_logout">Sign Out</string>
     <string name="account_logout_confirm_title">Sign out of QQ Music?</string>
@@ -524,7 +524,7 @@
     <string name="account_metric_favorites">Liked</string>
     <string name="account_metric_recent">Recent</string>
     <string name="account_metric_playlists">Playlists</string>
-    <string name="account_cloud_playlists_header">Cloud Playlists (%1$d)</string>
+    <string name="account_cloud_playlists_header">My Playlists (%1$d)</string>
     <string name="account_open_settings">App Settings</string>
     <string name="settings_show_settings_tab">Show Settings in Bottom Bar</string>
     <string name="settings_show_settings_tab_desc">Hide Settings from the dock for a 3-tab bar; access Settings anytime from the top bar</string>
@@ -623,4 +623,59 @@
     <string name="tablet_player_queue">Playing Next</string>
     <string name="tablet_player_not_playing">Not Playing</string>
     <string name="tablet_player_close_panel">Hide Side Panel</string>
+    <!-- Account Center Extended Insights, VIP Meta & Dislike Management -->
+    <string name="account_vip_expire_date">Valid until %1$s</string>
+    <string name="account_cloud_quota_footer">Cloud limit: %1$d playlists · %2$d songs each. Likes and playlist changes sync automatically with QQ Music.</string>
+    <string name="account_credential_expired_title">Session Expired</string>
+    <string name="account_credential_expired_desc">Sign in again to resume cloud sync and VIP audio</string>
+    <string name="account_relogin_action">Sign In</string>
+    <string name="account_sound_power_section">Listening Achievements</string>
+    <string name="account_sound_power_value">Sound Power %1$s</string>
+    <string name="account_sound_power_boost">SVIP Boost</string>
+    <string name="account_sound_power_max_level">Max Level Reached</string>
+    <string name="account_sound_power_next_progress">%1$s to next level</string>
+    <string name="account_today_listen_seconds">%1$d sec today</string>
+    <string name="account_today_listen_minutes">%1$d min today</string>
+    <string name="account_today_listen_hours_minutes">%1$dh %2$dm today</string>
+    <string name="account_today_listen_hours">%1$dh today</string>
+    <string name="account_medals_title">Listening Medals</string>
+    <string name="account_medals_count">%1$d earned</string>
+    <string name="account_music_gene_section">Music Taste</string>
+    <string name="account_music_gene_tags_title">Taste Profile</string>
+    <string name="account_dislike_entry_title">Disliked &amp; Blocked</string>
+    <string name="account_dislike_title">Disliked Content</string>
+    <string name="account_dislike_tab_songs">Songs</string>
+    <string name="account_dislike_tab_artists">Artists</string>
+    <string name="account_dislike_tab_styles">Genres</string>
+    <string name="account_dislike_remove">Remove</string>
+    <string name="account_dislike_clear_all">Clear</string>
+    <string name="account_dislike_clear_confirm_title">Clear All Disliked Songs?</string>
+    <string name="account_dislike_clear_confirm_msg">These songs will appear in personalized recommendations again. Blocked artists and genres stay unchanged.</string>
+    <string name="account_dislike_empty_songs_title">No Disliked Songs</string>
+    <string name="account_dislike_empty_songs_hint">Songs you mark as disliked will appear here. Pull down to refresh.</string>
+    <string name="account_dislike_empty_artists_title">No Blocked Artists</string>
+    <string name="account_dislike_empty_artists_hint">Blocked artists appear here and can be unblocked anytime.</string>
+    <string name="account_dislike_empty_styles_title">No Blocked Genres</string>
+    <string name="account_dislike_empty_styles_hint">Blocked genre tags appear here. Pull down to refresh.</string>
+    <string name="account_dislike_footer_hint">Synced with QQ Music. Items here appear less often in personalized recommendations.</string>
+    <string name="track_dislike">Suggest Less</string>
+    <!-- Unified Local & Downloads Library + Lyric Copy -->
+    <string name="offline_merged_title">Local &amp; Downloads</string>
+    <string name="offline_tab_all">All</string>
+    <string name="offline_tab_downloaded">Downloaded</string>
+    <string name="offline_tab_local">On Device</string>
+    <string name="offline_summary_all">%1$d songs · %2$s downloaded</string>
+    <string name="offline_summary_count_only">%1$d local songs</string>
+    <string name="offline_source_local">On Device</string>
+    <string name="offline_rescan_local">Rescan Local Audio</string>
+    <string name="offline_local_permission_inline_title">Access Local Audio</string>
+    <string name="offline_local_permission_inline_desc">Grant permission to include on-device music here</string>
+    <string name="offline_empty_all_title">No Local or Downloaded Music</string>
+    <string name="offline_empty_all_hint">Download songs from any "···" menu, or allow access to audio stored on this device.</string>
+    <string name="lyric_copied_toast">Lyric copied</string>
+    <string name="account_insights_loading">Loading achievements &amp; music taste…</string>
+    <string name="lib_playlists_created_full">Created Playlist</string>
+    <string name="lib_playlists_collected_full">Saved Playlist</string>
+    <string name="playback_quality_fallback_toast">Quality unavailable, switched to %1$s</string>
+    <string name="search_history_delete_item">Delete search history item</string>
 </resources>

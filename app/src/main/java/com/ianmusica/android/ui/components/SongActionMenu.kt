@@ -52,6 +52,7 @@ class SongActionsHost(
     val onOpenAlbum: ((albumId: String, albumName: String, coverUrl: String) -> Unit)? = null,
     val onPlaySimilar: ((Song) -> Unit)? = null,
     val onToggleFavorite: ((Song) -> Unit)? = null,
+    val onDislikeSong: ((Song) -> Unit)? = null,
     val favoriteSongmids: Set<String> = emptySet(),
 )
 
@@ -103,6 +104,7 @@ fun SongMoreMenuButton(
     val viewAlbumText = stringResource(R.string.track_view_album)
     val viewArtistText = stringResource(R.string.track_view_artist)
     val favoriteText = stringResource(if (isFavorited) R.string.track_unfavorite else R.string.track_favorite)
+    val dislikeText = stringResource(R.string.track_dislike)
     val shareText = stringResource(R.string.action_share)
     val removeText = removeLabel ?: stringResource(R.string.selection_remove)
     val moreDesc = stringResource(R.string.track_more_actions)
@@ -226,6 +228,17 @@ fun SongMoreMenuButton(
                     systemName = if (isFavorited) "heart.fill" else "heart",
                     separatorBefore = isNotEmpty(),
                     onClick = { toggleFav(song) },
+                ),
+            )
+        }
+        val dislikeSong = host?.onDislikeSong
+        if (dislikeSong != null && song.id.isNotBlank() && !song.id.startsWith("local_")) {
+            add(
+                GlasmioCascadingMenuItem(
+                    title = dislikeText,
+                    systemName = "hand.thumbsdown",
+                    separatorBefore = !(canToggleFav && toggleFav != null) && isNotEmpty(),
+                    onClick = { dislikeSong(song) },
                 ),
             )
         }

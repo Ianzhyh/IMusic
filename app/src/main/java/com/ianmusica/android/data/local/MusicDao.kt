@@ -112,9 +112,16 @@ interface MusicDao {
     @Query("DELETE FROM stream_url_cache WHERE fetchedAt < :beforeTimestamp")
     suspend fun clearExpiredStreamUrls(beforeTimestamp: Long)
 
+    @Query("DELETE FROM stream_url_cache WHERE songmid = :songmid")
+    suspend fun deleteStreamUrlCacheForSong(songmid: String)
+
     // Play Count
     @Query("UPDATE songs SET playCount = playCount + 1 WHERE songmid = :songmid")
     suspend fun incrementPlayCount(songmid: String)
+
+    /** 刷新曲目最新时间戳（用于最近播放云端与本地按最新数据合并排序）。 */
+    @Query("UPDATE songs SET addedAt = CASE WHEN addedAt < :timestampMs THEN :timestampMs ELSE addedAt END WHERE songmid = :songmid")
+    suspend fun updateSongTimestampAtLeast(songmid: String, timestampMs: Long)
 
     /** 合并云端播放次数（取本地与云端较大值，绝不覆盖本地更高计数）。 */
     @Query("UPDATE songs SET playCount = CASE WHEN playCount < :count THEN :count ELSE playCount END WHERE songmid = :songmid")

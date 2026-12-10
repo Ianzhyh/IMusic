@@ -27,6 +27,13 @@ sealed interface CommentUiState {
         val replies: Map<String, List<Comment>> = emptyMap(),
         /** 正在加载回复的主评论 CmId 集合。 */
         val loadingReplies: Set<String> = emptySet(),
+        /**
+         * 已收起但保留缓存的楼中楼（主评论 CmId）。
+         *
+         * 与 `replies` 配合表达「有数据但收起」的状态：收起不再删除 `replies` 里的数据，
+         * 再次展开无需重新请求。
+         */
+        val collapsedReplyIds: Set<String> = emptySet(),
         /** 还有下一页回复的主评论 CmId 集合。 */
         val repliesHasMore: Set<String> = emptySet(),
         /** 回复失败的提示（主评论 CmId → 错误文案）。 */
@@ -96,6 +103,8 @@ class CommentViewModel @Inject constructor(
     /** 本会话刚发送成功的楼中楼回复（按 parentCmId 暂存），展开回复时自动合并去重。 */
     private val recentlyRepliedByParent = mutableMapOf<String, MutableList<Comment>>()
     private val deletedCommentIds = mutableSetOf<String>()
+    /** 已补拉过预览回复头像的评论 id，避免重复请求。 */
+    private val hydratedPreviewIds = mutableSetOf<String>()
 
     fun load(songmid: String, sort: CommentSortType = _sortType.value) {
         loadJob?.cancel()
@@ -103,6 +112,8 @@ class CommentViewModel @Inject constructor(
         nextCursor = ""
         replyPages.clear()
         replyCursors.clear()
+        // 换歌 / 换排序要重新补拉预览头像，否则去重集合会让新评论永远拿不到头像
+        hydratedPreviewIds.clear()
         pendingAction = null
         _sortType.value = sort
         if (songmid.isEmpty()) {
@@ -145,6 +156,87 @@ class CommentViewModel @Inject constructor(
                     total = resolvedTotal,
                 ),
             )
+            // 主评论随包下发的预览回复（SubCmListV1）服务端不带任何图片字段——
+            // Avatar / IdentityPic / PdStaticPic / VipIcon 实测全空，只有展开后走
+            // GetReplyCommentList 才有真头像。这里对有预览回复的评论自动补拉一次，
+            // 把真头像填进 previewReplies，避免折叠态只显示首字母圆圈。
+            hydratePreviewReplyAvatars(songmid, mergedComments)
+        }
+    }
+
+    /**
+     * 为缺头像的评论补齐头像。
+     *
+     * 实测两类数据会缺头像：
+     * 1. 折叠态预览回复（`SubComments` / `SubCmListV1`）——首屏推荐流带真 `Avatar`，
+     *    但翻页接口返回精简结构（24 个字段 vs 69 个），`Avatar` 为空串；
+     * 2. 翻页后的主评论同理。
+     *
+     * 楼中楼接口（`GetReplyCommentList`）返回的是完整结构，带真头像。所以这里对有回复、
+     * 且预览回复缺头像的主评论补拉一次，把真头像填进去。
+     */
+    private fun hydratePreviewReplyAvatars(songmid: String, comments: List<Comment>) {
+        val targets = comments.filter { parent ->
+            parent.id.isNotBlank() &&
+                parent.previewReplies.isNotEmpty() &&
+                parent.previewReplies.any { it.avatarUrl.isBlank() } &&
+                parent.id !in hydratedPreviewIds
+        }
+        android.util.Log.i(
+            "CommentHydrate",
+            "comments=${comments.size} withPreview=${comments.count { it.previewReplies.isNotEmpty() }} " +
+                "targets=${targets.size} " +
+                "avatarStates=" + comments.filter { it.previewReplies.isNotEmpty() }
+                .map { p -> "${p.nickname}:${p.previewReplies.map { it.avatarUrl.isNotBlank() }}" },
+        )
+        if (targets.isEmpty()) return
+        targets.forEach { parent -> hydratedPreviewIds += parent.id }
+        // 与主列表共用 loadJob：换歌 / 换排序时 load() 会 cancel() 掉它，
+        // 避免旧歌的补拉结果写进新歌的 state。
+        viewModelScope.launch {
+            val songAtStart = songmid
+            targets.forEach { parent ->
+                val result = runCatching {
+                    repository.getReplies(
+                        songmid = songAtStart,
+                        parentCommentId = parent.id,
+                        page = 1,
+                        num = PAGE_SIZE,
+                        cursor = "",
+                    )
+                }.getOrNull() ?: return@forEach
+                val fetched = result.comments
+                android.util.Log.i(
+                    "CommentHydrate",
+                    "parent=${parent.id} previewCount=${parent.previewReplies.size} " +
+                        "fetched=${fetched.size} fetchedAvatars=${fetched.map { it.avatarUrl.isNotBlank() }} " +
+                        "previewIds=${parent.previewReplies.map { it.id }} fetchedIds=${fetched.map { it.id }}",
+                )
+                if (fetched.isEmpty()) return@forEach
+                val byId = fetched.associateBy { it.id }
+                val latest = _uiState.value as? CommentUiState.Success ?: return@launch
+                _uiState.value = latest.copy(
+                    comments = latest.comments.map { item ->
+                        if (item.id != parent.id) return@map item
+                        // 逐条按 id 对齐，只替换头像字段，保留原顺序与其余内容
+                        item.copy(
+                            previewReplies = item.previewReplies.mapIndexed { idx, preview ->
+                                // 先按 id 找；id 对不上时退回同位置（预览回复与楼中楼接口
+                                // 返回的 CmId 并不总是同一个值）
+                                val real = byId[preview.id]
+                                    ?: fetched.getOrNull(idx)
+                                if (real != null && preview.avatarUrl.isBlank() &&
+                                    real.avatarUrl.isNotBlank()
+                                ) {
+                                    preview.copy(avatarUrl = real.avatarUrl)
+                                } else {
+                                    preview
+                                }
+                            },
+                        )
+                    },
+                )
+            }
         }
     }
 
@@ -176,18 +268,28 @@ class CommentViewModel @Inject constructor(
             val addedCount = merged.size - latest.comments.size
             val cursorStuck = result.nextCursor.isNotEmpty() && result.nextCursor == requestCursor
             val resolvedTotal = maxOf(latest.total, result.total)
+            // 本页全是重复（addedCount == 0）不等于「没有更多了」：
+            // 推荐流首屏（GetRecCommentList）已包含大量热评，接着翻 GetHotCommentList 时
+            // 整页都可能是已存在的评论。旧实现把它当结束条件，于是「只有前几个评论能出来」。
+            // 正确判据：服务端明确无更多数据（receivedThisPage <= 0）或游标卡住不动。
+            val pageHasData = result.comments.isNotEmpty()
+            val noMoreData = !pageHasData && result.nextCursor.isEmpty()
             page = nextPage
             if (result.nextCursor.isNotEmpty()) nextCursor = result.nextCursor
             _uiState.value = latest.copy(
                 comments = merged,
                 total = resolvedTotal,
                 loadingMore = false,
-                exhausted = isLastPage(
-                    receivedThisPage = result.comments.size,
-                    accumulated = merged.size,
-                    total = resolvedTotal,
-                ) || addedCount == 0 || cursorStuck,
+                exhausted = noMoreData || cursorStuck ||
+                    isLastPage(
+                        receivedThisPage = result.comments.size,
+                        accumulated = merged.size,
+                        total = resolvedTotal,
+                    ),
             )
+            // 翻页接口返回的是精简结构：预览回复只有 24 个字段且 Avatar 为空串
+            // （首屏推荐流有 69 个字段且带真头像）。所以翻页后同样要补拉一次。
+            hydratePreviewReplyAvatars(songmid, merged)
         }
     }
 
@@ -321,14 +423,23 @@ class CommentViewModel @Inject constructor(
 
     // ---------------------------------------------------------------- 楼中楼回复
 
-    /** 展开 / 收起某条主评论的回复。已加载过则只切换展开态，不重复打网络。 */
+    /**
+     * 展开 / 收起某条主评论的回复。
+     *
+     * 收起只切换「是否可见」，**不丢弃已加载的回复**——再次展开直接复用缓存，
+     * 不再重复打网络（旧实现用 `replies - parent.id` 删除数据，导致每次展开都重新请求）。
+     * 可见性由 `collapsedReplyIds` 表达。
+     */
     fun toggleReplies(songmid: String, parent: Comment) {
         val current = _uiState.value as? CommentUiState.Success ?: return
+        if (parent.id in current.collapsedReplyIds) {
+            // 已加载过 → 直接展开
+            _uiState.value = current.copy(collapsedReplyIds = current.collapsedReplyIds - parent.id)
+            return
+        }
         if (current.replies.containsKey(parent.id)) {
-            _uiState.value = current.copy(
-                replies = current.replies - parent.id,
-                repliesHasMore = current.repliesHasMore - parent.id,
-            )
+            // 有缓存但当前是展开的 → 收起（保留数据）
+            _uiState.value = current.copy(collapsedReplyIds = current.collapsedReplyIds + parent.id)
             return
         }
         loadReplies(songmid, parent)
@@ -354,6 +465,8 @@ class CommentViewModel @Inject constructor(
             val latest = _uiState.value as? CommentUiState.Success ?: return@launch
             val pendingLocalReplies = recentlyRepliedByParent[parent.id].orEmpty()
                 .filterNot { it.id.isNotEmpty() && it.id in deletedCommentIds }
+            // 楼中楼接口返回空时才退回预览回复兜底。
+            // 注意：预览回复在翻页场景是精简结构（无头像），只作为「至少有内容可看」的最后手段。
             val fetched = result.comments.ifEmpty { parent.previewReplies }
                 .filterNot { it.id.isNotEmpty() && it.id in deletedCommentIds }
             val loaded = (pendingLocalReplies + fetched).distinctBy {
@@ -365,6 +478,8 @@ class CommentViewModel @Inject constructor(
             _uiState.value = latest.copy(
                 replies = latest.replies + (parent.id to loaded),
                 loadingReplies = latest.loadingReplies - parent.id,
+                // 首次加载成功即视为「展开」：从收起集合移除
+                collapsedReplyIds = latest.collapsedReplyIds - parent.id,
                 repliesHasMore = if (hasMore) latest.repliesHasMore + parent.id else latest.repliesHasMore - parent.id,
                 replyErrors = if (loaded.isEmpty() && result.total == 0) {
                     latest.replyErrors + (parent.id to "暂时没有回复")
@@ -400,7 +515,10 @@ class CommentViewModel @Inject constructor(
             val cursorStuck = result.nextCursor.isNotEmpty() && result.nextCursor == cursor
             replyPages[parent.id] = nextPage
             if (result.nextCursor.isNotEmpty()) replyCursors[parent.id] = result.nextCursor
-            val hasMore = result.hasMore && added > 0 && !cursorStuck && result.nextCursor.isNotEmpty()
+            // 与主评论翻页同理：`added == 0`（整页重复）不代表到底。
+            // 只有服务端明确不再返回数据、或游标卡住不动，才算没有更多回复。
+            val noMoreData = result.comments.isEmpty() && result.nextCursor.isEmpty()
+            val hasMore = !noMoreData && !cursorStuck && result.nextCursor.isNotEmpty()
             _uiState.value = latest.copy(
                 replies = latest.replies + (parent.id to merged),
                 loadingReplies = latest.loadingReplies - parent.id,
@@ -450,20 +568,18 @@ class CommentViewModel @Inject constructor(
                 )
                 recentlyRepliedByParent.getOrPut(target.parentCommentId) { mutableListOf() }.add(0, enriched)
                 pendingAction = null
-                val hasExpandedThread = latest.replies.containsKey(target.parentCommentId)
+                // 新回复同时进入「已展开的楼中楼」和「折叠态预览」，两处都立刻可见：
+                // 只更新 replies 的话，收起后预览里看不到刚发的这条（要重新拉接口才出现）。
                 val existing = latest.replies[target.parentCommentId].orEmpty()
-                val nextReplies = if (hasExpandedThread) {
-                    latest.replies + (target.parentCommentId to (listOf(enriched) + existing))
-                } else {
-                    latest.replies
-                }
+                val nextReplies = latest.replies + (target.parentCommentId to (listOf(enriched) + existing))
                 _uiState.value = latest.copy(
                     replies = nextReplies,
                     comments = latest.comments.map { item ->
                         if (item.id == target.parentCommentId) {
                             item.copy(
                                 replyCount = item.replyCount + 1,
-                                previewReplies = if (hasExpandedThread) item.previewReplies else listOf(enriched) + item.previewReplies,
+                                previewReplies = listOf(enriched) +
+                                    item.previewReplies.filterNot { it.id == enriched.id },
                             )
                         } else {
                             item

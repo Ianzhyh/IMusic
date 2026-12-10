@@ -170,7 +170,7 @@ class CommentViewModelTest {
     }
 
     @Test
-    fun `再次点击展开会收起且不重复请求`() = runTest(testDispatcher) {
+    fun `再次点击展开会收起但不重复请求且保留缓存`() = runTest(testDispatcher) {
         val parent = comment("p1").copy(replyCount = 2)
         coEvery { repository.getComments("mid", 1, CommentViewModel.PAGE_SIZE, CommentSortType.RECOMMEND, "") } returns
             CommentPage(listOf(parent), total = 1, nextCursor = "", hasMore = false)
@@ -185,7 +185,15 @@ class CommentViewModelTest {
         advanceUntilIdle()
 
         val state = viewModel.uiState.value as CommentUiState.Success
-        assertTrue("收起后不应再保留该楼的数据", "p1" !in state.replies)
+        assertTrue("收起后必须标记为 collapsed", "p1" in state.collapsedReplyIds)
+        assertEquals("收起不应丢弃已加载的回复", 2, state.replies["p1"]?.size)
+        coVerify(exactly = 1) { repository.getReplies("mid", "p1", 1, CommentViewModel.PAGE_SIZE, "") }
+
+        // 再次展开：复用缓存，不打网络
+        viewModel.toggleReplies("mid", parent)
+        advanceUntilIdle()
+        val reopened = viewModel.uiState.value as CommentUiState.Success
+        assertTrue("再次展开必须从 collapsed 移除", "p1" !in reopened.collapsedReplyIds)
         coVerify(exactly = 1) { repository.getReplies("mid", "p1", 1, CommentViewModel.PAGE_SIZE, "") }
     }
 
@@ -205,6 +213,116 @@ class CommentViewModelTest {
         val state = viewModel.uiState.value as CommentUiState.Success
         assertEquals("暂时没有回复", state.replyErrors["p1"])
         assertTrue(state.loadingReplies.isEmpty())
+    }
+
+    /**
+     * 整页重复不等于到底。
+     *
+     * 回归点：推荐流首屏 `GetRecCommentList` 已含大量热评，第 2 页起接 `GetHotCommentList`
+     * 时整页都可能与首屏重复。旧实现用 `addedCount == 0` 判结束，于是翻两页就停，
+     * 表现为「只有前面几个评论能加载出来」。
+     */
+    @Test
+    fun `本页全是重复评论时不应停止翻页`() = runTest(testDispatcher) {
+        val firstPage = (1..3).map { comment("c$it") }
+        coEvery { repository.getComments("mid", 1, CommentViewModel.PAGE_SIZE, CommentSortType.RECOMMEND, "") } returns
+            CommentPage(firstPage, total = 100, nextCursor = "seq-1", hasMore = true)
+        // 第二页返回的全是首屏已有的评论（服务端高度重叠）
+        coEvery { repository.getComments("mid", 2, CommentViewModel.PAGE_SIZE, CommentSortType.RECOMMEND, "seq-1") } returns
+            CommentPage(firstPage, total = 100, nextCursor = "seq-2", hasMore = true)
+
+        viewModel.load("mid")
+        advanceUntilIdle()
+        viewModel.loadMore("mid")
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value as CommentUiState.Success
+        assertFalse(
+            "整页重复但服务端仍有游标时，必须继续允许翻页",
+            state.exhausted,
+        )
+    }
+
+    @Test
+    fun `服务端不再返回数据且无游标时判定到底`() = runTest(testDispatcher) {
+        coEvery { repository.getComments("mid", 1, CommentViewModel.PAGE_SIZE, CommentSortType.RECOMMEND, "") } returns
+            CommentPage((1..3).map { comment("c$it") }, total = 100, nextCursor = "seq-1", hasMore = true)
+        coEvery { repository.getComments("mid", 2, CommentViewModel.PAGE_SIZE, CommentSortType.RECOMMEND, "seq-1") } returns
+            CommentPage(emptyList(), total = 100, nextCursor = "", hasMore = false)
+
+        viewModel.load("mid")
+        advanceUntilIdle()
+        viewModel.loadMore("mid")
+        advanceUntilIdle()
+
+        assertTrue((viewModel.uiState.value as CommentUiState.Success).exhausted)
+    }
+
+    /**
+     * 折叠态预览回复的头像补齐。
+     *
+     * 服务端随主评论下发的 `SubCmListV1` 预览回复 Avatar 恒为空（实测 Avatar / IdentityPic /
+     * PdStaticPic / VipIcon 全空），只有 GetReplyCommentList 才有真头像。所以 `load()` 完成后
+     * 必须自动补拉一次，把真头像填进 `previewReplies`，否则折叠态只显示首字母圆圈。
+     */
+    @Test
+    fun `加载完成后自动补拉预览回复头像`() = runTest(testDispatcher) {
+        val previewNoAvatar = comment("r1").copy(avatarUrl = "")
+        val parent = comment("p1").copy(replyCount = 1, previewReplies = listOf(previewNoAvatar))
+        coEvery { repository.getComments("mid", 1, CommentViewModel.PAGE_SIZE, CommentSortType.RECOMMEND, "") } returns
+            CommentPage(listOf(parent), total = 1, nextCursor = "", hasMore = false)
+        coEvery { repository.getReplies("mid", "p1", 1, CommentViewModel.PAGE_SIZE, "") } returns
+            CommentPage(
+                comments = listOf(comment("r1").copy(avatarUrl = "https://img/r1.jpg")),
+                total = 1,
+            )
+
+        viewModel.load("mid")
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value as CommentUiState.Success
+        val hydrated = state.comments.single().previewReplies.single()
+        assertEquals("https://img/r1.jpg", hydrated.avatarUrl)
+    }
+
+    @Test
+    fun `预览回复 id 对不上时按位置兜底补头像`() = runTest(testDispatcher) {
+        // 预览回复的 CmId 与楼中楼接口返回的 CmId 未必同一个值，必须能按位置兜底
+        val parent = comment("p1").copy(
+            replyCount = 1,
+            previewReplies = listOf(comment("preview-only-id").copy(avatarUrl = "")),
+        )
+        coEvery { repository.getComments("mid", 1, CommentViewModel.PAGE_SIZE, CommentSortType.RECOMMEND, "") } returns
+            CommentPage(listOf(parent), total = 1, nextCursor = "", hasMore = false)
+        coEvery { repository.getReplies("mid", "p1", 1, CommentViewModel.PAGE_SIZE, "") } returns
+            CommentPage(
+                comments = listOf(comment("api-id").copy(avatarUrl = "https://img/real.jpg")),
+                total = 1,
+            )
+
+        viewModel.load("mid")
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value as CommentUiState.Success
+        assertEquals(
+            "https://img/real.jpg",
+            state.comments.single().previewReplies.single().avatarUrl,
+        )
+    }
+
+    @Test
+    fun `预览回复已有头像时不重复请求`() = runTest(testDispatcher) {
+        val parent = comment("p1").copy(
+            replyCount = 1,
+            previewReplies = listOf(comment("r1").copy(avatarUrl = "https://img/existing.jpg")),
+        )
+        coEvery { repository.getComments("mid", 1, CommentViewModel.PAGE_SIZE, CommentSortType.RECOMMEND, "") } returns
+            CommentPage(listOf(parent), total = 1, nextCursor = "", hasMore = false)
+
+        viewModel.load("mid")
+        advanceUntilIdle()
+
+        coVerify(exactly = 0) { repository.getReplies("mid", "p1", 1, CommentViewModel.PAGE_SIZE, "") }
     }
 
     @Test

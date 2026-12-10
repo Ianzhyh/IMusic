@@ -9,11 +9,15 @@ import com.ianmusica.android.data.repository.QQAccountRepository
 import com.ianmusica.android.domain.CloudAlbum
 import com.ianmusica.android.domain.CloudArtist
 import com.ianmusica.android.domain.CloudPlaylist
+import com.ianmusica.android.domain.DislikeCategory
+import com.ianmusica.android.domain.DislikeOverview
 import com.ianmusica.android.domain.ListenRankEntry
 import com.ianmusica.android.domain.PlaylistCard
 import com.ianmusica.android.domain.PlaylistItem
 import com.ianmusica.android.domain.PlaylistRepository
 import com.ianmusica.android.domain.QQUserProfile
+import com.ianmusica.android.domain.SoundPowerProfile
+import com.ianmusica.android.domain.UserMusicGeneSummary
 import com.ianmusica.android.domain.toPlaylistItem
 import com.ianmusica.android.ui.components.AppToastManager
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -51,6 +55,14 @@ class LibraryViewModel @Inject constructor(
     val monthListenRank: StateFlow<List<ListenRankEntry>> = accountRepository.monthListenRank
     val isSyncingCloud: StateFlow<Boolean> = accountRepository.isSyncing
     val lastSyncTimeMs: StateFlow<Long> = accountRepository.lastSyncTimeMs
+    val isCredentialExpired: StateFlow<Boolean> = accountRepository.isCredentialExpired
+    val soundPower: StateFlow<SoundPowerProfile?> = accountRepository.soundPower
+    val musicGene: StateFlow<UserMusicGeneSummary?> = accountRepository.musicGene
+    val isLoadingInsights: StateFlow<Boolean> = accountRepository.isLoadingInsights
+    val dislikeOverview: StateFlow<DislikeOverview> = accountRepository.dislikeOverview
+    val isLoadingDislikes: StateFlow<Boolean> = accountRepository.isLoadingDislikes
+    val isDislikeFeatureReady: Boolean
+        get() = QQAccountRepository.DISLIKE_BACKEND_READY
 
     /** 尚未成功写回云端的红心变更条数（离线点击 / 弱网失败时非 0，登录后自动清零）。 */
     private val _pendingLikeSyncCount = MutableStateFlow(0)
@@ -96,10 +108,20 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
-    /** 云端删除自建歌单。 */
+    /** 删除自建歌单。 */
     fun deleteCloudPlaylist(dirId: Int) {
         accountRepository.deleteCloudPlaylist(dirId) { ok ->
-            AppToastManager.show(if (ok) "已从云端删除歌单" else "云端删除失败")
+            AppToastManager.show(if (ok) "歌单已删除" else "删除失败，请稍后重试")
+        }
+    }
+
+    /** 直接向自建歌单添加单曲（登录态直写账号歌单并同步本地缓存）。 */
+    fun addSongToCloudPlaylist(playlist: CloudPlaylist, item: PlaylistItem) {
+        if (playlist.dirId <= 0) return
+        accountRepository.addSongToCloudPlaylist(playlist.dirId, item) { ok ->
+            AppToastManager.show(
+                if (ok) "已添加到「${playlist.title}」" else "添加失败，请稍后重试",
+            )
         }
     }
 
@@ -124,13 +146,60 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
+    /** 收藏 / 取消收藏专辑到 QQ 音乐云端。 */
+    fun toggleCollectAlbum(albumId: Long, save: Boolean) {
+        accountRepository.toggleCollectAlbum(albumId, save) { ok ->
+            if (ok) {
+                AppToastManager.show(if (save) "已同步收藏专辑到 QQ 音乐" else "已取消云端收藏专辑")
+            } else {
+                AppToastManager.show("专辑云端收藏暂未就绪或请先登录")
+            }
+        }
+    }
+
+    /** 轻量探活当前登录凭证状态。 */
+    fun checkCredentialStatus() {
+        accountRepository.checkCredentialStatus()
+    }
+
+    /** 刷新账号主页洞察（音响力等级、勋章、音乐基因）。 */
+    fun refreshAccountInsights() {
+        accountRepository.refreshAccountInsights()
+    }
+
+    /** 刷新不喜欢 / 推荐屏蔽列表。 */
+    fun refreshDislikeList(category: DislikeCategory? = null) {
+        accountRepository.refreshDislikeList(category)
+    }
+
+    /** 从不喜欢列表中移除条目（恢复推荐）。 */
+    fun removeDislikeItem(category: DislikeCategory, id: Long) {
+        accountRepository.setDislike(category, id, dislike = false) { ok ->
+            AppToastManager.show(if (ok) "已移出不喜欢列表" else "操作失败，请稍后重试")
+        }
+    }
+
+    /** 标记单曲为不喜欢 / 减少推荐。 */
+    fun dislikeSong(songmid: String) {
+        accountRepository.dislikeSongByMid(songmid) { ok ->
+            AppToastManager.show(if (ok) "已减少同类推荐" else "操作失败，请先登录 QQ 音乐")
+        }
+    }
+
+    /** 清空全部不喜欢歌曲。 */
+    fun clearAllDislikedSongs() {
+        accountRepository.clearAllDislikedSongs { ok ->
+            AppToastManager.show(if (ok) "已清空不喜欢歌曲" else "清空失败，请稍后重试")
+        }
+    }
+
     fun createCustomPlaylist(name: String) {
         viewModelScope.launch {
             val localId = musicRepository.createCustomPlaylist(name)
             if (accountRepository.isLoggedIn && localId > 0L) {
-                // 建好立刻在云端建同名歌单并绑定 dirId：否则之后往本地歌单加的歌永远上不了云
+                // 建好立刻在账号下建同名歌单并绑定 dirId：否则之后加的歌无法同步
                 accountRepository.createCloudPlaylistAndBind(localId, name) { ok ->
-                    if (ok) AppToastManager.show("「$name」已同步到 QQ 音乐云端")
+                    if (ok) AppToastManager.show("已新建歌单「$name」")
                 }
             }
         }

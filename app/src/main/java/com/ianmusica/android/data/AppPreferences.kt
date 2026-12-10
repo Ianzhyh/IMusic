@@ -50,6 +50,10 @@ class AppPreferences @Inject constructor(
         /** 搜索历史反序列化用的泛型 Type，提前解析避免 R8 剥掉匿名 TypeToken 的泛型签名。 */
         private val SEARCH_HISTORY_TYPE: java.lang.reflect.Type =
             object : TypeToken<List<String>>() {}.type
+
+        /** 从搜索历史列表中删除单条匹配项（保留其余条目的原始先后顺序）。 */
+        internal fun removeSearchHistoryEntry(current: List<String>, target: String): List<String> =
+            current.filterNot { it == target }
     }
 
     /** 使用 JSON 序列化，避免分隔符与歌曲名/艺术家名冲突 */
@@ -172,6 +176,16 @@ class AppPreferences @Inject constructor(
         } else {
             // 兼容旧格式
             raw.split(";;;").filter { it.isNotBlank() }
+        }
+    }
+
+    suspend fun removeSearchHistory(query: String) {
+        if (query.isBlank()) return
+        dataStore.edit { preferences ->
+            val raw = preferences[SEARCH_HISTORY] ?: ""
+            val current = deserializeSearchHistory(raw)
+            val updated = removeSearchHistoryEntry(current, query)
+            preferences[SEARCH_HISTORY] = if (updated.isEmpty()) "" else gson.toJson(updated)
         }
     }
 

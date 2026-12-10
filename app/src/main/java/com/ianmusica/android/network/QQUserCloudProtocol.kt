@@ -5,9 +5,14 @@ import com.ianmusica.android.data.AppPreferences
 import com.ianmusica.android.domain.CloudAlbum
 import com.ianmusica.android.domain.CloudArtist
 import com.ianmusica.android.domain.CloudPlaylist
+import com.ianmusica.android.domain.DislikeCategory
+import com.ianmusica.android.domain.DislikeEntry
 import com.ianmusica.android.domain.ListenRankEntry
 import com.ianmusica.android.domain.QQUserProfile
 import com.ianmusica.android.domain.Song
+import com.ianmusica.android.domain.SoundPowerMedal
+import com.ianmusica.android.domain.SoundPowerProfile
+import com.ianmusica.android.domain.UserMusicGeneSummary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -15,6 +20,10 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -53,10 +62,44 @@ class QQUserCloudProtocol @Inject constructor(
     private suspend fun postMusicu(payload: JSONObject): JSONObject =
         transport.postSignedMusicu(payload)
 
-    private suspend fun postMusicuPlain(payload: JSONObject): JSONObject {
+    private suspend fun postMusicuPlain(
+        payload: JSONObject,
+        userAgent: String? = null,
+    ): JSONObject {
         val body = payload.toString().toRequestBody(jsonMediaType)
-        val raw = transport.apiService.postMusicuRaw(musicuUrl, body).string()
-        return JSONObject(raw)
+        if (userAgent.isNullOrBlank()) {
+            val raw = transport.apiService.postMusicuRaw(musicuUrl, body).string()
+            return JSONObject(raw)
+        }
+        val req = Request.Builder()
+            .url(musicuUrl)
+            .post(body)
+            .header("Content-Type", "application/json; charset=utf-8")
+            .header("Accept", "application/json")
+            .header("User-Agent", userAgent)
+            .build()
+        return transport.okHttpClient.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (raw.isBlank()) JSONObject() else JSONObject(raw)
+        }
+    }
+
+    /**
+     * 对齐 `luren-dc/QQMusicApi` 默认 Android 通道（`ct=11, cv=20090008, v=20090008`, `musicu.fcg`）执行请求，
+     * 用于音响力、勋章馆、音乐基因等仅在移动端通道返回完整数据的接口；
+     * 若主通道无数据或返回错误码，自动降级重试 Web `ag-1` 签名通道。
+     */
+    private suspend fun postAndroidMusicu(
+        buildModules: JSONObject.() -> Unit,
+    ): JSONObject {
+        val androidPayload = JSONObject().apply {
+            put("comm", jsonParser.buildAndroidCommJson(cv = 20090008))
+            buildModules()
+        }
+        return postMusicuPlain(
+            payload = androidPayload,
+            userAgent = "QQMusic 20090008(android 14)",
+        )
     }
 
     private fun getRaw(url: String): JSONObject? {
@@ -153,7 +196,7 @@ class QQUserCloudProtocol @Inject constructor(
             val nickname = creator?.optString("nick", "").orEmpty().ifBlank { "QQ 音乐用户" }
             val avatar = creator?.optString("headpic", "").orEmpty()
                 .replace("http://", "https://")
-            val encryptUin = creator?.optString("encrypt_uin", "").orEmpty()
+            var encryptUin = creator?.optString("encrypt_uin", "").orEmpty()
                 .ifBlank { jsonParser.extractEncryptUin() }
             val lvInfo = creator?.optJSONObject("lvinfo") ?: data?.optJSONObject("lvinfo")
             val accountLevel = maxOf(
@@ -167,8 +210,10 @@ class QQUserCloudProtocol @Inject constructor(
             val signature = creator?.optString("desc", "").orEmpty()
                 .ifBlank { creator?.optString("signature", "").orEmpty() }
 
-            // 同包并发查询 SRFVipQuery_V2（主，含官方徽章等级）+ vip_login_base（兜底）
+            // 同包并发查询 SRFVipQuery_V2（主，含官方徽章等级）+ vip_login_base（兜底 + 到期日/配额）+ GetHomepageHeader（主页背景图）
             var badge: VipBadgeInfo? = null
+            var vipExtras = VipExtras()
+            var backgroundImageUrl = ""
             runCatching {
                 val vipPayload = JSONObject().apply {
                     put("comm", jsonParser.buildCommJson(ct = 24, cv = 4747474))
@@ -184,6 +229,16 @@ class QQUserCloudProtocol @Inject constructor(
                         put("method", "vip_login_base")
                         put("param", JSONObject())
                     })
+                    if (encryptUin.isNotBlank()) {
+                        put("homepage", JSONObject().apply {
+                            put("module", "music.UnifiedHomepage.UnifiedHomepageSrv")
+                            put("method", "GetHomepageHeader")
+                            put("param", JSONObject().apply {
+                                put("uin", encryptUin)
+                                put("IsQueryTabDetail", 1)
+                            })
+                        })
+                    }
                 }
                 val vipRoot = postMusicu(vipPayload)
                 val infoMap = vipRoot.optJSONObject("membership")
@@ -193,6 +248,21 @@ class QQUserCloudProtocol @Inject constructor(
                     ?: infoMap?.keys()?.asSequence()?.firstOrNull()?.let { infoMap.optJSONObject(it) }
                 val fallbackObj = vipRoot.optJSONObject("vip_fallback")?.optJSONObject("data")
                 badge = parseVipMembership(v2Obj) ?: parseVipMembership(fallbackObj)
+                vipExtras = parseVipExtras(fallbackObj)
+                val homepageData = vipRoot.optJSONObject("homepage")?.optJSONObject("data")
+                backgroundImageUrl = parseHomepageBackgroundUrl(homepageData)
+                if (encryptUin.isBlank()) {
+                    encryptUin = homepageData?.optJSONObject("Info")
+                        ?.optJSONObject("BaseInfo")
+                        ?.optString("EncryptedUin", "")
+                        .orEmpty()
+                        .ifBlank {
+                            fallbackObj?.optJSONObject("userinfo")?.optString("enc_uin", "").orEmpty()
+                        }
+                        .ifBlank {
+                            fallbackObj?.optString("enc_uin", "").orEmpty()
+                        }
+                }
             }
 
             if (root?.optInt("code", -1) != 0 && avatar.isEmpty() && nickname == "QQ 音乐用户") {
@@ -215,6 +285,11 @@ class QQUserCloudProtocol @Inject constructor(
                 fansCount = fansCount,
                 totalListenedSongs = totalListened,
                 loginType = jsonParser.extractLoginType(),
+                vipExpireDate = vipExtras.expireDate,
+                vipScore = vipExtras.score,
+                backgroundImageUrl = backgroundImageUrl,
+                maxCloudPlaylists = vipExtras.maxCloudPlaylists,
+                maxCloudSongs = vipExtras.maxCloudSongs,
             )
         } catch (e: Exception) {
             Log.w("QQUserCloud", "fetchUserProfile failed", e)
@@ -579,16 +654,31 @@ class QQUserCloudProtocol @Inject constructor(
      * - 优先走 `ag-1` 签名通道 + Web 公参（`ct=24, cv=4747474`），首页为空时回退 Android 公参；
      * - 同步提取每条记录自带的 `listenCnt` / `playCnt` 计数供播放量排序使用。
      */
-    suspend fun fetchCloudRecentSongs(limit: Int = MAX_RECENT_SONGS): List<Song> =
-        fetchCloudRecentSongsWithCounts(limit).first
+    /** 云端最近播放查询结果：歌曲列表 + 播放次数 + 每首曲目真实最后播放时间戳（毫秒）。 */
+    data class CloudRecentSyncResult(
+        val songs: List<Song>,
+        val playCounts: Map<String, Int>,
+        val lastPlayTimeMs: Map<String, Long>,
+    )
 
-    suspend fun fetchCloudRecentSongsWithCounts(limit: Int = MAX_RECENT_SONGS): Pair<List<Song>, Map<String, Int>> =
+    suspend fun fetchCloudRecentSongs(limit: Int = MAX_RECENT_SONGS): List<Song> =
+        fetchCloudRecentSongsWithMetadata(limit).songs
+
+    suspend fun fetchCloudRecentSongsWithCounts(limit: Int = MAX_RECENT_SONGS): Pair<List<Song>, Map<String, Int>> {
+        val result = fetchCloudRecentSongsWithMetadata(limit)
+        return result.songs to result.playCounts
+    }
+
+    suspend fun fetchCloudRecentSongsWithMetadata(limit: Int = MAX_RECENT_SONGS): CloudRecentSyncResult =
         withContext(Dispatchers.IO) {
-            if (!jsonParser.isLoggedIn()) return@withContext emptyList<Song>() to emptyMap()
+            if (!jsonParser.isLoggedIn()) {
+                return@withContext CloudRecentSyncResult(emptyList(), emptyMap(), emptyMap())
+            }
             val maxTotal = limit.coerceIn(1, MAX_RECENT_SONGS)
             val seen = HashSet<String>()
             val collected = mutableListOf<Song>()
             val playCounts = HashMap<String, Int>()
+            val lastPlayTimeMs = HashMap<String, Long>()
             var cursorLastTime = 0L
             var useAndroidComm = false
             var page = 0
@@ -615,6 +705,11 @@ class QQUserCloudProtocol @Inject constructor(
                         if (entry.lastTime in 1 until oldestTime) {
                             oldestTime = entry.lastTime
                         }
+                        if (entry.lastTime > 0L) {
+                            val tsMs = if (entry.lastTime < 10_000_000_000L) entry.lastTime * 1000L else entry.lastTime
+                            val prevTs = lastPlayTimeMs[entry.song.id] ?: 0L
+                            if (tsMs > prevTs) lastPlayTimeMs[entry.song.id] = tsMs
+                        }
                         if (entry.listenCount > 0) {
                             val prev = playCounts[entry.song.id] ?: 0
                             if (entry.listenCount > prev) playCounts[entry.song.id] = entry.listenCount
@@ -636,10 +731,10 @@ class QQUserCloudProtocol @Inject constructor(
                     cursorLastTime = oldestTime
                 }
                 Log.i("QQUserCloud", "fetchCloudRecentSongs synced=${collected.size} counts=${playCounts.size} pages=$page")
-                collected.take(maxTotal) to playCounts
+                CloudRecentSyncResult(collected.take(maxTotal), playCounts, lastPlayTimeMs)
             } catch (e: Exception) {
                 Log.w("QQUserCloud", "fetchCloudRecentSongs failed at size=${collected.size}", e)
-                collected.take(maxTotal) to playCounts
+                CloudRecentSyncResult(collected.take(maxTotal), playCounts, lastPlayTimeMs)
             }
         }
 
@@ -1092,6 +1187,609 @@ class QQUserCloudProtocol @Inject constructor(
             Log.w("QQUserCloud", "favPlaylistCloud failed", e)
             false
         }
+    }
+
+    // ── P0：VIP 附加信息、主页背景图、服务端登出、凭证探活与专辑云端收藏 ──
+
+    internal data class VipExtras(
+        val expireDate: String = "",
+        val score: Int = 0,
+        val maxCloudPlaylists: Int = 0,
+        val maxCloudSongs: Int = 0,
+    )
+
+    internal fun parseVipExtras(fallbackData: JSONObject?): VipExtras {
+        if (fallbackData == null) return VipExtras()
+        val identity = fallbackData.optJSONObject("identity")
+        val userinfo = fallbackData.optJSONObject("userinfo")
+        val directDate = sequenceOf(
+            identity?.optString("HugeVipEnd", ""),
+            identity?.optString("twelveEnd", ""),
+            identity?.optString("eightEnd", ""),
+            identity?.optString("GroupVipEnd", ""),
+            identity?.optString("CPLoverEnd", ""),
+            fallbackData.optString("starend", ""),
+            fallbackData.optString("ystarend", ""),
+        ).mapNotNull { raw ->
+            raw?.trim()?.takeIf { it.isNotEmpty() && !it.startsWith("0000") }
+        }.firstOrNull().orEmpty()
+        val expireDate = directDate.ifBlank {
+            val ts = userinfo?.optLong("expire", 0L) ?: 0L
+            if (ts > 0L) {
+                val millis = if (ts > 10_000_000_000L) ts else ts * 1000L
+                SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("GMT+8")
+                }.format(Date(millis))
+            } else ""
+        }
+        val score = userinfo?.optInt("score", 0) ?: 0
+        val maxPlaylists = maxOf(
+            fallbackData.optInt("maxDirNum", 0),
+            fallbackData.optInt("max_dir_num", 0),
+            fallbackData.optInt("maxdirnum", 0),
+        )
+        val maxSongs = maxOf(
+            fallbackData.optInt("maxSongNum", 0),
+            fallbackData.optInt("max_song_num", 0),
+            fallbackData.optInt("maxsongnum", 0),
+        )
+        return VipExtras(
+            expireDate = expireDate,
+            score = score,
+            maxCloudPlaylists = maxPlaylists,
+            maxCloudSongs = maxSongs,
+        )
+    }
+
+    internal fun parseHomepageBackgroundUrl(homepageData: JSONObject?): String =
+        homepageData
+            ?.optJSONObject("Info")
+            ?.optJSONObject("BaseInfo")
+            ?.optString("BackgroundImage", "")
+            ?.trim()
+            ?.replace("http://", "https://")
+            .orEmpty()
+
+    internal fun isCredentialExpiredCode(code: Int): Boolean =
+        code == 1000 || code == 104401 || code == 104400
+
+    internal fun parseAlbumFavWriteSuccess(reqData: JSONObject?, albumId: Long): Boolean {
+        if (reqData == null || reqData.optInt("result", -1) != 0) return false
+        val failed = reqData.optJSONArray("v_failedAlbumId") ?: return true
+        for (i in 0 until failed.length()) {
+            if (failed.optLong(i, -1L) == albumId) return false
+        }
+        return true
+    }
+
+    /** 服务端正式吊销登录态（`music.login.LoginServer.Logout`）。 */
+    suspend fun logoutOnServer(): Boolean = withContext(Dispatchers.IO) {
+        if (!jsonParser.isLoggedIn()) return@withContext false
+        runCatching {
+            val payload = JSONObject().apply {
+                put("comm", jsonParser.buildCommJson(ct = 24, cv = 4747474))
+                put("req_0", JSONObject().apply {
+                    put("module", "music.login.LoginServer")
+                    put("method", "Logout")
+                    put("param", JSONObject())
+                })
+            }
+            postMusicu(payload).optJSONObject("req_0")?.optInt("code", -1) == 0
+        }.getOrDefault(false)
+    }
+
+    /** 轻量探活登录凭证是否过期（`music.UserInfo.userInfoServer.GetLoginUserInfo`）。 */
+    suspend fun checkCredentialExpired(): Boolean = withContext(Dispatchers.IO) {
+        if (!jsonParser.isLoggedIn()) return@withContext true
+        runCatching {
+            val payload = JSONObject().apply {
+                put("comm", jsonParser.buildCommJson(ct = 24, cv = 4747474))
+                put("req_0", JSONObject().apply {
+                    put("module", "music.UserInfo.userInfoServer")
+                    put("method", "GetLoginUserInfo")
+                    put("param", JSONObject())
+                })
+            }
+            val code = postMusicu(payload).optJSONObject("req_0")?.optInt("code", 0) ?: 0
+            isCredentialExpiredCode(code)
+        }.getOrDefault(false)
+    }
+
+    /** 云端收藏 / 取消收藏专辑（`music.musicasset.AlbumFavWrite`，强制要求数字 `albumId`）。 */
+    suspend fun favAlbumCloud(albumId: Long, save: Boolean): Boolean = withContext(Dispatchers.IO) {
+        if (!jsonParser.isLoggedIn() || albumId <= 0L) return@withContext false
+        runCatching {
+            val payload = JSONObject().apply {
+                put("comm", jsonParser.buildCommJson(ct = 24, cv = 4747474))
+                put("req_0", JSONObject().apply {
+                    put("module", "music.musicasset.AlbumFavWrite")
+                    put("method", if (save) "FavAlbum" else "CancelFavAlbum")
+                    put("param", JSONObject().apply {
+                        put("v_albumId", JSONArray().put(albumId))
+                    })
+                })
+            }
+            val req0 = postMusicu(payload).optJSONObject("req_0")
+            req0?.optInt("code", -1) == 0 && parseAlbumFavWriteSuccess(req0.optJSONObject("data"), albumId)
+        }.getOrDefault(false)
+    }
+
+    // ── P1：音响力等级 + 今日听歌时长 + 听歌勋章墙 + 音乐基因 ──
+
+    internal fun parseSoundPowerResponse(
+        powerData: JSONObject?,
+        medalData: JSONObject?,
+    ): SoundPowerProfile? {
+        if (powerData == null && medalData == null) return null
+        val powerInfo = powerData?.optJSONObject("powerInfo")
+            ?: powerData?.optJSONObject("power_info")
+            ?: powerData?.optJSONObject("PowerInfo")
+        val todayListenSeconds = maxOf(
+            powerData?.optInt("todayLT", 0) ?: 0,
+            powerData?.optInt("today_lt", 0) ?: 0,
+            powerData?.optInt("TodayLT", 0) ?: 0,
+        ).coerceAtLeast(0)
+
+        val medals = buildList {
+            val arr = medalData?.optJSONArray("MedalList")
+                ?: medalData?.optJSONArray("medalList")
+                ?: medalData?.optJSONArray("medal_list")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val pic = sequenceOf("PicURL", "picUrl", "pic_url", "Icon", "icon")
+                        .mapNotNull { key -> obj.optString(key, "").trim().takeIf { it.isNotEmpty() } }
+                        .firstOrNull()
+                        ?.replace("http://", "https://")
+                        .orEmpty()
+                    if (pic.isNotEmpty()) {
+                        add(SoundPowerMedal(picUrl = pic, scheme = obj.optString("Scheme", "").trim()))
+                    }
+                }
+            }
+        }
+        val medalCount = maxOf(
+            medalData?.optInt("MedalCnt", 0) ?: 0,
+            medalData?.optInt("medalCnt", 0) ?: 0,
+            powerData?.optInt("medalNum", 0) ?: 0,
+            medals.size,
+        )
+        // 即使 powerInfo 缺失，只要今日听歌时长或勋章数据任意一项有值也构建有效模型，不静默丢弃
+        if (powerInfo == null && todayListenSeconds <= 0 && medalCount <= 0 && medals.isEmpty()) {
+            return null
+        }
+
+        val level = powerInfo?.optInt("level", 0) ?: 0
+        val levelName = powerInfo?.optString("name", "")?.trim()
+            .orEmpty()
+            .ifBlank { if (level > 0) "S$level" else "S0" }
+        val levelIconUrl = powerInfo?.optString("icon", "")?.trim()
+            .orEmpty()
+            .replace("http://", "https://")
+        val totalValue = (powerInfo?.optInt("value", 0) ?: 0).coerceAtLeast(0)
+        val currentLevelValue = (powerInfo?.optInt("currentValue", 0) ?: 0).coerceAtLeast(0)
+        val nextLevelValue = (powerInfo?.optInt("nextValue", 0) ?: 0).coerceAtLeast(0)
+        val reachMaxLevel = (powerInfo?.optInt("reachMaxLevel", 0) ?: 0) == 1
+        val isHugeVipBoost = (powerInfo?.optBoolean("isHugeVip", false) == true) ||
+            (powerData?.optInt("isHugevip", 0) ?: 0) == 1
+
+        return SoundPowerProfile(
+            level = level,
+            levelName = levelName,
+            levelIconUrl = levelIconUrl,
+            totalValue = totalValue,
+            currentLevelValue = currentLevelValue,
+            nextLevelValue = nextLevelValue,
+            reachMaxLevel = reachMaxLevel,
+            isHugeVipBoost = isHugeVipBoost,
+            todayListenSeconds = todayListenSeconds,
+            medalCount = medalCount,
+            medals = medals,
+        )
+    }
+
+    internal fun parseMusicGeneResponse(data: JSONObject?): UserMusicGeneSummary? {
+        if (data == null) return null
+        val tags = LinkedHashSet<String>()
+        val preferences = data.optJSONObject("UserInfoCard")?.optJSONObject("Preferences")
+            ?: data.optJSONObject("userInfoCard")?.optJSONObject("preferences")
+            ?: data.optJSONObject("Preferences")
+            ?: data.optJSONArray("Tags")
+            ?: data.optJSONArray("StyleTags")
+        if (preferences != null) {
+            fun collectStrings(node: Any?) {
+                if (tags.size >= 8 || node == null) return
+                when (node) {
+                    is String -> {
+                        val cleaned = node.trim()
+                        if (cleaned.length in 1..20 && !cleaned.startsWith("http")) {
+                            tags.add(cleaned)
+                        }
+                    }
+                    is JSONArray -> {
+                        for (i in 0 until node.length()) {
+                            collectStrings(node.opt(i))
+                            if (tags.size >= 8) break
+                        }
+                    }
+                    is JSONObject -> {
+                        val named = sequenceOf("Name", "name", "Title", "title", "TagName", "tagName", "Label", "label")
+                            .mapNotNull { k -> node.optString(k, "").trim().takeIf { it.isNotEmpty() } }
+                            .firstOrNull()
+                        if (named != null) {
+                            collectStrings(named)
+                        } else {
+                            val keys = node.keys()
+                            while (keys.hasNext() && tags.size < 8) {
+                                val key = keys.next()
+                                if (key.contains("Url", ignoreCase = true) || key.contains("Icon", ignoreCase = true) ||
+                                    key.contains("Pic", ignoreCase = true) || key.contains("Scheme", ignoreCase = true) ||
+                                    key.contains("Id", ignoreCase = true) || key.contains("Color", ignoreCase = true)
+                                ) continue
+                                collectStrings(node.opt(key))
+                            }
+                        }
+                    }
+                }
+            }
+            collectStrings(preferences)
+        }
+
+        val highlights = buildList {
+            val reportArr = data.optJSONObject("ListeningReport")?.optJSONArray("Report")
+                ?: data.optJSONObject("listeningReport")?.optJSONArray("report")
+                ?: data.optJSONArray("Report")
+            if (reportArr != null) {
+                for (i in 0 until reportArr.length()) {
+                    if (size >= 4) break
+                    val obj = reportArr.optJSONObject(i) ?: continue
+                    val label = sequenceOf("Title", "title", "Name", "name", "MainTitle", "Header", "CardTitle")
+                        .mapNotNull { k -> obj.optString(k, "").trim().takeIf { it.isNotEmpty() } }
+                        .firstOrNull()
+                    val value = sequenceOf("Desc", "desc", "SubTitle", "subTitle", "Value", "value", "Text", "Content", "Summary")
+                        .mapNotNull { k -> obj.optString(k, "").trim().takeIf { it.isNotEmpty() } }
+                        .firstOrNull()
+                    if (label != null && value != null) {
+                        add(label to value)
+                    }
+                }
+            }
+        }
+        if (tags.isEmpty() && highlights.isEmpty()) return null
+        return UserMusicGeneSummary(tags = tags.toList(), reportHighlights = highlights)
+    }
+
+    /**
+     * 同包并发拉取音响力等级、今日听歌时长与听歌勋章墙。
+     * 优先走与 `QQMusicApi` 一致的 Android `ct=11, cv=20090008` `musicu.fcg` 通道，
+     * 失败或无数据时自动回退 Web `ag-1` 签名通道。
+     */
+    suspend fun fetchSoundPowerAndMedals(encryptUin: String): SoundPowerProfile? = withContext(Dispatchers.IO) {
+        if (!jsonParser.isLoggedIn()) return@withContext null
+        val buildModules: JSONObject.() -> Unit = {
+            put("power", JSONObject().apply {
+                put("module", "music.soundPower.SoundPowerSvr")
+                put("method", "QueryLevelDetailPage")
+                put("param", JSONObject())
+            })
+            put("medals", JSONObject().apply {
+                put("module", "music.medalHall.MedalHallEntrySrv")
+                put("method", "GetSoundPowerEntry")
+                put("param", JSONObject().apply {
+                    put("EncUin", encryptUin)
+                })
+            })
+        }
+
+        val androidResult = runCatching {
+            val root = postAndroidMusicu(buildModules)
+            val powerNode = root.optJSONObject("power")
+            val medalNode = root.optJSONObject("medals")
+            val parsed = parseSoundPowerResponse(
+                powerData = powerNode?.optJSONObject("data"),
+                medalData = medalNode?.optJSONObject("data"),
+            )
+            if (parsed == null) {
+                Log.w(
+                    "QQUserCloud",
+                    "fetchSoundPowerAndMedals(android) empty: powerCode=${powerNode?.optInt("code", -1)} medalCode=${medalNode?.optInt("code", -1)}",
+                )
+            }
+            parsed
+        }.onFailure { err ->
+            Log.w("QQUserCloud", "fetchSoundPowerAndMedals(android) failed", err)
+        }.getOrNull()
+        if (androidResult != null) return@withContext androidResult
+
+        runCatching {
+            val payload = JSONObject().apply {
+                put("comm", jsonParser.buildCommJson(ct = 24, cv = 4747474))
+                buildModules()
+            }
+            val root = postMusicu(payload)
+            val powerNode = root.optJSONObject("power")
+            val medalNode = root.optJSONObject("medals")
+            val parsed = parseSoundPowerResponse(
+                powerData = powerNode?.optJSONObject("data"),
+                medalData = medalNode?.optJSONObject("data"),
+            )
+            if (parsed == null) {
+                Log.w(
+                    "QQUserCloud",
+                    "fetchSoundPowerAndMedals(web) empty: powerCode=${powerNode?.optInt("code", -1)} medalCode=${medalNode?.optInt("code", -1)}",
+                )
+            }
+            parsed
+        }.onFailure { err ->
+            Log.w("QQUserCloud", "fetchSoundPowerAndMedals(web) failed", err)
+        }.getOrNull()
+    }
+
+    /**
+     * 拉取个人音乐基因与听歌报告摘要（`music.recommend.UserProfileSettingSvr.GetProfileReport`）。
+     * 优先走 Android `ct=11, cv=20090008` 通道，失败或为空时自动回退 Web `ag-1` 签名通道。
+     */
+    suspend fun fetchUserMusicGene(encryptUin: String): UserMusicGeneSummary? = withContext(Dispatchers.IO) {
+        if (!jsonParser.isLoggedIn()) return@withContext null
+        val targetAccount = encryptUin.ifBlank { jsonParser.extractEncryptUin() }
+        val buildModules: JSONObject.() -> Unit = {
+            put("req_0", JSONObject().apply {
+                put("module", "music.recommend.UserProfileSettingSvr")
+                put("method", "GetProfileReport")
+                put("param", JSONObject().apply {
+                    put("VisitAccount", targetAccount)
+                })
+            })
+        }
+
+        val androidResult = runCatching {
+            val root = postAndroidMusicu(buildModules)
+            val req0 = root.optJSONObject("req_0")
+            val parsed = parseMusicGeneResponse(req0?.optJSONObject("data"))
+            if (parsed == null) {
+                Log.w("QQUserCloud", "fetchUserMusicGene(android) empty: code=${req0?.optInt("code", -1)} euinBlank=${targetAccount.isBlank()}")
+            }
+            parsed
+        }.onFailure { err ->
+            Log.w("QQUserCloud", "fetchUserMusicGene(android) failed", err)
+        }.getOrNull()
+        if (androidResult != null) return@withContext androidResult
+
+        runCatching {
+            val payload = JSONObject().apply {
+                put("comm", jsonParser.buildCommJson(ct = 24, cv = 4747474))
+                buildModules()
+            }
+            val root = postMusicu(payload)
+            val req0 = root.optJSONObject("req_0")
+            val parsed = parseMusicGeneResponse(req0?.optJSONObject("data"))
+            if (parsed == null) {
+                Log.w("QQUserCloud", "fetchUserMusicGene(web) empty: code=${req0?.optInt("code", -1)}")
+            }
+            parsed
+        }.onFailure { err ->
+            Log.w("QQUserCloud", "fetchUserMusicGene(web) failed", err)
+        }.getOrNull()
+    }
+
+    // ── P2：不喜欢 / 推荐屏蔽黑名单协议 + 歌单云端排序写回 ──
+
+    internal fun toSonglistWriteType(songType: Int): Int = when (songType) {
+        0, 1 -> 0
+        5, 111, 112, 113 -> songType
+        else -> 1
+    }
+
+    internal fun parseDislikeListResponse(
+        data: JSONObject?,
+        category: DislikeCategory,
+    ): List<DislikeEntry> {
+        if (data == null) return emptyList()
+        if (data.has("Retcode") && data.optInt("Retcode", 0) != 0) return emptyList()
+        val primaryKey = when (category) {
+            DislikeCategory.SONGS -> "Songs"
+            DislikeCategory.ARTISTS -> "Singers"
+            DislikeCategory.STYLES -> "Styles"
+        }
+        val arr = data.optJSONArray(primaryKey)
+            ?: data.optJSONArray("List")
+            ?: data.optJSONArray("list")
+            ?: return emptyList()
+
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = sequenceOf(
+                    obj.optString("ID", "").toLongOrNull(),
+                    obj.optLong("ID", 0L).takeIf { it > 0L },
+                    obj.optLong("id", 0L).takeIf { it > 0L },
+                    obj.optLong("songId", 0L).takeIf { it > 0L },
+                    obj.optLong("singerId", 0L).takeIf { it > 0L },
+                    obj.optLong("styleId", 0L).takeIf { it > 0L },
+                ).firstOrNull { it != null && it > 0L } ?: continue
+                val title = sequenceOf("Name", "Title", "name", "title", "songName", "singerName")
+                    .mapNotNull { k -> obj.optString(k, "").trim().takeIf { it.isNotEmpty() } }
+                    .firstOrNull() ?: continue
+                val subtitle = sequenceOf("SingerName", "SubTitle", "Desc", "singerName", "desc")
+                    .mapNotNull { k -> obj.optString(k, "").trim().takeIf { it.isNotEmpty() } }
+                    .firstOrNull().orEmpty()
+                val coverUrl = sequenceOf("Img", "Pic", "Cover", "img", "pic")
+                    .mapNotNull { k -> obj.optString(k, "").trim().takeIf { it.isNotEmpty() } }
+                    .firstOrNull()
+                    ?.replace("http://", "https://")
+                    .orEmpty()
+                add(
+                    DislikeEntry(
+                        id = id,
+                        title = title,
+                        subtitle = subtitle,
+                        coverUrl = coverUrl,
+                        category = category,
+                    ),
+                )
+            }
+        }
+    }
+
+    internal fun parseFeedbackBlackWriteSuccess(reqData: JSONObject?): Boolean =
+        reqData != null && reqData.optInt("Retcode", -1) == 0
+
+    internal fun parseSeqSonglistSuccess(reqData: JSONObject?): Boolean =
+        reqData != null && reqData.optInt("retCode", -1) == 0
+
+    /** 查询不喜欢 / 推荐屏蔽列表（`music.feedback.FeedbackBlack.GetDislikeList`）。 */
+    suspend fun fetchDislikeList(
+        category: DislikeCategory,
+        page: Int = 1,
+        lastId: Long = 0L,
+    ): List<DislikeEntry> = withContext(Dispatchers.IO) {
+        if (!jsonParser.isLoggedIn()) return@withContext emptyList()
+        runCatching {
+            val payload = JSONObject().apply {
+                put("comm", jsonParser.buildCommJson(ct = 24, cv = 4747474))
+                put("req_0", JSONObject().apply {
+                    put("module", "music.feedback.FeedbackBlack")
+                    put("method", "GetDislikeList")
+                    put("param", JSONObject().apply {
+                        put("Cmd", category.queryCmd)
+                        put("Page", page)
+                        if (lastId > 0L) {
+                            val cursorKey = when (category) {
+                                DislikeCategory.ARTISTS -> "SingersLastid"
+                                DislikeCategory.SONGS -> "SongLastid"
+                                DislikeCategory.STYLES -> "StyleLastid"
+                            }
+                            put(cursorKey, lastId)
+                        }
+                    })
+                })
+            }
+            parseDislikeListResponse(
+                data = postMusicu(payload).optJSONObject("req_0")?.optJSONObject("data"),
+                category = category,
+            )
+        }.getOrDefault(emptyList())
+    }
+
+    /** 添加或取消不喜欢条目（`music.feedback.FeedbackBlack.{AddDislike,CancelDislike}`）。 */
+    suspend fun setDislike(
+        category: DislikeCategory,
+        ids: List<Long>,
+        dislike: Boolean,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val validIds = ids.filter { it > 0L }.distinct()
+        if (!jsonParser.isLoggedIn() || validIds.isEmpty()) return@withContext false
+        val paramKey = when (category) {
+            DislikeCategory.SONGS -> "Songs"
+            DislikeCategory.ARTISTS -> "Singers"
+            DislikeCategory.STYLES -> "Styles"
+        }
+        runCatching {
+            val items = JSONArray().apply {
+                validIds.forEach { id ->
+                    put(
+                        JSONObject().apply {
+                            put("ID", id.toString())
+                            put("IdType", category.idType)
+                        },
+                    )
+                }
+            }
+            val payload = JSONObject().apply {
+                put("comm", jsonParser.buildCommJson(ct = 24, cv = 4747474))
+                put("req_0", JSONObject().apply {
+                    put("module", "music.feedback.FeedbackBlack")
+                    put("method", if (dislike) "AddDislike" else "CancelDislike")
+                    put("param", JSONObject().apply {
+                        put(paramKey, items)
+                    })
+                })
+            }
+            val req0 = postMusicu(payload).optJSONObject("req_0")
+            req0?.optInt("code", -1) == 0 && parseFeedbackBlackWriteSuccess(req0.optJSONObject("data"))
+        }.getOrDefault(false)
+    }
+
+    /** 按 `songmid` 解析数字 `songId` 并写入不喜欢歌曲黑名单。 */
+    suspend fun dislikeSongByMid(songmid: String): Boolean = withContext(Dispatchers.IO) {
+        if (!jsonParser.isLoggedIn() || songmid.isBlank() || songmid.startsWith("local_")) {
+            return@withContext false
+        }
+        val (songId, _) = resolveSongIdAndType(songmid) ?: return@withContext false
+        if (songId <= 0) return@withContext false
+        setDislike(DislikeCategory.SONGS, listOf(songId.toLong()), dislike = true)
+    }
+
+    /** 清空全部不喜欢歌曲（两段式 Token 确认协议：`CancelAllDislike`）。 */
+    suspend fun clearAllDislikedSongs(): Boolean = withContext(Dispatchers.IO) {
+        if (!jsonParser.isLoggedIn()) return@withContext false
+        runCatching {
+            val tokenPayload = JSONObject().apply {
+                put("comm", jsonParser.buildCommJson(ct = 24, cv = 4747474))
+                put("req_0", JSONObject().apply {
+                    put("module", "music.feedback.FeedbackBlack")
+                    put("method", "CancelAllDislike")
+                    put("param", JSONObject().apply {
+                        put("ISOnlyGetToken", true)
+                    })
+                })
+            }
+            val tokenData = postMusicu(tokenPayload).optJSONObject("req_0")?.optJSONObject("data")
+            val token = tokenData?.optString("Token", "").orEmpty().trim()
+            if (token.isEmpty()) return@runCatching false
+
+            val clearPayload = JSONObject().apply {
+                put("comm", jsonParser.buildCommJson(ct = 24, cv = 4747474))
+                put("req_0", JSONObject().apply {
+                    put("module", "music.feedback.FeedbackBlack")
+                    put("method", "CancelAllDislike")
+                    put("param", JSONObject().apply {
+                        put("DelType", 3)
+                        put("Token", token)
+                    })
+                })
+            }
+            val req0 = postMusicu(clearPayload).optJSONObject("req_0")
+            req0?.optInt("code", -1) == 0 && parseFeedbackBlackWriteSuccess(req0.optJSONObject("data"))
+        }.getOrDefault(false)
+    }
+
+    /** 歌单曲目云端排序写回（`music.musicasset.PlaylistDetailWrite.SeqSonglist`；必须传完整曲目列表）。 */
+    suspend fun reorderCloudPlaylistTracks(
+        dirId: Int,
+        tid: Long,
+        songPairs: List<Pair<Long, Int>>,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!jsonParser.isLoggedIn() || dirId <= 0 || songPairs.isEmpty()) return@withContext false
+        runCatching {
+            val pairArray = JSONArray().apply {
+                songPairs.forEach { (songId, rawType) ->
+                    if (songId > 0L) {
+                        put(
+                            JSONObject().apply {
+                                put("songId", songId)
+                                put("songType", toSonglistWriteType(rawType))
+                            },
+                        )
+                    }
+                }
+            }
+            if (pairArray.length() == 0) return@runCatching false
+            val payload = JSONObject().apply {
+                put("comm", jsonParser.buildCommJson(ct = 24, cv = 4747474))
+                put("req_0", JSONObject().apply {
+                    put("module", "music.musicasset.PlaylistDetailWrite")
+                    put("method", "SeqSonglist")
+                    put("param", JSONObject().apply {
+                        put("dirId", dirId)
+                        put("tid", tid)
+                        put("v_songPair", pairArray)
+                    })
+                })
+            }
+            val req0 = postMusicu(payload).optJSONObject("req_0")
+            req0?.optInt("code", -1) == 0 && parseSeqSonglistSuccess(req0.optJSONObject("data"))
+        }.getOrDefault(false)
     }
 
     private suspend fun resolveSongIdAndType(songmid: String): Pair<Int, Int>? {

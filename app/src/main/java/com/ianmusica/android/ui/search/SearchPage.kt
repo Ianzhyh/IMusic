@@ -67,9 +67,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.shadow.Shadow
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
@@ -186,6 +188,7 @@ fun SearchPage(
     onSongClick: (Song) -> Unit,
     recommendedPlaylists: List<PlaylistPreview> = emptyList(),
     onPlaylistClick: (String, String, String) -> Unit = { _, _, _ -> },
+    onRemoveHistoryItem: (String) -> Unit = {},
     onClearHistory: () -> Unit = {},
     onBack: () -> Unit = {},
     onSearchTypeChange: (SearchType) -> Unit = {},
@@ -207,6 +210,7 @@ fun SearchPage(
     val categoriesHint = stringResource(R.string.search_hint)
     val clearText = stringResource(R.string.action_clear)
     val historyTitle = stringResource(R.string.search_history)
+    val deleteHistoryItemDesc = stringResource(R.string.search_history_delete_item)
     val hotTitle = stringResource(R.string.search_hot_words)
     val retryText = stringResource(R.string.action_retry)
     val noResultsText = stringResource(R.string.search_no_results)
@@ -371,14 +375,25 @@ fun SearchPage(
                             }
                         }
                         item(key = "history-group", contentType = "history_group") {
+                            val haptics = LocalHapticFeedback.current
                             GlasmioGroupedList(
                                 modifier = Modifier.padding(horizontal = horizontalPadding),
                             ) {
-                                uiState.searchHistory.take(5).forEachIndexed { index, q ->
+                                uiState.searchHistory.take(10).forEachIndexed { index, q ->
                                     GlasmioListRow(
                                         title = q,
                                         systemName = "clock",
                                         showTopSeparator = index > 0,
+                                        showDisclosure = false,
+                                        trailing = {
+                                            SearchHistoryDeleteButton(
+                                                contentDescription = deleteHistoryItemDesc,
+                                                onClick = {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    onRemoveHistoryItem(q)
+                                                },
+                                            )
+                                        },
                                         onClick = { submitQuery(q) },
                                     )
                                 }
@@ -1102,6 +1117,58 @@ private fun AlbumResultRow(
                 modifier = Modifier.padding(start = 78.dp, end = IanHomeRowHorizontalPadding),
                 thickness = 0.5.dp,
                 color = songListDividerColor(),
+            )
+        }
+    }
+}
+
+/**
+ * 搜索历史行末单条删除按钮：
+ * - 36dp 触控热区 + 22dp 柔和圆形微底衬；
+ * - 严格遵守 120fps 零组合期读取规则：弹簧按压缩放仅在 `graphicsLayer` 阶段读取 `.value`。
+ */
+@Composable
+private fun SearchHistoryDeleteButton(
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    val colors = LocalGlassColors.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scaleState = animateFloatAsState(
+        targetValue = if (isPressed) 0.84f else 1f,
+        animationSpec = SpringPresets.liquidPress(),
+        label = "SearchHistoryDeleteScale",
+    )
+    Box(
+        modifier = Modifier
+            .size(36.dp)
+            .clip(CircleShape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(22.dp)
+                .graphicsLayer {
+                    val s = scaleState.value
+                    scaleX = s
+                    scaleY = s
+                }
+                .clip(CircleShape)
+                .background(colors.secondaryContent.copy(alpha = if (colors.isDark) 0.16f else 0.10f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            SfIcon(
+                systemName = "xmark",
+                contentDescription = contentDescription,
+                tint = colors.secondaryContent,
+                size = 10.dp,
             )
         }
     }

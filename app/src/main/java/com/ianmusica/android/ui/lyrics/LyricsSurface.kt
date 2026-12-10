@@ -32,6 +32,7 @@ fun LyricsSurface(
     isVisible: Boolean = true,
     bottomPadding: Dp = 40.dp,
     entryAlphaProvider: () -> Float = { 1f },
+    onControlsVisibilityChange: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val positionProvider = { positionState.value }
@@ -46,6 +47,7 @@ fun LyricsSurface(
             isVisible = isVisible,
             bottomPadding = bottomPadding,
             entryAlphaProvider = entryAlphaProvider,
+            onControlsVisibilityChange = onControlsVisibilityChange,
             modifier = modifier,
         )
 

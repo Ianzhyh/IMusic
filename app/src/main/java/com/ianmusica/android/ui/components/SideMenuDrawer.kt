@@ -288,7 +288,7 @@ fun SideMenuDrawer(
                     ) {
                         DrawerMenuItem(
                             icon = IanIcons.Download,
-                            title = stringResource(R.string.drawer_downloads),
+                            title = stringResource(R.string.offline_merged_title),
                             contentColor = contentColor,
                             onClick = { onNavigateToDownloads() }
                         )

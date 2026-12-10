@@ -46,12 +46,21 @@ class QqMusicLinkResolver @Inject constructor() {
         }
 
     private fun resolveWithVkeys(songmid: String, targetQuality: AudioQuality): StreamResult? {
+        var consecutiveErrors = 0
         for (qualityId in vkeysQualityWaterfall(targetQuality)) {
             val url = "$VKEYS_ENDPOINT?mid=$songmid&quality=$qualityId"
             val json = runCatching { getJson(url) }.getOrElse { error ->
                 Log.w(TAG, "vkeys 请求失败 quality=$qualityId", error)
-                return null
-            } ?: return null
+                consecutiveErrors++
+                if (consecutiveErrors >= 2) return null
+                continue
+            }
+            if (json == null) {
+                consecutiveErrors++
+                if (consecutiveErrors >= 2) return null
+                continue
+            }
+            consecutiveErrors = 0
             if (json.optInt("code", -1) != 0) continue
             val link = json.optJSONObject("data")?.optString("url").orEmpty()
             if (link.startsWith("http")) {
@@ -91,12 +100,12 @@ class QqMusicLinkResolver @Inject constructor() {
         }
     }
 
-    /** 档位失败时逐级下降，最多 4 次请求。 */
-    private fun vkeysQualityWaterfall(target: AudioQuality): List<Int> = when (target) {
-        AudioQuality.MASTER -> listOf(14, 11, 10, 8)
-        AudioQuality.ATMOS -> listOf(13, 11, 10, 8)
-        AudioQuality.HIRES -> listOf(11, 10, 8)
-        AudioQuality.LOSSLESS -> listOf(10, 8, 6)
+    /** 档位失败时逐级下降直至标准音质，确保高阶音质不可用时仍能自动换档播放。 */
+    internal fun vkeysQualityWaterfall(target: AudioQuality): List<Int> = when (target) {
+        AudioQuality.MASTER -> listOf(14, 11, 10, 8, 6, 4)
+        AudioQuality.ATMOS -> listOf(13, 11, 10, 8, 6, 4)
+        AudioQuality.HIRES -> listOf(11, 10, 8, 6, 4)
+        AudioQuality.LOSSLESS -> listOf(10, 8, 6, 4)
         AudioQuality.VERY_HIGH -> listOf(8, 6, 4)
         AudioQuality.HIGH -> listOf(6, 4)
         AudioQuality.STANDARD -> listOf(4, 6)

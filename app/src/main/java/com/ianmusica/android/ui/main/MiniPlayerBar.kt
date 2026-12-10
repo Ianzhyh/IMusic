@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalRippleConfiguration
@@ -32,7 +33,12 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,7 +81,152 @@ import io.github.neoruaa.glasmio.glass.render.Backdrop
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.icons.SfSymbol
 import io.github.neoruaa.glasmio.scaffold.glasmioNavigationScrollHint
+import kotlin.math.abs
 import kotlin.math.roundToInt
+
+internal enum class MiniPlayerPagerSyncAction {
+    NONE,
+    SNAP,
+    ANIMATE,
+}
+
+/**
+ * 决策迷你播放器 HorizontalPager 与播放索引的同步策略：
+ * - 非法索引或空队列：无操作；
+ * - 队列变更、跨多首跳切（|delta| > 1）或同页残留半页偏移（|offset| > 0.001f）：
+ *   立即无动画对齐到精确整页（scrollToPage(target, 0f)），防止封面/歌名卡在胶囊中间；
+ * - 相邻单首切歌（|delta| == 1）：平滑滚页。
+ */
+internal fun resolveMiniPlayerPagerSyncAction(
+    targetIndex: Int,
+    playlistSize: Int,
+    currentPage: Int,
+    settledPage: Int,
+    currentPageOffsetFraction: Float,
+    playlistChanged: Boolean,
+): MiniPlayerPagerSyncAction {
+    if (playlistSize <= 0 || targetIndex !in 0 until playlistSize) {
+        return MiniPlayerPagerSyncAction.NONE
+    }
+    val hasResidualOffset = abs(currentPageOffsetFraction) > 0.001f
+    if (playlistChanged) {
+        return if (currentPage != targetIndex || settledPage != targetIndex || hasResidualOffset) {
+            MiniPlayerPagerSyncAction.SNAP
+        } else {
+            MiniPlayerPagerSyncAction.NONE
+        }
+    }
+    if (currentPage == targetIndex && settledPage == targetIndex) {
+        return if (hasResidualOffset) MiniPlayerPagerSyncAction.SNAP else MiniPlayerPagerSyncAction.NONE
+    }
+    return if (abs(currentPage - targetIndex) > 1) {
+        MiniPlayerPagerSyncAction.SNAP
+    } else {
+        MiniPlayerPagerSyncAction.ANIMATE
+    }
+}
+
+/**
+ * 统一同步迷你播放器 [HorizontalPager] 与播放队列索引，避免：
+ * 1. 快速切歌或胶囊宽度形变中断 `animateScrollToPage` 后残留非零 `currentPageOffsetFraction`（封面停在中间）；
+ * 2. 程序化切歌或队列替换与 `settledPage` 回调互相打架。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun SyncMiniPlayerPager(
+    pagerState: PagerState,
+    currentIndex: Int,
+    currentSongmid: String,
+    playlistSize: Int,
+    onUserSelectPage: (Int) -> Unit,
+) {
+    val latestCurrentIndex by rememberUpdatedState(currentIndex)
+    val latestPlaylistSize by rememberUpdatedState(playlistSize)
+    val latestOnUserSelectPage by rememberUpdatedState(onUserSelectPage)
+    var isProgrammaticScroll by remember { mutableStateOf(false) }
+    var lastPlaylistSize by remember { mutableIntStateOf(playlistSize) }
+    var userDragged by remember { mutableStateOf(false) }
+
+    LaunchedEffect(pagerState) {
+        var wasScrolling = false
+        snapshotFlow { pagerState.isScrollInProgress }.collect { inProgress ->
+            if (inProgress) {
+                if (!isProgrammaticScroll) {
+                    userDragged = true
+                }
+                wasScrolling = true
+            } else if (wasScrolling) {
+                wasScrolling = false
+                if (userDragged) {
+                    userDragged = false
+                    val settled = pagerState.settledPage
+                    val target = latestCurrentIndex
+                    if (settled != target && settled in 0 until latestPlaylistSize) {
+                        latestOnUserSelectPage(settled)
+                    } else if (
+                        abs(pagerState.currentPageOffsetFraction) > 0.001f &&
+                        target in 0 until latestPlaylistSize
+                    ) {
+                        isProgrammaticScroll = true
+                        try {
+                            pagerState.scrollToPage(target, 0f)
+                        } finally {
+                            isProgrammaticScroll = false
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(currentIndex, currentSongmid, playlistSize) {
+        val playlistChanged = lastPlaylistSize != playlistSize
+        lastPlaylistSize = playlistSize
+        val action = resolveMiniPlayerPagerSyncAction(
+            targetIndex = currentIndex,
+            playlistSize = playlistSize,
+            currentPage = pagerState.currentPage,
+            settledPage = pagerState.settledPage,
+            currentPageOffsetFraction = pagerState.currentPageOffsetFraction,
+            playlistChanged = playlistChanged,
+        )
+        if (action == MiniPlayerPagerSyncAction.NONE) return@LaunchedEffect
+        isProgrammaticScroll = true
+        userDragged = false
+        try {
+            when (action) {
+                MiniPlayerPagerSyncAction.SNAP -> pagerState.scrollToPage(currentIndex, 0f)
+                MiniPlayerPagerSyncAction.ANIMATE -> {
+                    pagerState.animateScrollToPage(currentIndex)
+                    if (abs(pagerState.currentPageOffsetFraction) > 0.001f ||
+                        pagerState.currentPage != currentIndex
+                    ) {
+                        pagerState.scrollToPage(currentIndex, 0f)
+                    }
+                }
+                MiniPlayerPagerSyncAction.NONE -> Unit
+            }
+        } finally {
+            isProgrammaticScroll = false
+        }
+    }
+
+    // 兜底归零守卫：滚动静止后若因中断/宽幅变化残留半页偏移，立即对齐整页
+    LaunchedEffect(pagerState.isScrollInProgress, currentIndex, playlistSize) {
+        if (!pagerState.isScrollInProgress && !userDragged && currentIndex in 0 until playlistSize) {
+            if (pagerState.currentPage != currentIndex ||
+                abs(pagerState.currentPageOffsetFraction) > 0.001f
+            ) {
+                isProgrammaticScroll = true
+                try {
+                    pagerState.scrollToPage(currentIndex, 0f)
+                } finally {
+                    isProgrammaticScroll = false
+                }
+            }
+        }
+    }
+}
 
 private fun Modifier.compactMiniPlayerHorizontalPadding(
     compactProgress: State<Float>,
@@ -165,18 +316,13 @@ fun MiniPlayerBar(
         pageCount = { uiState.playlist.size.coerceAtLeast(1) },
     )
 
-    LaunchedEffect(uiState.currentIndex, uiState.playlist.size) {
-        if (pagerState.settledPage != uiState.currentIndex && uiState.currentIndex in uiState.playlist.indices) {
-            pagerState.animateScrollToPage(uiState.currentIndex)
-        }
-    }
-
-    LaunchedEffect(pagerState.settledPage) {
-        val settled = pagerState.settledPage
-        if (settled != uiState.currentIndex && settled in uiState.playlist.indices) {
-            viewModel.playFromPlaylist(settled)
-        }
-    }
+    SyncMiniPlayerPager(
+        pagerState = pagerState,
+        currentIndex = uiState.currentIndex,
+        currentSongmid = uiState.currentSongmid,
+        playlistSize = uiState.playlist.size,
+        onUserSelectPage = { page -> viewModel.playFromPlaylist(page) },
+    )
 
     val colors = LocalGlassColors.current
     val artworkShape = remember { ContinuousRoundedRectangle(IanMiniPlayerArtworkCornerRadius) }

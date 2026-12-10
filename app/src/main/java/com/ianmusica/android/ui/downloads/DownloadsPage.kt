@@ -1,6 +1,10 @@
 package com.ianmusica.android.ui.downloads
 
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -33,8 +37,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,6 +49,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -52,23 +59,28 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.DownloadedSong
+import com.ianmusica.android.domain.Song
 import com.ianmusica.android.domain.formatBytes
-import com.ianmusica.android.ui.components.IanAsyncImage
-import com.ianmusica.android.ui.components.IanSmallArtworkLoadingSize
 import com.ianmusica.android.ui.components.ExpandableTopSearchOverlay
+import com.ianmusica.android.ui.components.IanAsyncImage
 import com.ianmusica.android.ui.components.IanHomeRowHorizontalPadding
 import com.ianmusica.android.ui.components.IanPinnedListPage
+import com.ianmusica.android.ui.components.IanProgressIndicator
+import com.ianmusica.android.ui.components.IanSmallArtworkLoadingSize
 import com.ianmusica.android.ui.components.LiquidDropletPresence
+import com.ianmusica.android.ui.components.SongMoreMenuButton
 import com.ianmusica.android.ui.components.SpringPresets
 import com.ianmusica.android.ui.components.expandableSearchSource
 import com.ianmusica.android.ui.components.homeArtworkBorder
 import com.ianmusica.android.ui.components.iosSwipeBack
 import com.ianmusica.android.ui.components.rememberExpandableSearchAnchor
 import com.ianmusica.android.ui.components.songListDividerColor
+import com.ianmusica.android.ui.library.LocalMusicViewModel
 import com.kyant.capsule.ContinuousRoundedRectangle
 import com.kyant.shapes.Capsule
 import io.github.neoruaa.glasmio.core.IosTypography
@@ -85,45 +97,175 @@ import io.github.neoruaa.glasmio.icons.SfSymbol
 import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonRole
 import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonSpec
 import io.github.neoruaa.glasmio.ui.GlasmioAlertDialog
+import io.github.neoruaa.glasmio.ui.GlasmioButton
+import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
 import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
 import io.github.neoruaa.glasmio.ui.GlasmioIconButton
 import io.github.neoruaa.glasmio.ui.GlasmioListRow
 import io.github.neoruaa.glasmio.ui.GlasmioSectionTitle
+import io.github.neoruaa.glasmio.ui.GlasmioSegmentedControl
+
+/** 「本地与下载」统一离线曲库分页。 */
+enum class OfflineTab {
+    ALL,
+    DOWNLOADED,
+    LOCAL,
+}
+
+/** 离线曲库统一条目（融合应用内已下载与设备本地扫描音频）。 */
+sealed interface OfflineTrackEntry {
+    val stableKey: String
+    val songmid: String
+    val title: String
+    val artist: String
+    val albumUrl: String
+
+    data class Downloaded(val item: DownloadedSong) : OfflineTrackEntry {
+        override val stableKey: String = "dl_${item.songmid}"
+        override val songmid: String = item.songmid
+        override val title: String = item.title
+        override val artist: String = item.artist
+        override val albumUrl: String = item.albumUrl
+    }
+
+    data class Local(val song: Song) : OfflineTrackEntry {
+        override val stableKey: String = "loc_${song.id}"
+        override val songmid: String = song.id
+        override val title: String = song.title
+        override val artist: String = song.artist
+        override val albumUrl: String = song.albumUrl
+    }
+}
 
 /**
- * 离线下载管理页（纯正 Apple Music / iOS 26 Glasmio 视觉，零原生 Material3 残留）：
+ * 合并「已下载」与「本地扫描」曲目并去重：
+ * - 已下载条目始终优先保留（带高清封面、精确文件体积与单曲删除能力）；
+ * - 若设备 MediaStore 扫描到同一首已下载文件（同标题+同歌手或同 songId），自动跳过避免重复展示。
+ */
+internal fun mergeOfflineTracks(
+    downloads: List<DownloadedSong>,
+    localSongs: List<Song>,
+): List<OfflineTrackEntry> {
+    if (downloads.isEmpty()) return localSongs.map(OfflineTrackEntry::Local)
+    if (localSongs.isEmpty()) return downloads.map(OfflineTrackEntry::Downloaded)
+
+    val downloadedIds = HashSet<String>(downloads.size)
+    val downloadedTitleArtist = HashSet<String>(downloads.size)
+    val result = ArrayList<OfflineTrackEntry>(downloads.size + localSongs.size)
+
+    downloads.forEach { dl ->
+        result.add(OfflineTrackEntry.Downloaded(dl))
+        if (dl.songmid.isNotBlank()) downloadedIds.add(dl.songmid)
+        val normTitle = dl.title.trim().lowercase()
+        val normArtist = dl.artist.trim().lowercase()
+        if (normTitle.isNotEmpty()) {
+            downloadedTitleArtist.add("$normTitle\u0000$normArtist")
+        }
+    }
+
+    localSongs.forEach { local ->
+        if (local.id.isNotBlank() && local.id in downloadedIds) return@forEach
+        val normTitle = local.title.trim().lowercase()
+        val normArtist = local.artist.trim().lowercase()
+        if (normTitle.isNotEmpty() && "$normTitle\u0000$normArtist" in downloadedTitleArtist) {
+            return@forEach
+        }
+        result.add(OfflineTrackEntry.Local(local))
+    }
+    return result
+}
+
+internal fun filterOfflineTracks(
+    tracks: List<OfflineTrackEntry>,
+    query: String,
+): List<OfflineTrackEntry> {
+    val q = query.trim().lowercase()
+    if (q.isEmpty()) return tracks
+    return tracks.filter {
+        it.title.lowercase().contains(q) || it.artist.lowercase().contains(q)
+    }
+}
+
+/**
+ * 统一「本地与下载」离线曲库管理页（融合原离线下载页与设备本地音乐）：
  * - 纯净白/深黑画布 + [IanPinnedListPage] 可折叠大标题 + 左边缘右滑返回 [iosSwipeBack]；
- * - 空态采用标准 iOS 26 分组存储摘要卡 + 极简无圆底 ContentUnavailableView；
- * - 全部进度条、均衡器与交互采用 [Capsule] / [ContinuousRoundedRectangle] 及绘制期 0 重组动画。
+ * - 顶部 [GlasmioSegmentedControl] 在「全部 / 已下载 / 本地歌曲」间无缝切换，自动去重融合连播；
+ * - 保留进行中下载队列、[BottomNavigationContact] 播放/随机液态双胶囊与点开展开搜索；
+ * - 空态采用纯正 iOS 26 分组信息卡 + 无圆底 ContentUnavailableView，零 Material3 残留。
  */
 @Composable
 fun DownloadsPage(
     viewModel: DownloadsViewModel,
+    localMusicViewModel: LocalMusicViewModel,
     onBack: () -> Unit,
-    onPlay: (DownloadedSong) -> Unit,
-    onPlayAll: (List<DownloadedSong>, Int) -> Unit,
+    onPlaySongs: (List<Song>, Int) -> Unit,
     currentSongmid: String = "",
     isPlaying: Boolean = false,
+    initialTab: OfflineTab = OfflineTab.ALL,
     bottomPadding: Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
     val downloads by viewModel.downloads.collectAsStateWithLifecycle()
     val active by viewModel.active.collectAsStateWithLifecycle()
     val totalSize by viewModel.totalSize.collectAsStateWithLifecycle()
+    val localSongs by localMusicViewModel.songs.collectAsStateWithLifecycle()
+    val localLoading by localMusicViewModel.loading.collectAsStateWithLifecycle()
+    val localPermissionGranted by localMusicViewModel.permissionGranted.collectAsStateWithLifecycle()
+
     val colors = LocalGlassColors.current
+    val context = LocalContext.current
+    val localPermission = remember { LocalMusicViewModel.requiredPermission(Build.VERSION.SDK_INT) }
+    var localRequested by rememberSaveable { mutableStateOf(false) }
+    val localLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { isGranted ->
+        localMusicViewModel.onPermissionResult(isGranted)
+        if (isGranted) localMusicViewModel.load()
+    }
+
+    LifecycleResumeEffect(localPermission) {
+        val has = ContextCompat.checkSelfPermission(context, localPermission) ==
+            PackageManager.PERMISSION_GRANTED
+        localMusicViewModel.onPermissionResult(has)
+        if (has) localMusicViewModel.load()
+        onPauseOrDispose {}
+    }
+
+    var selectedTabOrdinal by rememberSaveable(initialTab) { mutableIntStateOf(initialTab.ordinal) }
+    val selectedTab = OfflineTab.entries.getOrElse(selectedTabOrdinal) { OfflineTab.ALL }
     var showClearDialog by remember { mutableStateOf(false) }
     var searchActive by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf(TextFieldValue()) }
     val searchAnchor = rememberExpandableSearchAnchor()
     val searchShowing = searchActive || searchAnchor.isMorphingOrActive
 
-    val filteredDownloads = remember(downloads, searchQuery.text) {
-        val q = searchQuery.text.trim().lowercase()
-        if (q.isEmpty()) downloads else {
-            downloads.filter {
-                it.title.lowercase().contains(q) || it.artist.lowercase().contains(q)
-            }
-        }
+    val mergedAllTracks = remember(downloads, localSongs) {
+        mergeOfflineTracks(downloads, localSongs)
+    }
+    val downloadedTracks = remember(downloads) {
+        downloads.map(OfflineTrackEntry::Downloaded)
+    }
+    val localTracks = remember(localSongs) {
+        localSongs.map(OfflineTrackEntry::Local)
+    }
+
+    val tabTracks = when (selectedTab) {
+        OfflineTab.ALL -> mergedAllTracks
+        OfflineTab.DOWNLOADED -> downloadedTracks
+        OfflineTab.LOCAL -> localTracks
+    }
+    val filteredTracks = remember(tabTracks, searchQuery.text) {
+        filterOfflineTracks(tabTracks, searchQuery.text)
+    }
+
+    fun OfflineTrackEntry.toPlayableSong(): Song = when (this) {
+        is OfflineTrackEntry.Downloaded -> viewModel.toPlayableSong(item)
+        is OfflineTrackEntry.Local -> song
+    }
+
+    fun playEntries(entries: List<OfflineTrackEntry>, startIndex: Int) {
+        if (entries.isEmpty()) return
+        onPlaySongs(entries.map { it.toPlayableSong() }, startIndex.coerceIn(0, entries.lastIndex))
     }
 
     BackHandler(enabled = searchActive) {
@@ -131,14 +273,39 @@ fun DownloadsPage(
         searchQuery = TextFieldValue()
     }
 
-    val downloadsTitle = stringResource(R.string.downloads_title)
+    val pageTitle = stringResource(R.string.offline_merged_title)
     val searchDesc = stringResource(R.string.nav_search)
     val searchPlaceholder = stringResource(R.string.playlist_search_placeholder)
     val cancelLabel = stringResource(R.string.action_cancel)
     val noMatchingSongs = stringResource(R.string.lib_no_matching_songs)
-    val summary = if (downloads.isNotEmpty()) {
-        stringResource(R.string.downloads_summary, downloads.size, formatBytes(totalSize))
-    } else null
+    val summary = when (selectedTab) {
+        OfflineTab.ALL -> when {
+            downloads.isNotEmpty() -> stringResource(
+                R.string.offline_summary_all,
+                mergedAllTracks.size,
+                formatBytes(totalSize),
+            )
+            localSongs.isNotEmpty() -> stringResource(
+                R.string.offline_summary_count_only,
+                localSongs.size,
+            )
+            else -> null
+        }
+
+        OfflineTab.DOWNLOADED -> if (downloads.isNotEmpty()) {
+            stringResource(R.string.downloads_summary, downloads.size, formatBytes(totalSize))
+        } else null
+
+        OfflineTab.LOCAL -> if (localSongs.isNotEmpty()) {
+            stringResource(R.string.local_music_count, localSongs.size)
+        } else null
+    }
+
+    val canSearch = tabTracks.isNotEmpty()
+    val canRescanLocal = localPermissionGranted && selectedTab != OfflineTab.DOWNLOADED
+    val canClearDownloads = downloads.isNotEmpty() && selectedTab != OfflineTab.LOCAL
+    val hasAnyTopAction = canSearch || canRescanLocal || canClearDownloads
+
     val pageCanvas = if (colors.isDark) colors.groupedBackground else Color.White
     val actionBackdrop = rememberCanvasBackdrop { drawRect(pageCanvas) }
 
@@ -148,7 +315,7 @@ fun DownloadsPage(
             .iosSwipeBack(enabled = !searchShowing, onBack = onBack),
     ) {
         IanPinnedListPage(
-            title = if (searchShowing) "" else downloadsTitle,
+            title = if (searchShowing) "" else pageTitle,
             subtitle = if (searchShowing) null else summary,
             bottomPadding = bottomPadding,
             horizontalContentPadding = 0.dp,
@@ -156,146 +323,274 @@ fun DownloadsPage(
             verticalArrangement = Arrangement.spacedBy(0.dp),
             backgroundColor = pageCanvas,
             onNavigateBack = if (searchShowing) null else onBack,
+            isRefreshing = localLoading && selectedTab != OfflineTab.DOWNLOADED,
+            onRefresh = if (localPermissionGranted && selectedTab != OfflineTab.DOWNLOADED) {
+                { localMusicViewModel.load() }
+            } else null,
             registerBottomBarViewport = false,
             actions = {
                 LiquidDropletPresence(
-                    visible = !searchShowing && downloads.isNotEmpty(),
+                    visible = !searchShowing && hasAnyTopAction,
                     expandFromEnd = true,
                 ) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        GlasmioIconButton(
-                            onClick = { searchActive = true },
-                            nativeNavigationFlex = true,
-                            modifier = Modifier.expandableSearchSource(searchAnchor),
-                        ) {
-                            SfIcon(symbol = SfSymbol.Search, contentDescription = searchDesc)
+                        if (canSearch) {
+                            GlasmioIconButton(
+                                onClick = { searchActive = true },
+                                nativeNavigationFlex = true,
+                                modifier = Modifier.expandableSearchSource(searchAnchor),
+                            ) {
+                                SfIcon(symbol = SfSymbol.Search, contentDescription = searchDesc)
+                            }
                         }
-                        GlasmioIconButton(
-                            onClick = { showClearDialog = true },
-                            nativeNavigationFlex = true,
-                        ) {
-                            SfIcon(
-                                systemName = "trash",
-                                contentDescription = stringResource(R.string.downloads_clear_all),
-                                tint = colors.destructive,
-                                size = 18.dp,
-                            )
+                        if (canRescanLocal) {
+                            GlasmioIconButton(
+                                onClick = { localMusicViewModel.load() },
+                                enabled = !localLoading,
+                                nativeNavigationFlex = true,
+                            ) {
+                                if (localLoading) {
+                                    IanProgressIndicator(color = colors.content, size = 16.dp)
+                                } else {
+                                    SfIcon(
+                                        systemName = "arrow.clockwise",
+                                        contentDescription = stringResource(R.string.offline_rescan_local),
+                                        tint = colors.content,
+                                        size = 18.dp,
+                                    )
+                                }
+                            }
+                        }
+                        if (canClearDownloads) {
+                            GlasmioIconButton(
+                                onClick = { showClearDialog = true },
+                                nativeNavigationFlex = true,
+                            ) {
+                                SfIcon(
+                                    systemName = "trash",
+                                    contentDescription = stringResource(R.string.downloads_clear_all),
+                                    tint = colors.destructive,
+                                    size = 18.dp,
+                                )
+                            }
                         }
                     }
                 }
             },
             modifier = Modifier.fillMaxSize(),
         ) {
-            if (downloads.isEmpty() && active.isEmpty()) {
-                // ── 纯正 iOS 26 分组信息卡 + 极简 ContentUnavailableView（绝无原生安卓粉色大圆底）──
-                item(key = "downloads-empty-summary") {
+            // ── 统一三分段切换（全部 / 已下载 / 本地歌曲）──
+            item(key = "offline-segment-control") {
+                GlasmioSegmentedControl(
+                    items = listOf(
+                        OfflineTab.ALL.ordinal to stringResource(R.string.offline_tab_all),
+                        OfflineTab.DOWNLOADED.ordinal to stringResource(R.string.offline_tab_downloaded),
+                        OfflineTab.LOCAL.ordinal to stringResource(R.string.offline_tab_local),
+                    ),
+                    selected = selectedTabOrdinal,
+                    onSelected = { selectedTabOrdinal = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = IanHomeRowHorizontalPadding,
+                            end = IanHomeRowHorizontalPadding,
+                            top = 4.dp,
+                            bottom = 10.dp,
+                        ),
+                )
+            }
+
+            // ── 进行中的下载任务（全部 / 已下载分页可见）──
+            if (active.isNotEmpty() && selectedTab != OfflineTab.LOCAL) {
+                item(key = "downloads-active-title") {
+                    GlasmioSectionTitle(
+                        title = stringResource(R.string.downloads_active_count, active.size),
+                        modifier = Modifier.padding(
+                            start = IanHomeRowHorizontalPadding + 4.dp,
+                            end = IanHomeRowHorizontalPadding,
+                            top = 4.dp,
+                            bottom = 6.dp,
+                        ),
+                    )
+                }
+                item(key = "downloads-active-group") {
+                    val activeTasks = active.values.toList()
+                    GlasmioGroupedList(
+                        modifier = Modifier.padding(horizontal = IanHomeRowHorizontalPadding),
+                    ) {
+                        activeTasks.forEachIndexed { idx, task ->
+                            ActiveDownloadRow(
+                                task = task,
+                                onCancel = { viewModel.cancel(task.songmid) },
+                            )
+                            if (idx < activeTasks.lastIndex) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                    thickness = 0.5.dp,
+                                    color = colors.separator,
+                                )
+                            }
+                        }
+                    }
+                }
+                item(key = "downloads-active-spacer") {
+                    Spacer(Modifier.height(14.dp))
+                }
+            }
+
+            // ── 「全部」页未授权本地音频时的轻巧内联引导行（不阻挡已下载列表）──
+            if (selectedTab == OfflineTab.ALL && !localPermissionGranted && downloads.isNotEmpty()) {
+                item(key = "offline-inline-local-permission") {
                     GlasmioGroupedList(
                         modifier = Modifier.padding(
-                            horizontal = IanHomeRowHorizontalPadding,
-                            vertical = 8.dp,
+                            start = IanHomeRowHorizontalPadding,
+                            end = IanHomeRowHorizontalPadding,
+                            bottom = 10.dp,
                         ),
                     ) {
                         GlasmioListRow(
-                            title = stringResource(R.string.downloads_storage_title),
-                            detail = stringResource(R.string.downloads_storage_empty_value),
+                            title = stringResource(R.string.offline_local_permission_inline_title),
+                            subtitle = stringResource(R.string.offline_local_permission_inline_desc),
                             showTopSeparator = false,
+                            showDisclosure = false,
                             leading = {
                                 SfIcon(
-                                    systemName = "internaldrive",
+                                    systemName = "iphone.gen3",
                                     contentDescription = null,
                                     tint = colors.accent,
                                     size = 20.dp,
                                 )
                             },
-                        )
-                        GlasmioListRow(
-                            title = stringResource(R.string.downloads_tip_title),
-                            subtitle = stringResource(R.string.downloads_tip_subtitle),
-                            showTopSeparator = true,
-                            leading = {
-                                SfIcon(
-                                    systemName = "arrow.down.circle",
-                                    contentDescription = null,
-                                    tint = colors.secondaryContent,
-                                    size = 20.dp,
-                                )
+                            trailing = {
+                                GlasmioButton(
+                                    onClick = {
+                                        localRequested = true
+                                        localLauncher.launch(localPermission)
+                                    },
+                                    emphasis = GlassEmphasis.Prominent,
+                                    size = GlasmioButtonSize.Small,
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.local_music_grant),
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
                             },
                         )
                     }
                 }
-                item(key = "downloads-empty") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 64.dp, bottom = 32.dp, start = 36.dp, end = 36.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        SfIcon(
-                            systemName = "arrow.down.circle",
-                            contentDescription = null,
-                            tint = colors.tertiaryContent,
-                            size = 46.dp,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = stringResource(R.string.downloads_empty_title),
-                            style = IosTypography.title3,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.content,
-                            textAlign = TextAlign.Center,
-                        )
-                        Text(
-                            text = stringResource(R.string.downloads_empty_hint),
-                            style = IosTypography.subheadline,
-                            color = colors.secondaryContent,
-                            textAlign = TextAlign.Center,
+            }
+
+            // ── 分页主体内容 ──
+            when {
+                selectedTab == OfflineTab.LOCAL && !localPermissionGranted -> {
+                    item(key = "local-permission-empty") {
+                        OfflineLocalPermissionView(
+                            deniedBefore = localRequested,
+                            onGrant = {
+                                localRequested = true
+                                localLauncher.launch(localPermission)
+                            },
                         )
                     }
                 }
-            } else {
-                if (active.isNotEmpty()) {
-                    item(key = "downloads-active-title") {
-                        GlasmioSectionTitle(
-                            title = stringResource(R.string.downloads_active_count, active.size),
-                            modifier = Modifier.padding(
-                                start = IanHomeRowHorizontalPadding + 4.dp,
-                                end = IanHomeRowHorizontalPadding,
-                                top = 8.dp,
-                                bottom = 6.dp,
-                            ),
-                        )
-                    }
-                    item(key = "downloads-active-group") {
-                        val activeTasks = active.values.toList()
-                        GlasmioGroupedList(
-                            modifier = Modifier.padding(horizontal = IanHomeRowHorizontalPadding),
+
+                selectedTab == OfflineTab.LOCAL && localLoading && localSongs.isEmpty() -> {
+                    item(key = "local-scanning") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(220.dp),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            activeTasks.forEachIndexed { idx, task ->
-                                ActiveDownloadRow(
-                                    task = task,
-                                    onCancel = { viewModel.cancel(task.songmid) },
+                            IanProgressIndicator(color = colors.accent)
+                        }
+                    }
+                }
+
+                tabTracks.isEmpty() && (selectedTab == OfflineTab.LOCAL || active.isEmpty()) -> {
+                    item(key = "offline-empty-summary") {
+                        if (selectedTab != OfflineTab.LOCAL) {
+                            GlasmioGroupedList(
+                                modifier = Modifier.padding(
+                                    horizontal = IanHomeRowHorizontalPadding,
+                                    vertical = 4.dp,
+                                ),
+                            ) {
+                                GlasmioListRow(
+                                    title = stringResource(R.string.downloads_storage_title),
+                                    detail = stringResource(R.string.downloads_storage_empty_value),
+                                    showTopSeparator = false,
+                                    leading = {
+                                        SfIcon(
+                                            systemName = "internaldrive",
+                                            contentDescription = null,
+                                            tint = colors.accent,
+                                            size = 20.dp,
+                                        )
+                                    },
                                 )
-                                if (idx < activeTasks.lastIndex) {
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(horizontal = 16.dp),
-                                        thickness = 0.5.dp,
-                                        color = colors.separator,
+                                GlasmioListRow(
+                                    title = stringResource(R.string.downloads_tip_title),
+                                    subtitle = stringResource(R.string.downloads_tip_subtitle),
+                                    showTopSeparator = true,
+                                    leading = {
+                                        SfIcon(
+                                            systemName = "arrow.down.circle",
+                                            contentDescription = null,
+                                            tint = colors.secondaryContent,
+                                            size = 20.dp,
+                                        )
+                                    },
+                                )
+                                if (selectedTab == OfflineTab.ALL && !localPermissionGranted) {
+                                    GlasmioListRow(
+                                        title = stringResource(R.string.offline_local_permission_inline_title),
+                                        subtitle = stringResource(R.string.offline_local_permission_inline_desc),
+                                        showTopSeparator = true,
+                                        showDisclosure = false,
+                                        leading = {
+                                            SfIcon(
+                                                systemName = "iphone.gen3",
+                                                contentDescription = null,
+                                                tint = colors.accent,
+                                                size = 20.dp,
+                                            )
+                                        },
+                                        trailing = {
+                                            GlasmioButton(
+                                                onClick = {
+                                                    localRequested = true
+                                                    localLauncher.launch(localPermission)
+                                                },
+                                                emphasis = GlassEmphasis.Prominent,
+                                                size = GlasmioButtonSize.Small,
+                                            ) {
+                                                Text(
+                                                    text = stringResource(R.string.local_music_grant),
+                                                    color = Color.White,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                )
+                                            }
+                                        },
                                     )
                                 }
                             }
                         }
                     }
-                    item(key = "downloads-active-spacer") {
-                        Spacer(Modifier.height(14.dp))
+                    item(key = "offline-empty-view") {
+                        OfflineEmptyContentUnavailable(tab = selectedTab)
                     }
                 }
 
-                if (downloads.isNotEmpty()) {
-                    item(key = "downloads-actions") {
+                tabTracks.isNotEmpty() -> {
+                    item(key = "offline-actions") {
                         // 双液态胶囊（播放全部 / 随机播放）：静止 8dp 清爽分离，长按/按压原生膨胀水滴粘连
                         CompositionLocalProvider(
                             LocalIosToolbarActionGroup provides null,
@@ -305,11 +600,11 @@ fun DownloadsPage(
                                 backdrop = actionBackdrop,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = IanHomeRowHorizontalPadding, vertical = 10.dp)
+                                    .padding(horizontal = IanHomeRowHorizontalPadding, vertical = 6.dp)
                                     .height(46.dp),
                             ) {
                                 GlassSurface(
-                                    onClick = { onPlayAll(downloads, 0) },
+                                    onClick = { playEntries(filteredTracks.ifEmpty { tabTracks }, 0) },
                                     emphasis = GlassEmphasis.Regular,
                                     style = GlassSurfaceStyle.Navigation,
                                     shape = Capsule(),
@@ -344,7 +639,7 @@ fun DownloadsPage(
                                 Spacer(Modifier.width(SpringPresets.LiquidContactRestingGap))
 
                                 GlassSurface(
-                                    onClick = { onPlayAll(downloads.shuffled(), 0) },
+                                    onClick = { playEntries(filteredTracks.ifEmpty { tabTracks }.shuffled(), 0) },
                                     emphasis = GlassEmphasis.Regular,
                                     style = GlassSurfaceStyle.Navigation,
                                     shape = Capsule(),
@@ -378,8 +673,8 @@ fun DownloadsPage(
                         }
                     }
 
-                    if (filteredDownloads.isEmpty() && searchQuery.text.isNotBlank()) {
-                        item(key = "downloads-no-match") {
+                    if (filteredTracks.isEmpty() && searchQuery.text.isNotBlank()) {
+                        item(key = "offline-no-match") {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -396,18 +691,29 @@ fun DownloadsPage(
                         }
                     } else {
                         itemsIndexed(
-                            items = filteredDownloads,
-                            key = { idx, item -> "dl_${item.songmid}_$idx" },
-                        ) { index, download ->
-                            DownloadedRow(
-                                download = download,
-                                isCurrentSong = download.songmid == currentSongmid,
-                                isPlaying = isPlaying,
-                                showDivider = index < filteredDownloads.lastIndex,
-                                onPlay = { onPlay(download) },
-                                onDelete = { viewModel.delete(download.songmid) },
-                                modifier = Modifier.animateItem(),
-                            )
+                            items = filteredTracks,
+                            key = { idx, item -> "${item.stableKey}_$idx" },
+                        ) { index, entry ->
+                            when (entry) {
+                                is OfflineTrackEntry.Downloaded -> DownloadedRow(
+                                    download = entry.item,
+                                    isCurrentSong = entry.songmid == currentSongmid,
+                                    isPlaying = isPlaying,
+                                    showDivider = index < filteredTracks.lastIndex,
+                                    onPlay = { playEntries(filteredTracks, index) },
+                                    onDelete = { viewModel.delete(entry.item.songmid) },
+                                    modifier = Modifier.animateItem(),
+                                )
+
+                                is OfflineTrackEntry.Local -> LocalAudioRow(
+                                    song = entry.song,
+                                    isCurrentSong = entry.songmid == currentSongmid,
+                                    isPlaying = isPlaying,
+                                    showDivider = index < filteredTracks.lastIndex,
+                                    onPlay = { playEntries(filteredTracks, index) },
+                                    modifier = Modifier.animateItem(),
+                                )
+                            }
                         }
                     }
                 }
@@ -448,6 +754,224 @@ fun DownloadsPage(
                     ),
                 ),
                 onDismissRequest = { showClearDialog = false },
+            )
+        }
+    }
+}
+
+@Composable
+private fun OfflineEmptyContentUnavailable(tab: OfflineTab) {
+    val colors = LocalGlassColors.current
+    val (icon, titleRes, hintRes) = when (tab) {
+        OfflineTab.ALL -> Triple(
+            "arrow.down.circle",
+            R.string.offline_empty_all_title,
+            R.string.offline_empty_all_hint,
+        )
+        OfflineTab.DOWNLOADED -> Triple(
+            "arrow.down.circle",
+            R.string.downloads_empty_title,
+            R.string.downloads_empty_hint,
+        )
+        OfflineTab.LOCAL -> Triple(
+            "iphone.gen3",
+            R.string.local_music_empty,
+            R.string.offline_local_permission_inline_desc,
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 60.dp, bottom = 32.dp, start = 36.dp, end = 36.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        SfIcon(
+            systemName = icon,
+            contentDescription = null,
+            tint = colors.tertiaryContent,
+            size = 46.dp,
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = stringResource(titleRes),
+            style = IosTypography.title3,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.content,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            text = stringResource(hintRes),
+            style = IosTypography.subheadline,
+            color = colors.secondaryContent,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
+private fun OfflineLocalPermissionView(
+    deniedBefore: Boolean,
+    onGrant: () -> Unit,
+) {
+    val colors = LocalGlassColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 60.dp, bottom = 32.dp, start = 36.dp, end = 36.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        SfIcon(
+            systemName = "iphone.gen3",
+            contentDescription = null,
+            tint = colors.tertiaryContent,
+            size = 46.dp,
+        )
+        Text(
+            text = stringResource(R.string.local_music_permission_title),
+            style = IosTypography.title3,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.content,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            text = stringResource(
+                if (deniedBefore) R.string.local_music_permission_denied
+                else R.string.local_music_permission_desc,
+            ),
+            style = IosTypography.subheadline,
+            color = colors.secondaryContent,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(8.dp))
+        GlasmioButton(
+            onClick = onGrant,
+            emphasis = GlassEmphasis.Prominent,
+        ) {
+            Text(
+                text = stringResource(R.string.local_music_grant),
+                color = Color.White,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+}
+
+@Composable
+private fun LocalAudioRow(
+    song: Song,
+    isCurrentSong: Boolean = false,
+    isPlaying: Boolean = false,
+    showDivider: Boolean = true,
+    onPlay: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalGlassColors.current
+    val coverShape = remember { ContinuousRoundedRectangle(10.dp) }
+    val titleColor by animateColorAsState(
+        targetValue = if (isCurrentSong) colors.accent else colors.content,
+        animationSpec = tween(220),
+        label = "localAudioRowTitleColor",
+    )
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 60.dp)
+                .clickable(role = Role.Button, onClick = onPlay)
+                .padding(horizontal = IanHomeRowHorizontalPadding, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(coverShape)
+                    .background(colors.content.copy(alpha = 0.06f))
+                    .homeArtworkBorder(coverShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                SfIcon(
+                    symbol = SfSymbol.MusicNote,
+                    contentDescription = null,
+                    tint = colors.secondaryContent.copy(alpha = 0.45f),
+                    size = 20.dp,
+                )
+                if (song.albumUrl.isNotBlank()) {
+                    IanAsyncImage(
+                        loadingSize = IanSmallArtworkLoadingSize,
+                        model = song.albumUrl,
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                }
+                if (isCurrentSong) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.42f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        MiniEqualizerBars(isPlaying = isPlaying, tint = Color.White)
+                    }
+                }
+            }
+
+            Spacer(Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = song.title,
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = if (isCurrentSong) FontWeight.SemiBold else FontWeight.Normal,
+                    color = titleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SfIcon(
+                        systemName = "iphone.gen3",
+                        contentDescription = null,
+                        tint = colors.secondaryContent,
+                        size = 11.dp,
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = buildString {
+                            append(song.artist.ifBlank { "—" })
+                            append(" · ")
+                            append(stringResource(R.string.offline_source_local))
+                        },
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = colors.secondaryContent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            Spacer(Modifier.width(4.dp))
+
+            SongMoreMenuButton(
+                song = song,
+                onPlayNow = onPlay,
+            )
+        }
+
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(
+                    start = IanHomeRowHorizontalPadding + 48.dp + 12.dp,
+                    end = IanHomeRowHorizontalPadding,
+                ),
+                thickness = 0.5.dp,
+                color = songListDividerColor(),
             )
         }
     }

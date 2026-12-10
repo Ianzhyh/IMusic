@@ -726,6 +726,9 @@ fun FullScreenPlayer(
                                     isVisible = isOpen && showLyrics,
                                     bottomPadding = 40.dp,
                                     entryAlphaProvider = { lyricsAlphaState.value },
+                                    onControlsVisibilityChange = { visible ->
+                                        if (showLyrics) controlsVisible = visible
+                                    },
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }

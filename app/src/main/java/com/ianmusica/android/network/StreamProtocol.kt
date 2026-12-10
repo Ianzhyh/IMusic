@@ -29,8 +29,12 @@ class StreamProtocol @Inject constructor(
     private val jsonParser: QQMusicJsonParser,
     private val linkResolver: QqMusicLinkResolver
 ) {
-    suspend fun getStreamUrl(songmid: String, mediaMid: String? = null): StreamResult = withContext(Dispatchers.IO) {
-        val targetQuality = AudioQuality.fromPrefKey(appPreferences.audioQualityStateFlow.value)
+    suspend fun getStreamUrl(
+        songmid: String,
+        mediaMid: String? = null,
+        maxQualityOverride: AudioQuality? = null,
+    ): StreamResult = withContext(Dispatchers.IO) {
+        val targetQuality = maxQualityOverride ?: AudioQuality.fromPrefKey(appPreferences.audioQualityStateFlow.value)
         try {
             val loggedIn = jsonParser.isLoggedIn()
             // 未登录：官方 vkey 必然拿不到 VIP 地址，先走第三方解析，减少一次无效请求

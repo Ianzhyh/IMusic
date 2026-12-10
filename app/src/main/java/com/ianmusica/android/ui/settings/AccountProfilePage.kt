@@ -27,6 +27,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -51,9 +52,13 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.CloudPlaylist
+import com.ianmusica.android.domain.DislikeCategory
+import com.ianmusica.android.domain.DislikeOverview
 import com.ianmusica.android.domain.ListenRankEntry
 import com.ianmusica.android.domain.QQUserProfile
 import com.ianmusica.android.domain.Song
+import com.ianmusica.android.domain.SoundPowerProfile
+import com.ianmusica.android.domain.UserMusicGeneSummary
 import com.ianmusica.android.ui.components.IanAsyncImage
 import com.ianmusica.android.ui.components.IanHomeRowHorizontalPadding
 import com.ianmusica.android.ui.components.IanPinnedListPage
@@ -86,11 +91,18 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private enum class AccountSubPage {
+    OVERVIEW,
+    LISTEN_RANK,
+    DISLIKES,
+}
+
 /**
  * 账号中心与云端曲库概览页：
- * - 居中大头像 Hero 卡片 + QQ 音乐官方 VIP 等级徽章 + 账号等级（Lv.X）+ 单行自适应操作按钮；
+ * - 居中大头像 Hero 卡片（支持云端主页背景图柔光融合）+ QQ 音乐官方 VIP 等级/到期日 + 账号等级（Lv.X）+ 单行自适应操作按钮；
+ * - 凭证失效内联提醒 + 音响力等级/今日听歌时长/听歌勋章墙 + 音乐基因偏好卡；
  * - 真实云端听歌排行（本周 / 本月切换，`ListenReportSvr.GetRank` 真实听歌次数 + 点击播放 + 完整排行二级页）；
- * - 三列可交互数据条（我喜欢 · 最近播放 · 歌单）+ 云端歌单封面列表预览。
+ * - 不喜欢 / 推荐屏蔽管理二级页（歌曲 / 歌手 / 风格三分栏）+ 三列可交互数据条 + 云端歌单封面列表预览。
  */
 @Composable
 fun AccountProfilePage(
@@ -106,10 +118,21 @@ fun AccountProfilePage(
     cloudPlaylists: List<CloudPlaylist> = emptyList(),
     weekListenRank: List<ListenRankEntry> = emptyList(),
     monthListenRank: List<ListenRankEntry> = emptyList(),
+    isCredentialExpired: Boolean = false,
+    soundPower: SoundPowerProfile? = null,
+    musicGene: UserMusicGeneSummary? = null,
+    isLoadingInsights: Boolean = false,
+    dislikeOverview: DislikeOverview = DislikeOverview(),
+    isLoadingDislikes: Boolean = false,
     onCookieIntercepted: (String) -> Unit,
     onSyncNow: () -> Unit,
     onLogout: () -> Unit,
     onOpenLibrary: () -> Unit,
+    onCheckCredential: () -> Unit = {},
+    onRefreshInsights: () -> Unit = {},
+    onRefreshDislikes: (DislikeCategory) -> Unit = {},
+    onRemoveDislikeItem: (DislikeCategory, Long) -> Unit = { _, _ -> },
+    onClearAllDislikedSongs: () -> Unit = {},
     onPlaySongs: (List<Song>, Int) -> Unit = { _, _ -> },
     onOpenOnlinePlaylist: (String, String, String) -> Unit = { _, _, _ -> },
     onNavigateToSettings: () -> Unit = {},
@@ -120,8 +143,16 @@ fun AccountProfilePage(
     val colors = LocalGlassColors.current
     var showLoginScreen by rememberSaveable { mutableStateOf(false) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
-    var showFullRank by rememberSaveable { mutableStateOf(false) }
+    var activeSubPageOrdinal by rememberSaveable { mutableIntStateOf(AccountSubPage.OVERVIEW.ordinal) }
+    val activeSubPage = AccountSubPage.entries.getOrElse(activeSubPageOrdinal) { AccountSubPage.OVERVIEW }
     var rankPeriod by rememberSaveable { mutableIntStateOf(0) } // 0 = 本周, 1 = 本月
+
+    LaunchedEffect(userProfile?.uin, userProfile?.encryptUin) {
+        if (userProfile != null) {
+            onCheckCredential()
+            onRefreshInsights()
+        }
+    }
 
     if (showLoginScreen) {
         QQLoginScreen(
@@ -134,8 +165,8 @@ fun AccountProfilePage(
         return
     }
 
-    BackHandler(enabled = showFullRank) {
-        showFullRank = false
+    BackHandler(enabled = activeSubPage != AccountSubPage.OVERVIEW) {
+        activeSubPageOrdinal = AccountSubPage.OVERVIEW.ordinal
     }
 
     val syncTimeFormatted = remember(lastSyncTimeMs) {
@@ -148,225 +179,311 @@ fun AccountProfilePage(
     } else {
         monthListenRank.ifEmpty { weekListenRank }
     }
+    val handleSyncAndRefresh = {
+        onSyncNow()
+        onRefreshInsights()
+    }
 
     IosPushAnimatedContent(
-        targetState = showFullRank,
-        isForward = { initial, target -> !initial && target },
-        label = "AccountRankTransition",
+        targetState = activeSubPage,
+        isForward = { initial, target ->
+            initial == AccountSubPage.OVERVIEW && target != AccountSubPage.OVERVIEW
+        },
+        label = "AccountSubPageTransition",
         modifier = modifier,
-    ) { inRankView ->
-        if (inRankView) {
-            ListeningRankSubPage(
-                period = rankPeriod,
-                onPeriodChange = { rankPeriod = it },
-                weekRank = weekListenRank,
-                monthRank = monthListenRank,
-                isSyncing = isSyncing,
-                onRefresh = onSyncNow,
-                onPlaySongs = onPlaySongs,
-                onBack = { showFullRank = false },
-                bottomPadding = bottomPadding,
-            )
-        } else {
-            val listState = rememberLazyListState()
-            val horizontalPadding = maxOf(
-                IanHomeRowHorizontalPadding,
-                adaptiveHorizontalPaddingDp(rememberWindowWidthSizeClass()).dp,
-            )
-            IanPinnedListPage(
-                title = stringResource(R.string.account_profile_title),
-                listState = listState,
-                bottomPadding = bottomPadding,
-                horizontalContentPadding = horizontalPadding,
-                onNavigateBack = onBack,
-                navigateBackContentDescription = stringResource(R.string.action_back),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                isRefreshing = isSyncing,
-                onRefresh = if (userProfile != null) onSyncNow else null,
-                actions = {
-                    if (userProfile != null) {
-                        GlasmioIconButton(
-                            onClick = onSyncNow,
-                            enabled = !isSyncing,
-                        ) {
-                            if (isSyncing) {
-                                IanProgressIndicator(color = colors.content, size = 16.dp)
-                            } else {
-                                SfIcon(
-                                    systemName = "arrow.clockwise",
-                                    contentDescription = stringResource(R.string.account_sync_now),
-                                    tint = colors.content,
-                                    size = 18.dp,
-                                )
-                            }
-                        }
-                    }
-                    GlasmioIconButton(onClick = onNavigateToSettings) {
-                        SfIcon(
-                            systemName = "gearshape",
-                            contentDescription = stringResource(R.string.account_open_settings),
-                            tint = colors.content,
-                            size = 18.dp,
-                        )
-                    }
-                },
-            ) {
-                // ── 1. 居中 Hero 卡片（头像 + VIP 徽章 + 账号等级 + 操作按钮 + 三列数据条 + 内嵌快捷入口）──
-                item(key = "account-hero") {
-                    AccountHeroCard(
-                        userProfile = userProfile,
-                        isSyncing = isSyncing,
-                        syncTimeFormatted = syncTimeFormatted,
-                        favoriteCount = favoriteCount,
-                        recentCount = recentCount,
-                        totalPlaylistCount = totalPlaylistCount,
-                        collectedAlbumCount = collectedAlbumCount,
-                        followedArtistCount = followedArtistCount,
-                        rankCount = maxOf(weekListenRank.size, monthListenRank.size),
-                        onSyncNow = onSyncNow,
-                        onOpenLogin = { showLoginScreen = true },
-                        onOpenLibrary = onOpenLibrary,
-                        onOpenListenRank = { showFullRank = true },
-                        onNavigateToSettings = onNavigateToSettings,
-                    )
-                    GlasmioGroupedTableFooter(stringResource(R.string.account_sync_footer_hint))
-                }
+    ) { subPage ->
+        when (subPage) {
+            AccountSubPage.LISTEN_RANK -> {
+                ListeningRankSubPage(
+                    period = rankPeriod,
+                    onPeriodChange = { rankPeriod = it },
+                    weekRank = weekListenRank,
+                    monthRank = monthListenRank,
+                    isSyncing = isSyncing,
+                    onRefresh = onSyncNow,
+                    onPlaySongs = onPlaySongs,
+                    onBack = { activeSubPageOrdinal = AccountSubPage.OVERVIEW.ordinal },
+                    bottomPadding = bottomPadding,
+                )
+            }
 
-                // ── 2. 真实听歌排行预览（本周 / 本月）──
-                if (userProfile != null && (weekListenRank.isNotEmpty() || monthListenRank.isNotEmpty())) {
-                    item(key = "account-rank-header") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 4.dp, start = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = stringResource(R.string.account_listen_rank_title),
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = colors.content,
-                            )
-                            GlasmioButton(
-                                onClick = { showFullRank = true },
-                                size = GlasmioButtonSize.Small,
+            AccountSubPage.DISLIKES -> {
+                DislikeManagementSubPage(
+                    overview = dislikeOverview,
+                    isLoading = isLoadingDislikes,
+                    onRefresh = onRefreshDislikes,
+                    onRemoveItem = onRemoveDislikeItem,
+                    onClearAllSongs = onClearAllDislikedSongs,
+                    onBack = { activeSubPageOrdinal = AccountSubPage.OVERVIEW.ordinal },
+                    bottomPadding = bottomPadding,
+                )
+            }
+
+            AccountSubPage.OVERVIEW -> {
+                val listState = rememberLazyListState()
+                val horizontalPadding = maxOf(
+                    IanHomeRowHorizontalPadding,
+                    adaptiveHorizontalPaddingDp(rememberWindowWidthSizeClass()).dp,
+                )
+                IanPinnedListPage(
+                    title = stringResource(R.string.account_profile_title),
+                    listState = listState,
+                    bottomPadding = bottomPadding,
+                    horizontalContentPadding = horizontalPadding,
+                    onNavigateBack = onBack,
+                    navigateBackContentDescription = stringResource(R.string.action_back),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    isRefreshing = isSyncing,
+                    onRefresh = if (userProfile != null) handleSyncAndRefresh else null,
+                    actions = {
+                        if (userProfile != null) {
+                            GlasmioIconButton(
+                                onClick = handleSyncAndRefresh,
+                                enabled = !isSyncing,
                             ) {
-                                Text(
-                                    text = stringResource(R.string.account_listen_rank_see_all),
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
+                                if (isSyncing) {
+                                    IanProgressIndicator(color = colors.content, size = 16.dp)
+                                } else {
+                                    SfIcon(
+                                        systemName = "arrow.clockwise",
+                                        contentDescription = stringResource(R.string.account_sync_now),
+                                        tint = colors.content,
+                                        size = 18.dp,
+                                    )
+                                }
                             }
                         }
-                    }
-                    item(key = "account-rank-card") {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            GlasmioSegmentedControl(
-                                items = listOf(
-                                    0 to stringResource(R.string.account_listen_rank_week),
-                                    1 to stringResource(R.string.account_listen_rank_month),
-                                ),
-                                selected = rankPeriod,
-                                onSelected = { rankPeriod = it },
-                                modifier = Modifier.fillMaxWidth(),
+                        GlasmioIconButton(onClick = onNavigateToSettings) {
+                            SfIcon(
+                                systemName = "gearshape",
+                                contentDescription = stringResource(R.string.account_open_settings),
+                                tint = colors.content,
+                                size = 18.dp,
                             )
-                            val preview = activeRankEntries.take(5)
-                            val rankSongs = remember(activeRankEntries) { activeRankEntries.map { it.song } }
+                        }
+                    },
+                ) {
+                    // ── 0. 凭证失效内联提示（仅在失效时出现）──
+                    if (userProfile != null && isCredentialExpired) {
+                        item(key = "account-credential-expired") {
+                            AccountCredentialExpiredCard(
+                                onRelogin = { showLoginScreen = true },
+                            )
+                        }
+                    }
+
+                    // ── 1. 居中 Hero 卡片（头像 + VIP 徽章/到期日 + 账号等级 + 操作按钮 + 三列数据条 + 内嵌快捷入口）──
+                    item(key = "account-hero") {
+                        AccountHeroCard(
+                            userProfile = userProfile,
+                            isSyncing = isSyncing,
+                            syncTimeFormatted = syncTimeFormatted,
+                            favoriteCount = favoriteCount,
+                            recentCount = recentCount,
+                            totalPlaylistCount = totalPlaylistCount,
+                            collectedAlbumCount = collectedAlbumCount,
+                            followedArtistCount = followedArtistCount,
+                            rankCount = maxOf(weekListenRank.size, monthListenRank.size),
+                            dislikeCount = dislikeOverview.totalCount,
+                            onSyncNow = handleSyncAndRefresh,
+                            onOpenLogin = { showLoginScreen = true },
+                            onOpenLibrary = onOpenLibrary,
+                            onOpenListenRank = { activeSubPageOrdinal = AccountSubPage.LISTEN_RANK.ordinal },
+                            onOpenDislikes = { activeSubPageOrdinal = AccountSubPage.DISLIKES.ordinal },
+                            onNavigateToSettings = onNavigateToSettings,
+                        )
+                        val footerText = if (
+                            userProfile != null &&
+                            userProfile.maxCloudPlaylists > 0 &&
+                            userProfile.maxCloudSongs > 0
+                        ) {
+                            stringResource(
+                                R.string.account_cloud_quota_footer,
+                                userProfile.maxCloudPlaylists,
+                                userProfile.maxCloudSongs,
+                            )
+                        } else {
+                            stringResource(R.string.account_sync_footer_hint)
+                        }
+                        GlasmioGroupedTableFooter(footerText)
+                    }
+
+                    // ── 1b. 音响力等级 + 今日听歌时长 + 听歌勋章墙 ──
+                    if (userProfile != null && soundPower != null) {
+                        item(key = "account-sound-power") {
+                            AccountSoundPowerCard(soundPower = soundPower)
+                        }
+                    }
+
+                    // ── 1c. 个人音乐基因与听歌报告摘要 ──
+                    if (
+                        userProfile != null &&
+                        musicGene != null &&
+                        (musicGene.tags.isNotEmpty() || musicGene.reportHighlights.isNotEmpty())
+                    ) {
+                        item(key = "account-music-gene") {
+                            AccountMusicGeneCard(musicGene = musicGene)
+                        }
+                    }
+
+                    // ── 1d. 首次进入洞察加载中占位 ──
+                    if (userProfile != null && soundPower == null && musicGene == null && isLoadingInsights) {
+                        item(key = "account-insights-loading") {
                             GlasmioGroupedList {
-                                preview.forEachIndexed { index, entry ->
-                                    ListenRankRow(
-                                        rank = index + 1,
-                                        entry = entry,
-                                        showTopSeparator = index > 0,
-                                        onClick = { onPlaySongs(rankSongs, index) },
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 18.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    IanProgressIndicator(color = colors.accent, size = 18.dp)
+                                    Text(
+                                        text = stringResource(R.string.account_insights_loading),
+                                        style = IosTypography.subheadline,
+                                        color = colors.secondaryContent,
                                     )
                                 }
                             }
                         }
                     }
-                }
 
-                // ── 3. 云端歌单预览 ──
-                if (cloudPlaylists.isNotEmpty()) {
-                    item(key = "account-playlists-header") {
-                        Text(
-                            text = stringResource(R.string.account_cloud_playlists_header, cloudPlaylists.size),
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.content,
-                            modifier = Modifier.padding(top = 6.dp, start = 4.dp),
-                        )
-                    }
-                    item(key = "account-playlists-list") {
-                        val previewPlaylists = remember(cloudPlaylists) { cloudPlaylists.take(24) }
-                        val coverShape = remember { ContinuousRoundedRectangle(10.dp) }
-                        GlasmioGroupedList {
-                            previewPlaylists.forEachIndexed { index, playlist ->
-                                val subtitle = buildString {
-                                    if (playlist.songCount > 0) {
-                                        append(stringResource(R.string.lib_song_count, playlist.songCount))
-                                    }
-                                    val originLabel = if (playlist.isOwned) {
-                                        stringResource(R.string.lib_playlists_created)
-                                    } else {
-                                        playlist.creatorName.ifBlank { stringResource(R.string.lib_playlists_collected) }
-                                    }
-                                    if (originLabel.isNotBlank()) {
-                                        if (isNotEmpty()) append(" · ")
-                                        append(originLabel)
+                    // ── 2. 真实听歌排行预览（本周 / 本月）──
+                    if (userProfile != null && (weekListenRank.isNotEmpty() || monthListenRank.isNotEmpty())) {
+                        item(key = "account-rank-header") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp, start = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.account_listen_rank_title),
+                                    style = IosTypography.title2,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.content,
+                                )
+                                GlasmioButton(
+                                    onClick = { activeSubPageOrdinal = AccountSubPage.LISTEN_RANK.ordinal },
+                                    size = GlasmioButtonSize.Small,
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.account_listen_rank_see_all),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
+                        item(key = "account-rank-card") {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                GlasmioSegmentedControl(
+                                    items = listOf(
+                                        0 to stringResource(R.string.account_listen_rank_week),
+                                        1 to stringResource(R.string.account_listen_rank_month),
+                                    ),
+                                    selected = rankPeriod,
+                                    onSelected = { rankPeriod = it },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                val preview = activeRankEntries.take(5)
+                                val rankSongs = remember(activeRankEntries) { activeRankEntries.map { it.song } }
+                                GlasmioGroupedList {
+                                    preview.forEachIndexed { index, entry ->
+                                        ListenRankRow(
+                                            rank = index + 1,
+                                            entry = entry,
+                                            showTopSeparator = index > 0,
+                                            onClick = { onPlaySongs(rankSongs, index) },
+                                        )
                                     }
                                 }
-                                GlasmioListRow(
-                                    title = playlist.title,
-                                    subtitle = subtitle,
-                                    showTopSeparator = index > 0,
-                                    leading = {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(44.dp)
-                                                .clip(coverShape)
-                                                .background(colors.accent.copy(alpha = 0.12f))
-                                                .homeArtworkBorder(coverShape),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            SfIcon(
-                                                systemName = "music.note.list",
-                                                contentDescription = null,
-                                                tint = colors.accent.copy(alpha = 0.7f),
-                                                size = 18.dp,
-                                            )
-                                            if (playlist.coverUrl.isNotBlank()) {
-                                                AsyncImage(
-                                                    model = playlist.coverUrl,
-                                                    contentDescription = null,
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.fillMaxSize(),
-                                                )
-                                            }
-                                        }
-                                    },
-                                    onClick = {
-                                        onOpenOnlinePlaylist(playlist.dissId, playlist.title, playlist.coverUrl)
-                                    },
-                                )
                             }
                         }
                     }
-                }
 
-                // ── 4. 退出登录 ──
-                if (userProfile != null) {
-                    item(key = "account-logout") {
-                        GlasmioGroupedList {
-                            GlasmioListRow(
-                                title = stringResource(R.string.account_logout),
-                                systemName = "rectangle.portrait.and.arrow.right",
-                                titleColor = colors.destructive,
-                                showTopSeparator = false,
-                                showDisclosure = false,
-                                onClick = { showLogoutConfirm = true },
+                    // ── 3. 云端歌单预览 ──
+                    if (cloudPlaylists.isNotEmpty()) {
+                        item(key = "account-playlists-header") {
+                            Text(
+                                text = stringResource(R.string.account_cloud_playlists_header, cloudPlaylists.size),
+                                style = IosTypography.title2,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.content,
+                                modifier = Modifier.padding(top = 6.dp, start = 4.dp),
                             )
+                        }
+                        item(key = "account-playlists-list") {
+                            val previewPlaylists = remember(cloudPlaylists) { cloudPlaylists.take(24) }
+                            val coverShape = remember { ContinuousRoundedRectangle(10.dp) }
+                            GlasmioGroupedList {
+                                previewPlaylists.forEachIndexed { index, playlist ->
+                                    val subtitle = buildString {
+                                        if (playlist.songCount > 0) {
+                                            append(stringResource(R.string.lib_song_count, playlist.songCount))
+                                        }
+                                        val originLabel = if (playlist.isOwned) {
+                                            stringResource(R.string.lib_playlists_created)
+                                        } else {
+                                            playlist.creatorName.ifBlank { stringResource(R.string.lib_playlists_collected) }
+                                        }
+                                        if (originLabel.isNotBlank()) {
+                                            if (isNotEmpty()) append(" · ")
+                                            append(originLabel)
+                                        }
+                                    }
+                                    GlasmioListRow(
+                                        title = playlist.title,
+                                        subtitle = subtitle,
+                                        showTopSeparator = index > 0,
+                                        leading = {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(44.dp)
+                                                    .clip(coverShape)
+                                                    .background(colors.accent.copy(alpha = 0.12f))
+                                                    .homeArtworkBorder(coverShape),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                SfIcon(
+                                                    systemName = "music.note.list",
+                                                    contentDescription = null,
+                                                    tint = colors.accent.copy(alpha = 0.7f),
+                                                    size = 18.dp,
+                                                )
+                                                if (playlist.coverUrl.isNotBlank()) {
+                                                    AsyncImage(
+                                                        model = playlist.coverUrl,
+                                                        contentDescription = null,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxSize(),
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        onClick = {
+                                            onOpenOnlinePlaylist(playlist.dissId, playlist.title, playlist.coverUrl)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // ── 4. 退出登录 ──
+                    if (userProfile != null) {
+                        item(key = "account-logout") {
+                            GlasmioGroupedList {
+                                GlasmioListRow(
+                                    title = stringResource(R.string.account_logout),
+                                    systemName = "rectangle.portrait.and.arrow.right",
+                                    titleColor = colors.destructive,
+                                    showTopSeparator = false,
+                                    showDisclosure = false,
+                                    onClick = { showLogoutConfirm = true },
+                                )
+                            }
                         }
                     }
                 }
@@ -599,31 +716,66 @@ private fun AccountHeroCard(
     collectedAlbumCount: Int,
     followedArtistCount: Int,
     rankCount: Int,
+    dislikeCount: Int,
     onSyncNow: () -> Unit,
     onOpenLogin: () -> Unit,
     onOpenLibrary: () -> Unit,
     onOpenListenRank: () -> Unit,
+    onOpenDislikes: () -> Unit,
     onNavigateToSettings: () -> Unit,
 ) {
     val colors = LocalGlassColors.current
     val haloColor = colors.accent
+    val backgroundCoverUrl = userProfile?.backgroundImageUrl?.takeIf { it.isNotBlank() }
 
     GlasmioGroupedList {
         Column(modifier = Modifier.fillMaxWidth()) {
             Box(modifier = Modifier.fillMaxWidth()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(144.dp)
-                        .background(
-                            Brush.radialGradient(
-                                colors = listOf(
-                                    haloColor.copy(alpha = if (colors.isDark) 0.16f else 0.08f),
-                                    Color.Transparent,
+                if (backgroundCoverUrl != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(176.dp),
+                    ) {
+                        IanAsyncImage(
+                            model = backgroundCoverUrl,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    alpha = if (colors.isDark) 0.28f else 0.18f
+                                },
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        colorStops = arrayOf(
+                                            0.0f to Color.Transparent,
+                                            0.55f to colors.elevatedBackground.copy(alpha = 0.45f),
+                                            1.0f to colors.elevatedBackground,
+                                        ),
+                                    ),
+                                ),
+                        )
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(144.dp)
+                            .background(
+                                Brush.radialGradient(
+                                    colors = listOf(
+                                        haloColor.copy(alpha = if (colors.isDark) 0.16f else 0.08f),
+                                        Color.Transparent,
+                                    ),
                                 ),
                             ),
-                        ),
-                )
+                    )
+                }
 
                 Column(
                     modifier = Modifier
@@ -685,8 +837,10 @@ private fun AccountHeroCard(
                             AccountVipBadge(userProfile)
                         }
 
-                        // 账号等级与累计听歌摘要（不重复会员名）
-                        val hasAccountMeta = userProfile.accountLevel > 0 || userProfile.totalListenedSongs > 0
+                        // 账号等级、累计听歌与会员到期摘要（克制高对比排版）
+                        val hasAccountMeta = userProfile.accountLevel > 0 ||
+                            userProfile.totalListenedSongs > 0 ||
+                            userProfile.vipExpireDate.isNotBlank()
                         if (hasAccountMeta) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -712,6 +866,28 @@ private fun AccountHeroCard(
                                         text = stringResource(
                                             R.string.account_total_listened_songs,
                                             NumberFormat.getIntegerInstance().format(userProfile.totalListenedSongs),
+                                        ),
+                                        style = IosTypography.caption1,
+                                        color = colors.secondaryContent,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                            if (userProfile.vipExpireDate.isNotBlank()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    SfIcon(
+                                        systemName = "calendar",
+                                        contentDescription = null,
+                                        tint = colors.tertiaryContent,
+                                        size = 11.dp,
+                                    )
+                                    Text(
+                                        text = stringResource(
+                                            R.string.account_vip_expire_date,
+                                            userProfile.vipExpireDate,
                                         ),
                                         style = IosTypography.caption1,
                                         color = colors.secondaryContent,
@@ -927,6 +1103,22 @@ private fun AccountHeroCard(
                     )
                 },
             )
+            if (userProfile != null) {
+                GlasmioListRow(
+                    title = stringResource(R.string.account_dislike_entry_title),
+                    systemName = "hand.thumbsdown",
+                    onClick = onOpenDislikes,
+                    trailing = if (dislikeCount > 0) {
+                        {
+                            Text(
+                                text = dislikeCount.toString(),
+                                style = IosTypography.body,
+                                color = colors.secondaryContent,
+                            )
+                        }
+                    } else null,
+                )
+            }
             GlasmioListRow(
                 title = stringResource(R.string.account_open_settings),
                 systemName = "gearshape",

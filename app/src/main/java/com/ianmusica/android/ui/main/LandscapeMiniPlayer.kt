@@ -103,18 +103,13 @@ fun LandscapeMiniPlayer(
         pageCount = { uiState.playlist.size.coerceAtLeast(1) },
     )
 
-    LaunchedEffect(uiState.currentIndex, uiState.playlist.size) {
-        if (pagerState.settledPage != uiState.currentIndex && uiState.currentIndex in uiState.playlist.indices) {
-            pagerState.animateScrollToPage(uiState.currentIndex)
-        }
-    }
-
-    LaunchedEffect(pagerState.settledPage) {
-        val settled = pagerState.settledPage
-        if (settled != uiState.currentIndex && settled in uiState.playlist.indices) {
-            viewModel.playFromPlaylist(settled)
-        }
-    }
+    SyncMiniPlayerPager(
+        pagerState = pagerState,
+        currentIndex = uiState.currentIndex,
+        currentSongmid = uiState.currentSongmid,
+        playlistSize = uiState.playlist.size,
+        onUserSelectPage = { page -> viewModel.playFromPlaylist(page) },
+    )
 
     val colors = LocalGlassColors.current
     val artworkShape = remember { ContinuousRoundedRectangle(7.dp) }
