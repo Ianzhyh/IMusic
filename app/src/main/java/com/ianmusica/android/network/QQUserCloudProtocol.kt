@@ -15,9 +15,7 @@ import com.ianmusica.android.domain.SoundPowerProfile
 import com.ianmusica.android.domain.UserMusicGeneSummary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -38,9 +36,10 @@ class QQUserCloudProtocol @Inject constructor(
     private val transport: HttpTransport,
     private val appPreferences: AppPreferences,
     private val jsonParser: QQMusicJsonParser,
+    private val musicuClient: MusicuClient = MusicuClient(transport),
+    private val qimeiProvider: QimeiProvider? = null,
 ) {
     private val musicuUrl = "https://u.y.qq.com/cgi-bin/musicu.fcg"
-    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     private companion object {
         /** 云端歌单列表安全上限：真实重度用户的收藏量级远低于此，仅用于防无限翻页。 */
@@ -59,46 +58,44 @@ class QQUserCloudProtocol @Inject constructor(
         const val MAX_RECENT_SONGS = 5000
     }
 
+    /**
+     * 签名通道（写接口 / 风控敏感读）：统一走 [MusicuClient]。
+     *
+     * 改造前的实现直接调 `transport.postSignedMusicu`，没有任何重试与并发闸门；
+     * 红心、歌单、评论等写操作在弱网下会直接失败且被上层 `catch` 吞掉。
+     */
     private suspend fun postMusicu(payload: JSONObject): JSONObject =
-        transport.postSignedMusicu(payload)
+        musicuClient.post(
+            payload = payload,
+            channel = MusicuClient.Channel.SIGNED,
+            tier = MusicuClient.TimeoutTier.READ,
+        )
 
+    /** 明文通道（`musicu.fcg`）：读接口与 Android 通道。 */
     private suspend fun postMusicuPlain(
         payload: JSONObject,
         userAgent: String? = null,
-    ): JSONObject {
-        val body = payload.toString().toRequestBody(jsonMediaType)
-        if (userAgent.isNullOrBlank()) {
-            val raw = transport.apiService.postMusicuRaw(musicuUrl, body).string()
-            return JSONObject(raw)
-        }
-        val req = Request.Builder()
-            .url(musicuUrl)
-            .post(body)
-            .header("Content-Type", "application/json; charset=utf-8")
-            .header("Accept", "application/json")
-            .header("User-Agent", userAgent)
-            .build()
-        return transport.okHttpClient.newCall(req).execute().use { resp ->
-            val raw = resp.body?.string().orEmpty()
-            if (raw.isBlank()) JSONObject() else JSONObject(raw)
-        }
-    }
+    ): JSONObject = musicuClient.post(
+        payload = payload,
+        channel = MusicuClient.Channel.PLAIN,
+        tier = MusicuClient.TimeoutTier.READ,
+        extraHeaders = if (userAgent.isNullOrBlank()) emptyMap() else mapOf("User-Agent" to userAgent),
+    )
 
     /**
      * 对齐 `luren-dc/QQMusicApi` 默认 Android 通道（`ct=11, cv=20090008, v=20090008`, `musicu.fcg`）执行请求，
-     * 用于音响力、勋章馆、音乐基因等仅在移动端通道返回完整数据的接口；
-     * 若主通道无数据或返回错误码，自动降级重试 Web `ag-1` 签名通道。
+     * 用于音响力、勋章馆、音乐基因等仅在移动端通道返回完整数据的接口。
      */
     private suspend fun postAndroidMusicu(
         buildModules: JSONObject.() -> Unit,
     ): JSONObject {
         val androidPayload = JSONObject().apply {
-            put("comm", jsonParser.buildAndroidCommJson(cv = 20090008))
+            put("comm", jsonParser.buildAndroidCommJson())
             buildModules()
         }
         return postMusicuPlain(
             payload = androidPayload,
-            userAgent = "QQMusic 20090008(android 14)",
+            userAgent = qimeiProvider?.device?.userAgent,
         )
     }
 

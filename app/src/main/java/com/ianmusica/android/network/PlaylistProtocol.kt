@@ -28,9 +28,9 @@ import javax.inject.Singleton
 class PlaylistProtocol @Inject constructor(
     private val transport: HttpTransport,
     private val appPreferences: AppPreferences,
-    private val jsonParser: QQMusicJsonParser
+    private val jsonParser: QQMusicJsonParser,
+    private val musicuClient: MusicuClient = MusicuClient(transport),
 ) : PlaylistRepository {
-    private val musicuUrl = "https://u.y.qq.com/cgi-bin/musicu.fcg"
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     private companion object {
@@ -41,11 +41,18 @@ class PlaylistProtocol @Inject constructor(
         const val RECOMMEND_PLAYLIST_LIMIT = Int.MAX_VALUE
     }
 
-    private suspend fun postMusicu(payload: JSONObject): JSONObject {
-        val body = payload.toString().toRequestBody(jsonMediaType)
-        val raw = transport.apiService.postMusicuRaw(musicuUrl, body).string()
-        return JSONObject(raw)
-    }
+    /**
+     * 统一走 [MusicuClient]：并发闸门 + 网络类失败重试 + 分级超时。
+     *
+     * 改造前这里直接用 Retrofit 单发，没有重试、没有并发上限，
+     * 与其它 3 个协议类的同类方法行为不一致。
+     */
+    private suspend fun postMusicu(payload: JSONObject): JSONObject =
+        musicuClient.post(
+            payload = payload,
+            channel = MusicuClient.Channel.PLAIN,
+            tier = MusicuClient.TimeoutTier.READ,
+        )
 
     override suspend fun getPlaylistSongs(url: String): Pair<String, List<Song>>? = withContext(Dispatchers.IO) {
         try {
@@ -593,9 +600,8 @@ class PlaylistProtocol @Inject constructor(
                     put("param", JSONObject())
                 })
             }
-            val responseBody = transport.apiService.getMusicuRaw(musicuUrl, dataJson.toString())
+            val jsonObj = postMusicu(dataJson)
             val items = mutableListOf<ToplistPreview>()
-            val jsonObj = JSONObject(responseBody.string())
             val reqData = jsonObj.optJSONObject("req_1")?.optJSONObject("data") ?: return@withContext emptyList()
             val groups = reqData.optJSONArray("group") ?: return@withContext emptyList()
             for (i in 0 until groups.length()) {

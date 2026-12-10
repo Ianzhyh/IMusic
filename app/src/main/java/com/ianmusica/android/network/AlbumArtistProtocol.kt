@@ -1,4 +1,4 @@
-package com.ianmusica.android.network
+﻿package com.ianmusica.android.network
 
 import android.util.Log
 import com.ianmusica.android.domain.AlbumArtistRepository
@@ -33,6 +33,7 @@ import javax.inject.Singleton
 class AlbumArtistProtocol @Inject constructor(
     private val transport: HttpTransport,
     private val jsonParser: QQMusicJsonParser,
+    private val musicuClient: MusicuClient = MusicuClient(transport),
 ) : AlbumArtistRepository {
 
     companion object {
@@ -172,7 +173,7 @@ class AlbumArtistProtocol @Inject constructor(
                         })
                     })
                 }
-                val data = transport.postSignedMusicu(payload)
+                val data = musicuClient.post(payload, MusicuClient.Channel.SIGNED, MusicuClient.TimeoutTier.READ_HEAVY)
                     .optJSONObject("similar")?.optJSONObject("data")
                 val list = data?.optJSONArray("singerlist") ?: return@runCatching emptyList()
                 (0 until list.length()).mapNotNull { index ->
@@ -235,7 +236,7 @@ class AlbumArtistProtocol @Inject constructor(
                 })
             })
         }
-        val root = transport.postSignedMusicu(payload)
+        val root = musicuClient.post(payload, MusicuClient.Channel.SIGNED, MusicuClient.TimeoutTier.READ_HEAVY)
         return parseArtistDetailMusicu(root, singermid, fallbackName)
     }
 
@@ -368,7 +369,7 @@ class AlbumArtistProtocol @Inject constructor(
                 })
             })
         }
-        val root = transport.postSignedMusicu(payload)
+        val root = musicuClient.post(payload, MusicuClient.Channel.SIGNED, MusicuClient.TimeoutTier.READ_HEAVY)
         return parseArtistSongsMusicu(root)
     }
 
@@ -593,7 +594,7 @@ class AlbumArtistProtocol @Inject constructor(
             var pages = 0
             while (pages < maxPages) {
                 payload.optJSONObject("albums")?.optJSONObject("param")?.put("begin", begin)
-                val data = transport.postSignedMusicu(payload)
+                val data = musicuClient.post(payload, MusicuClient.Channel.SIGNED, MusicuClient.TimeoutTier.READ_HEAVY)
                     .optJSONObject("albums")?.optJSONObject("data") ?: break
                 val listArr = data.optJSONArray("albumList") ?: break
                 if (listArr.length() == 0) break
