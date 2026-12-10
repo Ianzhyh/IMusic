@@ -739,4 +739,5 @@
     <string name="lyrics_reading_position">Reading position</string>
     <string name="lyrics_reading_position_desc">Where the active line sits as a percentage of screen height; smaller is higher</string>
     <string name="lyrics_reset">Reset lyrics settings to defaults</string>
+    <string name="sheet_music_page_count">%1$d pages</string>
 </resources>

@@ -140,11 +140,13 @@ private fun SheetRow(sheet: SheetMusic) {
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        val meta = listOfNotNull(
-            sheet.instrumentType.takeIf { it.isNotBlank() },
-            sheet.scoreType.takeIf { it.isNotBlank() },
-            sheet.pageCount.takeIf { it > 0 }?.let { "$it 页" },
-        ).joinToString(" · ")
+        // 元信息行：乐器 / 来源 / 页数。三者为空时不渲染整行。
+        val metaParts = buildList {
+            sheet.instrumentType.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+            sheet.scoreType.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+            if (sheet.pageCount > 0) add(stringResource(R.string.sheet_music_page_count, sheet.pageCount))
+        }
+        val meta = metaParts.joinToString(" · ")
         if (meta.isNotBlank()) {
             Text(
                 text = meta,

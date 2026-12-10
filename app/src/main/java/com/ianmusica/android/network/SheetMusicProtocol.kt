@@ -135,8 +135,10 @@ class SheetMusicProtocol @Inject constructor(
                 SheetMusic(
                     scoreMid = scoreMid,
                     scoreName = name,
-                    instrumentType = firstNonBlank(item, "insTypeText", "ins_type_text", "instrument", "insType"),
-                    scoreType = firstNonBlank(item, "scoreTypeText", "score_type_text", "scoreTypeText_", "typeText"),
+                    // 只取「展示文案」字段。上游 `insType` / `scoreType` 是数字 ID
+                    // （实测返回 "3"、"5"），兜底到它们会让界面显示一个裸数字。
+                    instrumentType = firstNonBlank(item, "insTypeText", "ins_type_text", "instrument", "insName"),
+                    scoreType = firstNonBlank(item, "scoreTypeText", "score_type_text", "typeName"),
                     previewUrl = firstNonBlank(item, "picUrl", "pic_url", "preview", "url", "bigPic"),
                     pageCount = firstInt(item, "pageNum", "page_num", "pages", "pageCount"),
                 ),
