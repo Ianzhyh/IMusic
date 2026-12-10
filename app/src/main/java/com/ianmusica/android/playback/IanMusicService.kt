@@ -47,6 +47,7 @@ class IanMusicService : MediaSessionService() {
     @Inject lateinit var castPlayerManager: CastPlayerManager
     @Inject lateinit var appPreferences: com.ianmusica.android.data.AppPreferences
     @Inject lateinit var audioEffectsController: AudioEffectsController
+    @Inject lateinit var equalizerState: EqualizerState
     @Inject lateinit var musicRepository: MusicRepository
     @Inject lateinit var qqAccountRepository: QQAccountRepository
     @Inject lateinit var vendorCoordinator: com.ianmusica.android.playback.vendor.VendorIslandCoordinator
@@ -155,7 +156,14 @@ class IanMusicService : MediaSessionService() {
                 return DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloatOutput)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                    .setAudioProcessors(arrayOf(TeeAudioProcessor(visualizerProcessor)))
+                    .setAudioProcessors(
+                        arrayOf(
+                            // 均衡器放在频谱分析之前：视觉应当反映「用户实际听到的声音」，
+                            // 而不是均衡前的原始信号。
+                            TenBandEqualizerProcessor(equalizerState),
+                            TeeAudioProcessor(visualizerProcessor),
+                        ),
+                    )
                     .build()
             }
         }
