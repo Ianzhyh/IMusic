@@ -40,6 +40,7 @@ enum class AudioQuality(
     val level: Int,
     val prefKey: String,
     val encrypted: Boolean = false,
+    /** 当前播放器是否具备直接解码能力（false = 不展示、不尝试）。 */
     val playable: Boolean = true,
     val selectable: Boolean = true,
     /**
@@ -112,6 +113,35 @@ enum class AudioQuality(
          * - `.nac`（腾讯私有编码 TL01）：系统无对应解码器；
          * - [LOW]（48k AAC）：官方客户端已从选择列表移除。
          */
+        /**
+         * 设置与播放器音质菜单的**候选**档位（由低到高）。
+         *
+         * 这里是**候选集**，不是最终展示集：
+         * - 加密档（`.mflac`/`.mgg`）永远排除：需本地解密；
+         * - [LOW]（48k AAC）排除：官方客户端已从选择列表移除；
+         * - DTS:X / 杜比全景声 / NAC：实测无法解码，静态排除。
+         *   是否有对应解码器要运行时探测（授权设备能放，手机不能），
+        
+         *   这样接了支持 DTS:X 的设备时它依然可选，不会被写死禁用。
+         */
+        /**
+         * 设置与播放器音质菜单展示的档位（由低到高）。
+         *
+         * 原则：**只保留本项目真正能播出来的档位**。用户明确要求
+         * 「实现不了的不要出现」，而不是列出来再提示降级。
+         *
+         * 排除项：
+         * - 加密档（`.mflac`/`.mgg`）：需本地解密；
+         * - [LOW]（48k AAC）：官方客户端已从列表移除；
+         * - [DTS_X] / [ATMOS_DB]：`.mp4` 容器 + 专有编码（实测 sample entry
+         *   为 `dtsx`，FFmpeg 的 `dca` 解都报 `Not a valid DCA frame`，
+         *   系统也无对应解码器）；
+         * - [NAC]：腾讯私有 AICodec，无解码器。
+         *
+         * 多声道档位（[ATMOS_71] / [ATMOS]）保留：它们是可正常解码的
+         * ogg/flac，是否真的能用由运行时声道能力判定（见
+         * `isSupportedByOutputChannels`），不做静态禁用。
+         */
         val SELECTABLE_TIERS: List<AudioQuality> = entries
             .filter { it.playable && !it.encrypted && it != LOW }
             .sortedBy { it.level }
@@ -123,7 +153,11 @@ enum class AudioQuality(
          * 必须落到能直接播的格式，否则降级链会卡在解不出来的文件上。
          */
         fun nextLowerQuality(current: AudioQuality): AudioQuality? =
-            ALL_QUALITIES_DESC.firstOrNull { it.level < current.level && it.playable && !it.encrypted }
+            ALL_QUALITIES_DESC.firstOrNull {
+                it.level < current.level &&
+                    it.playable &&
+                    !it.encrypted
+            }
 
         /**
          * 把任意档位归一到「当前播放器能放」的档位。
@@ -144,24 +178,22 @@ enum class AudioQuality(
         }
 
         /**
-         * 按**设备输出声道数**判断该档位能否正常播放。
+         * 结合「解码器能力 + 输出声道数」判断该档位能否正常播放。
          *
-         * 背景（实测）：臻品全景声 7.1 的文件是 12 声道 Ogg Vorbis，
-         * 而手机/平板的音频 HAL 通常是 2 声道。12→2 的降混在设备上
-         * 会直接出杂音 —— 这不是文件坏了，是「没有对应的输出能力」。
+         * 两条互相独立的门槛：
+         * 1. **可播放性**：[playable] 为 false 的档位已静态排除。
+         *    （DTS:X 的 `.mp4` sample entry 是 `dtsx` → `audio/dtsx`，
+         *    手机/模拟器都没有，只有少数授权设备有）。
+         * 2. **声道**：[channels] 超过设备输出能力时降混会出杂音
+         *    （臻品全景声 7.1 实测 12 声道，而设备 HAL 只有 2 声道）。
          *
-         * 正确处理不是永久禁用，而是：
-         * - 设备声道数 >= 该档声道数 → 允许（例如接了 HDMI 功放 / 多声道外放）；
-         * - 否则视为当前设备不可用，由 UI 隐藏、由 [clampToDeviceCapability] 降级。
-         *
-         * @param deviceOutputChannels 设备一次能输出的声道数（2 = 立体声）
          */
         fun isSupportedByOutputChannels(
             quality: AudioQuality,
             deviceOutputChannels: Int,
         ): Boolean {
-            if (!quality.playable || quality.encrypted) return false
-            // channels 为 0 视为普通立体声，任何设备都能放
+            if (quality.encrypted) return false
+            if (!quality.playable) return false
             if (quality.channels <= 0) return true
             return deviceOutputChannels >= quality.channels
         }
@@ -169,8 +201,8 @@ enum class AudioQuality(
         /**
          * 把偏好档位夹到「设备声道能力之内」的最高档。
          *
-         * 用户选了 7.1 但设备只有 2 声道时，应落到 5.1（同为空间音频，
-         * 但文件是可正常降混的 flac），而不是报杂音或直接跳到 128k。
+         * 用户选了 7.1 但设备只有 2 声道时，应落到能力内的最高档，
+         * 而不是报杂音或直接跳到 128k。
          */
         fun clampToDeviceCapability(
             preferred: AudioQuality,

@@ -25,11 +25,12 @@ class AudioQualityMenuOptionsTest {
         val all = AudioQuality.SELECTABLE_TIERS
         assertTrue(all.isNotEmpty())
         all.forEach {
-            assertTrue("不应包含不可播放档: $it", it.playable)
             assertFalse("不应包含加密档: $it", it.encrypted)
+            assertTrue("不应包含不可播放档: $it", it.playable)
         }
-        assertFalse("DTS:X 是 .mp4 容器", AudioQuality.DTS_X in all)
-        assertFalse("杜比全景声是 .mp4 容器", AudioQuality.ATMOS_DB in all)
+        assertFalse("DTS:X 无法解码", AudioQuality.DTS_X in all)
+        assertFalse("杜比全景声无法解码", AudioQuality.ATMOS_DB in all)
+
         assertFalse("NAC 是私有编码", AudioQuality.NAC in all)
     }
 

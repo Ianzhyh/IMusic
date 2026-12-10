@@ -199,6 +199,12 @@ class StreamProtocol @Inject constructor(
         }
         // 再按「本曲是否提供该档」夹取
         val effectiveQuality = SongQualityAvailability.clampToAvailable(deviceCapable, availableQualities)
+        if (com.ianmusica.android.BuildConfig.DEBUG) {
+            android.util.Log.d(
+                "StreamProtocol",
+                "DEBUG pref=$targetQuality deviceCapable=$deviceCapable available=$availableQualities effective=$effectiveQuality",
+            )
+        }
 
         val allQualities = AudioQuality.ALL_QUALITIES_DESC
         // 只在「非加密」档位里按 level 过滤：加密格式需要本地解密才能播，

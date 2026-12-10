@@ -1,5 +1,6 @@
 package com.ianmusica.android.ui.sheet
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -40,6 +41,7 @@ fun SheetMusicPage(
     songMid: String,
     songTitle: String,
     onBack: () -> Unit,
+    onOpenSheet: (SheetMusic) -> Unit,
     modifier: Modifier = Modifier,
     viewModel: SheetMusicViewModel = hiltViewModel(),
 ) {
@@ -116,7 +118,7 @@ fun SheetMusicPage(
             is SheetMusicUiState.Success -> {
                 s.sheets.forEach { sheet ->
                     item(key = sheet.scoreMid.ifEmpty { sheet.scoreName }) {
-                        SheetRow(sheet)
+                        SheetRow(sheet, onClick = { onOpenSheet(sheet) })
                     }
                 }
             }
@@ -125,11 +127,12 @@ fun SheetMusicPage(
 }
 
 @Composable
-private fun SheetRow(sheet: SheetMusic) {
+private fun SheetRow(sheet: SheetMusic, onClick: () -> Unit) {
     val colors = LocalGlassColors.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .clickable(onClick = onClick)
             .padding(vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {

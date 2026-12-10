@@ -139,12 +139,34 @@ class SheetMusicProtocol @Inject constructor(
                     // （实测返回 "3"、"5"），兜底到它们会让界面显示一个裸数字。
                     instrumentType = firstNonBlank(item, "insTypeText", "ins_type_text", "instrument", "insName"),
                     scoreType = firstNonBlank(item, "scoreTypeText", "score_type_text", "typeName"),
-                    previewUrl = firstNonBlank(item, "picUrl", "pic_url", "preview", "url", "bigPic"),
+                    // 谱面图片列表：曲谱的**实际内容**（上游 `picURLs`）。
+                    // 之前只取 picUrl（封面），所以曲谱页只有标题、没有谱可看。
+                    pictureUrls = stringList(item, "picURLs", "pic_urls", "picUrls"),
+                    detailUrl = firstNonBlank(item, "url", "detailUrl", "detail_url"),
+                    sheetFileUrl = firstNonBlank(item, "sheetFile", "sheet_file", "fileUrl"),
+                    previewUrl = firstNonBlank(item, "picUrl", "pic_url", "bigPic"),
                     pageCount = firstInt(item, "pageNum", "page_num", "pages", "pageCount"),
+                    tonality = firstNonBlank(item, "tonality", "tone", "key"),
+                    version = firstNonBlank(item, "version", "subName", "sub_name"),
+                    difficulty = firstNonBlank(item, "difficulty", "level"),
                 ),
             )
         }
         return out
+    }
+
+    /** 读取字符串数组字段（上游返回 JSONArray）。 */
+    private fun stringList(raw: JSONObject, vararg keys: String): List<String> {
+        for (key in keys) {
+            val arr = raw.optJSONArray(key) ?: continue
+            val out = ArrayList<String>(arr.length())
+            for (i in 0 until arr.length()) {
+                val v = arr.optString(i, "")
+                if (v.isNotBlank()) out.add(v)
+            }
+            if (out.isNotEmpty()) return out
+        }
+        return emptyList()
     }
 
     private fun firstNonBlank(raw: JSONObject, vararg keys: String): String {

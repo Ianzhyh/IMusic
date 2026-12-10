@@ -51,11 +51,12 @@ class AudioQualityChannelCapabilityTest {
     }
 
     @Test
-    fun `不可播放档位在任何声道数下都不支持`() {
+    fun `不可解码与加密档在任何声道下都不支持`() {
         listOf(2, 6, 12, 24).forEach { ch ->
-            assertFalse(AudioQuality.isSupportedByOutputChannels(AudioQuality.DTS_X, ch))
-            assertFalse(AudioQuality.isSupportedByOutputChannels(AudioQuality.NAC, ch))
-            assertFalse(AudioQuality.isSupportedByOutputChannels(AudioQuality.LOSSLESS_ENC, ch))
+            assertFalse("DTS_X 是 dtsx 专有编码，无法解码", AudioQuality.isSupportedByOutputChannels(AudioQuality.DTS_X, ch))
+            assertFalse("杜比全景声同样不可解码", AudioQuality.isSupportedByOutputChannels(AudioQuality.ATMOS_DB, ch))
+            assertFalse("NAC 是私有编码", AudioQuality.isSupportedByOutputChannels(AudioQuality.NAC, ch))
+            assertFalse("加密档一律不支持", AudioQuality.isSupportedByOutputChannels(AudioQuality.LOSSLESS_ENC, ch))
         }
     }
 

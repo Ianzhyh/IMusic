@@ -759,4 +759,6 @@
     <string name="mv_version_cover">翻唱</string>
     <string name="mv_version_dance">舞蹈</string>
     <string name="mv_version_film">影视</string>    <string name="quality_not_supported_for_song">%1$s（本曲不支持）</string>
+    <string name="sheet_music_detail_title">曲谱</string>
+    <string name="sheet_music_no_content">这份曲谱没有可显示的谱面</string>
 </resources>

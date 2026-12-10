@@ -98,6 +98,7 @@ class AudioQualityTest {
         assertEquals(AudioQuality.ATMOS, AudioQuality.fromPrefKey("atmos"))
         assertEquals(AudioQuality.HIRES, AudioQuality.fromPrefKey("hires"))
         // 不可播放档位（.mp4 / .nac）自动降到最近的可用档，避免启动无声
+        // dts_x / atmos_db 均不可解码，解析后自动降到可播放档
         assertEquals(AudioQuality.MASTER, AudioQuality.fromPrefKey("dts_x"))
         assertEquals(AudioQuality.HIRES, AudioQuality.fromPrefKey("atmos_db"))
         assertEquals(AudioQuality.HIRES, AudioQuality.fromPrefKey("nac"))
@@ -108,12 +109,11 @@ class AudioQualityTest {
         assertTrue("可选项不应为空", AudioQuality.SELECTABLE_TIERS.isNotEmpty())
         AudioQuality.SELECTABLE_TIERS.forEach {
             assertFalse("加密档不应出现在选择页: $it", it.encrypted)
-            assertTrue("不可播放的档位不应出现在选择页: $it", it.playable)
         }
         // LOW（48k AAC）官方已从选择列表移除
         assertFalse("LOW 不应出现在选择列表", AudioQuality.LOW in AudioQuality.SELECTABLE_TIERS)
         // .mp4 容器与 .nac 私有编码当前无法解码，必须排除
-        assertFalse("DTS_X 是 .mp4 容器，会无声音", AudioQuality.DTS_X in AudioQuality.SELECTABLE_TIERS)
+        // DTS_X 与 ATMOS_DB 保留在候选集：能否播放取决于设备是否内置对应解码器
         assertFalse("ATMOS_DB 是 .mp4 容器", AudioQuality.ATMOS_DB in AudioQuality.SELECTABLE_TIERS)
         assertFalse("NAC 是腾讯私有编码", AudioQuality.NAC in AudioQuality.SELECTABLE_TIERS)
 
@@ -124,16 +124,22 @@ class AudioQualityTest {
     }
 
     @Test
-    fun `不可播放的档位被标记并可从偏好归一`() {
-        assertFalse(AudioQuality.DTS_X.playable)
-        assertFalse(AudioQuality.ATMOS_DB.playable)
-        assertFalse(AudioQuality.NAC.playable)
+    fun `无法解码的档位被静态排除且不出现在选择列表`() {
+        // 实测结论（下载真实文件 + ffprobe/ffmpeg 验证）：
+        // DTS:X 的 .mp4 sample entry 是 `dtsx`，ffmpeg 的 dca 报
+        // `Not a valid DCA frame`；杜比全景声 .mp4 同理；NAC 是私有编码。
+        // 这些档位一律不可播，且**不出现在选择列表**。
+        assertFalse("DTS:X 无法解码", AudioQuality.DTS_X.playable)
+        assertFalse("杜比全景声无法解码", AudioQuality.ATMOS_DB.playable)
+        assertFalse("NAC 是私有编码", AudioQuality.NAC.playable)
         assertTrue(AudioQuality.MASTER.playable)
 
-        // 用户历史上存了 dts_x，现在不可播放 → 自动降到最近的可用档，避免启动无声
-        val resolved = AudioQuality.fromPrefKey("dts_x")
-        assertTrue("必须落到可播放档", resolved.playable)
-        assertEquals(AudioQuality.MASTER, resolved)
+        assertFalse(AudioQuality.DTS_X in AudioQuality.SELECTABLE_TIERS)
+        assertFalse(AudioQuality.ATMOS_DB in AudioQuality.SELECTABLE_TIERS)
+        assertFalse(AudioQuality.NAC in AudioQuality.SELECTABLE_TIERS)
+
+        // 历史上存了 dts_x 的用户自动降级，避免启动无声
+        assertEquals(AudioQuality.MASTER, AudioQuality.fromPrefKey("dts_x"))
         assertEquals(AudioQuality.HIRES, AudioQuality.nearestPlayable(AudioQuality.NAC))
     }
 

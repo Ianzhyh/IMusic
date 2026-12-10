@@ -149,6 +149,7 @@ import com.ianmusica.android.ui.library.LocalMusicViewModel
 import com.ianmusica.android.ui.library.PlaylistDetailPage
 import com.ianmusica.android.ui.listen.AlbumArtistViewModel
 import com.ianmusica.android.ui.listen.AlbumDetailPage
+import com.ianmusica.android.ui.sheet.SheetMusicDetailPage
 import com.ianmusica.android.ui.sheet.SheetMusicPage
 import com.ianmusica.android.ui.listen.ArtistDetailPage
 import com.ianmusica.android.ui.listen.HomeUiState
@@ -221,6 +222,10 @@ fun MainScreen(
     var currentRoute by rememberSaveable { mutableStateOf<Screen>(Screen.Listen) }
     var navBackStack by rememberSaveable { mutableStateOf(listOf<Screen>(Screen.Listen)) }
     var isFullScreenPlayerOpen by rememberSaveable { mutableStateOf(false) }
+
+    // 曲谱详情页当前选中的曲谱。放在这里而不是导航参数里：
+    // 一份曲谱可能几十页图片，塞进路由会撑爆状态且难序列化。
+    var selectedSheet by remember { mutableStateOf<com.ianmusica.android.domain.SheetMusic?>(null) }
     var showQueueBottomSheet by rememberSaveable { mutableStateOf(false) }
     var showOptionsBottomSheet by rememberSaveable { mutableStateOf(false) }
     var showCommentSheet by rememberSaveable { mutableStateOf(false) }
@@ -1741,7 +1746,26 @@ fun MainScreen(
                                                 songMid = screen.songmid,
                                                 songTitle = screen.songTitle,
                                                 onBack = { navigateBack() },
+                                                onOpenSheet = { sheet ->
+                                                    selectedSheet = sheet
+                                                    navigateTo(
+                                                        Screen.SheetMusicDetail(screen.songmid, sheet.scoreMid),
+                                                    )
+                                                },
                                             )
+                                        }
+
+                                        is Screen.SheetMusicDetail -> {
+                                            val sheet = selectedSheet
+                                            if (sheet == null) {
+                                                // 进程被回收后回来找不到选中项：退回列表而不是白屏
+                                                LaunchedEffect(Unit) { navigateBack() }
+                                            } else {
+                                                SheetMusicDetailPage(
+                                                    sheet = sheet,
+                                                    onBack = { navigateBack() },
+                                                )
+                                            }
                                         }
 
                                         is Screen.AlbumDetail -> {

@@ -46,6 +46,15 @@ sealed class Screen : Parcelable {
     @Parcelize
     data class SheetMusic(val songmid: String, val songTitle: String) : Screen()
 
+    /**
+     * 曲谱详情：展示真实谱面图片。
+     *
+     * 只传 scoreMid，由详情页从 ViewModel 缓存的列表里找回完整的 SheetMusic，
+     * 避免把图片 URL 列表塞进路由参数（可能有几十页，不适合放 navigation 参数）。
+     */
+    @Parcelize
+    data class SheetMusicDetail(val songmid: String, val scoreMid: String) : Screen()
+
     /** 是否为底部导航栏的主 tab。二级页面（Settings、详情页、Search）返回 false。 */
     val showsBottomNav: Boolean
         // 设置页现在也是底栏一级 tab（对齐 MeiloX：首页/发现/媒体库/设置 + 搜索按钮）

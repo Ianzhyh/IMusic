@@ -16,10 +16,35 @@ data class SheetMusic(
     val instrumentType: String = "",
     /** 曲谱来源文案，例如「用户上传」「AI 生成」。 */
     val scoreType: String = "",
-    /** 曲谱预览图或详情页地址。 */
+    /**
+     * 曲谱**谱面图片**地址列表（上游 `picURLs`）。
+     *
+     * 这是曲谱的实际内容：逐页的图片。之前只解析了 `picUrl`（那是封面），
+     * 导致点进曲谱页只能看到标题，没有任何谱面可看。
+     */
+    val pictureUrls: List<String> = emptyList(),
+    /** 曲谱详情页链接（上游 `url`）。 */
+    val detailUrl: String = "",
+    /** 曲谱文件地址（上游 `sheetFile`），部分来源给的是 pdf/图片直链。 */
+    val sheetFileUrl: String = "",
+    /** 封面/缩略图（上游 `picUrl`），用于列表展示。 */
     val previewUrl: String = "",
     val pageCount: Int = 0,
-)
+    /** 调号，例如「C 调」。 */
+    val tonality: String = "",
+    /** 版本说明。 */
+    val version: String = "",
+    /** 难度。 */
+    val difficulty: String = "",
+) {
+    /** 是否真的有谱面可看（有图或文件）。 */
+    val hasContent: Boolean
+        get() = pictureUrls.isNotEmpty() || sheetFileUrl.isNotBlank()
+
+    /** 列表用缩略图：优先封面，退化到第一张谱面图。 */
+    val thumbnailUrl: String
+        get() = previewUrl.ifBlank { pictureUrls.firstOrNull().orEmpty() }
+}
 
 /** 曲谱存在性探测结果（`song.has_sheet`）。 */
 data class SheetMusicAvailability(
