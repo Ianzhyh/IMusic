@@ -1,9 +1,9 @@
 {
-  "versionCode": 3,
-  "versionName": "1.0.2",
-  "downloadUrl": "https://gitee.com/Ianzhyh/IMusic/releases/download/v1.0.2/IMusic-1.0.2.apk",
-  "sha256": "dc1d8f7d40ea0a0732dfa282e9b7f6984975b0f681acd018dd0c29d646d7cd43",
-  "size": 10556560,
+  "versionCode": 5,
+  "versionName": "1.0.4",
+  "downloadUrl": "https://gitee.com/Ianzhyh/IMusic/releases/download/v1.0.4/IMusic-1.0.4.apk",
+  "sha256": "b955ad39ac00c2fa0f54f1de331de832d00cf52f67cdf4afc05772ecf1e214de",
+  "size": 10684984,
   "force": false,
-  "changelog": "关于页重构与细节优化\n\n• 关于页：主题色名称 + 实时版本号 + 「开发」「开源致谢」分组，致谢可点开项目主页\n• 更新弹窗改用三层光学背板，具备真液态玻璃折射\n• 评论楼中楼折叠态补齐头像\n• 下拉刷新增加内容放大动效"
+  "changelog": "新增听歌时长上报，让「今日听歌时长」不再恒为 0\n\n• 今日听歌时长：0 秒也显示，不再整块隐藏\n• 音乐基因：按真实报文重写解析\n• 歌单：首页加歌弹窗补齐云端歌单\n• 定时关闭：显示已开启状态与剩余时间\n• 评论：预览回复与翻页修复"
 }
