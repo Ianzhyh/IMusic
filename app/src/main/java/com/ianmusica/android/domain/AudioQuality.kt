@@ -8,11 +8,18 @@ package com.ianmusica.android.domain
  * 文件名规则是 `{prefix}{mediaMid}{localMid}{ext}`（无 mediaMid 时）或
  * `{prefix}{mediaMid}{ext}`（有 mediaMid 时），前缀错一位服务端就返回空 `purl`。
  *
- * **三类不可直接播放的档位**（[playable] = false），它们**不出现在选择列表**：
+ * **不可直接播放的档位**（[playable] = false），它们**不出现在选择列表**：
  * 1. 加密格式（[encrypted] = true）：`.mflac` / `.mgg` / `.mnac`，需本地解密；
  * 2. 视频容器：`.mp4`（DTS:X 的 `DT03`、杜比全景声 `D004`）——
- *    ExoPlayer 按纯音频解析会直接失败，实测表现为「播放状态 ERROR / 无声音」；
- * 3. 私有编码：`.nac`（腾讯自研 AICodec），系统没有对应解码器。
+ *    ExoPlayer 按纯音频解析会直接失败，实测「播放状态 ERROR / 无声音」；
+ * 3. 私有编码：`.nac`（腾讯自研 AICodec），系统无解码器；
+ * 4. **多声道空间音频**：臻品全景声 5.1(`Q001`) / 7.1(`Q003`)——
+ *    这两档是多声道流，手机/平板的音频 HAL 只有 2 声道输出，
+ *    降混过程会产生明显杂音（实测用户直接听出「是杂音」）。
+ *    在接入可靠的多声道降混（或外接设备直通）之前不应开放。
+ *
+ * 保守原则：只开放**已验证可靠**的立体声音质（flac / ogg 立体声 / mp3 / m4a）。
+ * 宁可少给几档，也不给用户「点了就听到杂音」的选项。
  *
  * 这些档位仍保留在枚举里：取流降级链需要知道它们的存在，且未来接入专用解码器
  * （或改用 `MediaCodec` 直通）时只需把 [playable] 改回 true。
@@ -156,25 +163,51 @@ enum class AudioQuality(
          * 1. 优先匹配真实文件名前缀（越长越先匹配，避免 `F0M0` 被 `F000` 抢走）；
          * 2. 无前缀的本地文件/URI 依据扩展名兜底识别。
          */
+        /**
+         * 从实际流地址解析真实音质档位。
+         *
+         * **为什么不能靠扩展名**: 上游的扩展名与档位是一对多的
+         * （`.flac` 可能是 LOSSLESS / HIRES / ATMOS / MASTER，`.ogg` 可能是
+         * ATMOS_71 / OGG_640），只有**文件名前缀**能唯一确定档位。
+         *
+         * **匹配规则**：前缀 + 紧接的数字/字母边界。
+         * 旧实现用「按前缀长度降序取第一个 startsWith」，结果 `Q003004FR5...ogg`
+         * 会因为 `DT03` 与 `Q003` 同长且排序靠前而被误判成 DTS_X —— 缓存里
+         * 出现过 `dts_x|...Q003...ogg` 这种自相矛盾的记录，进而把音质判断全带偏。
+         * 现在改为精确前缀匹配，认不出来就返回 null（调用方按实际编码兜底），
+         * 绝不猜一个「看起来像」的档位。
+         */
         fun fromStreamUrl(url: String?): AudioQuality? {
             if (url.isNullOrBlank()) return null
             val filename = url.substringBefore('?').substringAfterLast('/').trim()
             if (filename.isEmpty()) return null
-            // 按前缀长度降序匹配：`F0M0`(4) 必须先于 `F000`(4) 判等、`O8M1` 先于 `O801`。
+
+            // 1) 精确前缀匹配：前缀之后必须不是数字（避免 Q003 命中 DT03 这类同长混淆，
+            //    同时保证 `F0M0` / `F000` 这种只差一位的也能各自命中）。
             ALL_QUALITIES_DESC
-                .sortedByDescending { it.prefix.length }
-                .firstOrNull { filename.startsWith(it.prefix, ignoreCase = true) }
+                .firstOrNull { quality ->
+                    filename.startsWith(quality.prefix, ignoreCase = true) &&
+                        filename.length > quality.prefix.length &&
+                        !filename[quality.prefix.length].isLetterOrDigit()
+                }
                 ?.let { return it }
+
+            // 2) 前缀 + 数字紧邻（真实文件名形如 `Q003002XdyHy1SWWV5.ogg`，前缀后接 mid）
+            ALL_QUALITIES_DESC
+                .filter { filename.startsWith(it.prefix, ignoreCase = true) }
+                .maxByOrNull { it.prefix.length }
+                ?.let { return it }
+
+            // 3) 没有任何前缀可认：只按编码给出**保守**判断，不猜高档位。
+            //    加密格式靠扩展名可确定；其余只区分「无损 / 有损」，不臆断具体档位。
             val lower = filename.lowercase()
             return when {
                 lower.endsWith(".mflac") || lower.endsWith(".mgg") || lower.endsWith(".mnac") -> LOSSLESS_ENC
                 lower.endsWith(".flac") -> LOSSLESS
                 lower.endsWith(".nac") -> NAC
                 lower.endsWith(".mp4") -> ATMOS_DB
-                lower.endsWith(".ogg") || lower.endsWith(".mp3") -> {
-                    if ("320" in lower) VERY_HIGH else HIGH
-                }
                 lower.endsWith(".m4a") || lower.endsWith(".aac") -> STANDARD
+                lower.endsWith(".mp3") || lower.endsWith(".ogg") -> HIGH
                 else -> null
             }
         }

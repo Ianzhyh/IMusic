@@ -243,7 +243,8 @@ class UserExperienceFixesTest {
     @Test
     fun nextLowerQuality_stepsStrictlyDownFromMasterToLowAndStops() {
         // 从 MASTER 一路降级到最低档 LOW。
-        // 链条**跳过不可播放的档位**（ATMOS_DB 是 .mp4、NAC 是私有编码）。
+        // 只跳过**确实解不出声**的档位：.mp4（DTS:X / 杜比全景声）与 .nac（私有编码）。
+        // 多声道空间音频（全景声 5.1/7.1）是可直接解码的 ogg/flac，保留在链上。
         val chain = buildList {
             var q: AudioQuality? = AudioQuality.MASTER
             while (q != null) {
