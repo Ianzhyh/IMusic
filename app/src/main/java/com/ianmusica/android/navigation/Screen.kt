@@ -1,4 +1,4 @@
-﻿package com.ianmusica.android.navigation
+package com.ianmusica.android.navigation
 
 import android.os.Parcelable
 import kotlinx.parcelize.Parcelize
@@ -41,6 +41,10 @@ sealed class Screen : Parcelable {
         val artistName: String,
         val cover: String = ""
     ) : Screen()
+
+    /** 曲谱页。songmid 为 QQ 音乐歌曲 mid，songTitle 用于副标题展示。 */
+    @Parcelize
+    data class SheetMusic(val songmid: String, val songTitle: String) : Screen()
 
     /** 是否为底部导航栏的主 tab。二级页面（Settings、详情页、Search）返回 false。 */
     val showsBottomNav: Boolean

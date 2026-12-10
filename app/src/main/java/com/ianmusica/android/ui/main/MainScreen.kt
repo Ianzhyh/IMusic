@@ -149,6 +149,7 @@ import com.ianmusica.android.ui.library.LocalMusicViewModel
 import com.ianmusica.android.ui.library.PlaylistDetailPage
 import com.ianmusica.android.ui.listen.AlbumArtistViewModel
 import com.ianmusica.android.ui.listen.AlbumDetailPage
+import com.ianmusica.android.ui.sheet.SheetMusicPage
 import com.ianmusica.android.ui.listen.ArtistDetailPage
 import com.ianmusica.android.ui.listen.HomeUiState
 import com.ianmusica.android.ui.listen.HomeViewModel
@@ -583,6 +584,15 @@ fun MainScreen(
         }
     }
 
+    /** 统一的返回动作：等价于系统返回键（各级页面共用同一套 Push/Pop 语义）。 */
+    fun navigateBack() {
+        if (navBackStack.size > 1) {
+            sidebarNavigation = false
+            navBackStack = navBackStack.dropLast(1)
+            currentRoute = navBackStack.last()
+        }
+    }
+
     fun navigateTo(route: Screen, fromSidebar: Boolean = false) {
         if (route == currentRoute) return
         if (route is Screen.Search) {
@@ -672,6 +682,9 @@ fun MainScreen(
             onDislikeSong = if (libraryViewModel.isDislikeFeatureReady && userProfile != null) {
                 { song -> libraryViewModel.dislikeSong(song.id) }
             } else null,
+            onOpenSheetMusic = { song ->
+                navigateTo(Screen.SheetMusic(song.id, song.title))
+            },
             favoriteSongmids = favoriteSongmids,
         )
     }
@@ -1720,6 +1733,14 @@ fun MainScreen(
                                                     }
                                                 },
                                                 bottomPadding = pageBottomPadding,
+                                            )
+                                        }
+
+                                        is Screen.SheetMusic -> {
+                                            SheetMusicPage(
+                                                songMid = screen.songmid,
+                                                songTitle = screen.songTitle,
+                                                onBack = { navigateBack() },
                                             )
                                         }
 

@@ -740,4 +740,5 @@
     <string name="sheet_music_source_user">用户上传</string>
     <string name="sheet_music_source_engine">AI 生成</string>
     <string name="sheet_music_source_chongchong">虫虫钢琴</string>
+    <string name="sheet_music_retry">重试</string>
 </resources>

@@ -686,4 +686,5 @@
     <string name="sheet_music_source_user">User upload</string>
     <string name="sheet_music_source_engine">AI generated</string>
     <string name="sheet_music_source_chongchong">Chongchong Piano</string>
+    <string name="sheet_music_retry">Retry</string>
 </resources>
