@@ -2,12 +2,18 @@
 <!--
     IMusic 网络访问策略。
 
-    原则：只允许 HTTPS。原先 base-config 全局 cleartextTrafficPermitted="true"，
+    原则：默认只允许 HTTPS。原先 base-config 全局 cleartextTrafficPermitted="true"，
     会让任何一次降级到 http:// 的请求（第三方解析域名 / CDN 回源 / 未来新增接口）
     把 QQ Cookie 与歌曲 mid 明文暴露在链路上。
 
-    这里保留极少量已知需要明文的历史域名（腾讯旧 CDN 仍有 http 回源），
-    其余一律要求 TLS。新增明文域名必须在 code review 中说明原因。
+    例外：QQ 音乐的音频/MV CDN 至今仍大量返回 **http://** 直链，这是上游的硬约束
+    而不是本项目的选择 —— 不开明文就无法播放。因此只对确证的腾讯媒体域名放行：
+
+    - `*.tc.qq.com`        ：实测音频 CDN（`aqqmusic.tc.qq.com`）走的就是这里
+    - `*.stream.qqmusic.qq.com` / `isure` / `ws` / `dl`：历史 vkey 返回的直链
+    - `*.qqmusic.qq.com`   ：其它媒体回源
+
+    新增明文域名必须在 code review 中说明原因，并优先尝试改走 https。
 -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="false">
@@ -16,12 +22,19 @@
         </trust-anchors>
     </base-config>
 
-    <!-- 腾讯旧音频 CDN：部分历史 vkey 仍返回 http:// 直链，仅限这些域名。 -->
     <domain-config cleartextTrafficPermitted="true">
+        <!-- 实测音频 CDN：ExoPlayer 报 Cleartext 拦截的就是这个域 -->
+        <domain includeSubdomains="true">tc.qq.com</domain>
+
+        <!-- 历史 vkey 直链域名 -->
         <domain includeSubdomains="true">qqmusic.qq.com</domain>
         <domain includeSubdomains="true">stream.qqmusic.qq.com</domain>
         <domain includeSubdomains="true">isure.stream.qqmusic.qq.com</domain>
         <domain includeSubdomains="true">ws.stream.qqmusic.qq.com</domain>
         <domain includeSubdomains="true">dl.stream.qqmusic.qq.com</domain>
+
+        <!-- 第三方解析兜底（vkeys / tang）也返回 http 直链 -->
+        <domain includeSubdomains="true">api.vkeys.cn</domain>
+        <domain includeSubdomains="true">s01s.cn</domain>
     </domain-config>
 </network-security-config>

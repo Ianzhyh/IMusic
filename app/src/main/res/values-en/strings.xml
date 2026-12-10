@@ -740,4 +740,20 @@
     <string name="lyrics_reading_position_desc">Where the active line sits as a percentage of screen height; smaller is higher</string>
     <string name="lyrics_reset">Reset lyrics settings to defaults</string>
     <string name="sheet_music_page_count">%1$d pages</string>
-</resources>
+    <!-- MV -->
+    <string name="mv_title">MV</string>
+    <string name="mv_subtitle">Music videos</string>
+    <string name="mv_refresh">Refresh</string>
+    <string name="mv_empty">No music videos available yet</string>
+    <string name="mv_area_all">All regions</string>
+    <string name="mv_area_mainland">Mainland</string>
+    <string name="mv_area_hk_tw">HK / Taiwan</string>
+    <string name="mv_area_west">Western</string>
+    <string name="mv_area_korea">Korea</string>
+    <string name="mv_area_japan">Japan</string>
+    <string name="mv_version_all">All types</string>
+    <string name="mv_version_mv">MV</string>
+    <string name="mv_version_live">Live</string>
+    <string name="mv_version_cover">Cover</string>
+    <string name="mv_version_dance">Dance</string>
+    <string name="mv_version_film">Film &amp; TV</string></resources>

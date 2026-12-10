@@ -742,4 +742,20 @@
     <string name="sheet_music_source_chongchong">虫虫钢琴</string>
     <string name="sheet_music_retry">重试</string>
     <string name="sheet_music_page_count">%1$d 页</string>
-</resources>
+    <!-- MV -->
+    <string name="mv_title">MV</string>
+    <string name="mv_subtitle">音乐视频</string>
+    <string name="mv_refresh">刷新</string>
+    <string name="mv_empty">暂时没有可展示的 MV</string>
+    <string name="mv_area_all">全部地区</string>
+    <string name="mv_area_mainland">内地</string>
+    <string name="mv_area_hk_tw">港台</string>
+    <string name="mv_area_west">欧美</string>
+    <string name="mv_area_korea">韩国</string>
+    <string name="mv_area_japan">日本</string>
+    <string name="mv_version_all">全部类型</string>
+    <string name="mv_version_mv">MV</string>
+    <string name="mv_version_live">现场</string>
+    <string name="mv_version_cover">翻唱</string>
+    <string name="mv_version_dance">舞蹈</string>
+    <string name="mv_version_film">影视</string></resources>
