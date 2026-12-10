@@ -24,7 +24,8 @@ import kotlinx.coroutines.flow.SharingStarted
 @Singleton
 class AppPreferences @Inject constructor(
     private val dataStore: DataStore<Preferences>,
-    @ApplicationScope private val scope: CoroutineScope
+    @ApplicationScope private val scope: CoroutineScope,
+    private val cookieCipher: CookieCipher,
 ) {
 
     companion object {
@@ -66,15 +67,22 @@ class AppPreferences @Inject constructor(
             emit(androidx.datastore.preferences.core.emptyPreferences())
         }
 
+    /**
+     * QQ 音乐登录 Cookie。
+     *
+     * 落盘前经 [CookieCipher]（Keystore AES-GCM）加密；历史明文值读取时透明兼容，
+     * 下次 [saveCookie] 会自动升级成密文。
+     */
     val cookieFlow: Flow<String> = safeData.map { preferences ->
-        preferences[QQ_MUSIC_COOKIE] ?: ""
+        cookieCipher.decrypt(preferences[QQ_MUSIC_COOKIE] ?: "")
     }
     
     val cookieStateFlow: StateFlow<String> = cookieFlow.stateIn(scope, SharingStarted.Eagerly, "")
 
     suspend fun saveCookie(cookie: String) {
+        val stored = cookieCipher.encrypt(cookie)
         dataStore.edit { preferences ->
-            preferences[QQ_MUSIC_COOKIE] = cookie
+            preferences[QQ_MUSIC_COOKIE] = stored
         }
     }
 

@@ -1,8 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+    IMusic 网络访问策略。
+
+    原则：只允许 HTTPS。原先 base-config 全局 cleartextTrafficPermitted="true"，
+    会让任何一次降级到 http:// 的请求（第三方解析域名 / CDN 回源 / 未来新增接口）
+    把 QQ Cookie 与歌曲 mid 明文暴露在链路上。
+
+    这里保留极少量已知需要明文的历史域名（腾讯旧 CDN 仍有 http 回源），
+    其余一律要求 TLS。新增明文域名必须在 code review 中说明原因。
+-->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="true">
+    <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
     </base-config>
+
+    <!-- 腾讯旧音频 CDN：部分历史 vkey 仍返回 http:// 直链，仅限这些域名。 -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">qqmusic.qq.com</domain>
+        <domain includeSubdomains="true">stream.qqmusic.qq.com</domain>
+        <domain includeSubdomains="true">isure.stream.qqmusic.qq.com</domain>
+        <domain includeSubdomains="true">ws.stream.qqmusic.qq.com</domain>
+        <domain includeSubdomains="true">dl.stream.qqmusic.qq.com</domain>
+    </domain-config>
 </network-security-config>
