@@ -99,13 +99,17 @@ class AudioQualityTest {
     }
 
     @Test
-    fun `SELECTABLE_TIERS 不含加密档且覆盖全部非加密档`() {
+    fun `SELECTABLE_TIERS 不含加密档与 LOW，且覆盖其余全部非加密档`() {
         assertTrue("可选项不应为空", AudioQuality.SELECTABLE_TIERS.isNotEmpty())
         AudioQuality.SELECTABLE_TIERS.forEach {
             assertFalse("加密档不应出现在设置页: $it", it.encrypted)
         }
-        val nonEncrypted = AudioQuality.entries.filter { !it.encrypted }.toSet()
-        assertEquals("全部非加密档都应可选", nonEncrypted, AudioQuality.SELECTABLE_TIERS.toSet())
+        // LOW（48k）官方已从选择列表移除，只在降级链末端兜底，因此不在可选项里。
+        assertFalse("LOW 不应出现在选择列表", AudioQuality.LOW in AudioQuality.SELECTABLE_TIERS)
+        val expected = AudioQuality.entries
+            .filter { !it.encrypted && it != AudioQuality.LOW }
+            .toSet()
+        assertEquals("其余非加密档都应可选", expected, AudioQuality.SELECTABLE_TIERS.toSet())
     }
 
     @Test

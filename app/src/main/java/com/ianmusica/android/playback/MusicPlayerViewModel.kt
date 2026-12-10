@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
@@ -30,6 +31,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.asStateFlow
 import com.ianmusica.android.domain.AudioQuality
+import com.ianmusica.android.domain.SongQualityAvailability
 import com.ianmusica.android.domain.PlaylistItem
 import com.ianmusica.android.domain.Song
 import com.ianmusica.android.domain.withLocalFileIfDownloaded
@@ -79,6 +81,18 @@ class MusicPlayerViewModel @Inject constructor(
     // Expose AppPreferences flows for UI consumption
     val showTranslationFlow = appPreferences.showTranslationFlow
     val audioQualityFlow = appPreferences.audioQualityFlow
+
+    /**
+     * 当前歌曲实际支持的音质档位。
+     *
+     * 上游对不同歌曲开放的音质逐曲不同（老歌常常只有 128k，数字专辑才有臻品母带）。
+     * 未取过流时返回 null 表示「信息未知」，UI 应显示全部可选档位而不是空列表。
+     */
+    fun availableQualitiesFor(songmid: String): List<com.ianmusica.android.domain.AudioQuality>? =
+        streamUrlCacheRepository.getAvailableQualities(songmid)
+
+    /** 可用音质更新的实时流，供音质菜单就地刷新。 */
+    val availableQualityUpdates = streamUrlCacheRepository.availableQualityUpdates
 
     /** 睡眠定时「播完整首歌再停止播放」的武装状态，供 UI 回显。 */
     val playUntilEndFlow: StateFlow<Boolean> = sleepTimerManager.playUntilEndFlow
@@ -215,6 +229,44 @@ class MusicPlayerViewModel @Inject constructor(
                     _uiState.update { it.copy(audioQualityLabel = quality.label) }
                 }
             }
+        }
+
+        // 切歌后先把铭牌清空，让 qualityUpdates 的真实命中结果拥有最高优先级；
+        // 短暂延迟后若仍未拿到真实值，才用偏好档位兜底（避免铭牌长时间空白，
+        // 也避免残留上一首的音质标签）。
+        viewModelScope.launch {
+            val preferredKey = runCatching { audioQualityFlow.first() }.getOrDefault("high")
+            var lastSongmid: String? = null
+            _uiState.map { state: com.ianmusica.android.playback.PlaybackUiState -> state.currentSongmid as String }
+                .distinctUntilChanged()
+                .collect { songmid: String ->
+                    val switched = lastSongmid != null && songmid != lastSongmid
+                    lastSongmid = songmid
+                    // 首次收集（lastSongmid == null）只是初始化，不算切歌：
+                    // 调用方可能已经设好了铭牌（例如恢复播放状态），不能清掉。
+                    if (songmid.isEmpty() || !switched) return@collect
+
+                    // 切歌瞬间先清空，宁可短暂空白也不要显示上一首的档位。
+                    _uiState.update { it.copy(audioQualityLabel = "") }
+
+                    // 给取流留出时间；若期间 qualityUpdates 已写入真实值则不再覆盖。
+                    kotlinx.coroutines.delay(1_200)
+                    if (_uiState.value.currentSongmid != songmid) return@collect
+                    if (_uiState.value.audioQualityLabel.isNotEmpty()) return@collect
+
+                    val preferred = AudioQuality.fromPrefKey(preferredKey)
+                    val supported = runCatching {
+                        streamUrlCacheRepository.getAvailableQualities(songmid)
+                    }.getOrNull()
+                    val label = if (supported.isNullOrEmpty()) {
+                        preferred.label
+                    } else {
+                        runCatching {
+                            SongQualityAvailability.clampToAvailable(preferred, supported!!).label
+                        }.getOrDefault(preferred.label)
+                    }
+                    _uiState.update { it.copy(audioQualityLabel = label) }
+                }
         }
 
         // 监听封面 URL 变化时提取调色板（distinctUntilChanged 避免重复提取）

@@ -756,4 +756,5 @@
     <string name="mv_version_live">Live</string>
     <string name="mv_version_cover">Cover</string>
     <string name="mv_version_dance">Dance</string>
-    <string name="mv_version_film">Film &amp; TV</string></resources>
+    <string name="mv_version_film">Film &amp; TV</string>    <string name="quality_not_supported_for_song">%1$s (not available)</string>
+</resources>

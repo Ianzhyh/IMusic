@@ -34,16 +34,16 @@ enum class AudioQuality(
     ATMOS_71("臻品全景声 7.1", "Q003", "ogg", 8, "atmos_71"),
     ATMOS("臻品全景声 5.1", "Q001", "flac", 7, "atmos"),
     ATMOS_DB("杜比全景声", "D004", "mp4", 6, "atmos_db"),
-    NAC("TQ 标准音质", "TL01", "nac", 5, "nac"),
+    NAC("NAC 品质", "TL01", "nac", 5, "nac"),
     HIRES("Hi-Res", "RS01", "flac", 4, "hires"),
-    OGG_640("SQ 无损 (OGG 640k)", "O801", "ogg", 3, "ogg_640"),
-    LOSSLESS("无损 FLAC", "F000", "flac", 3, "lossless"),
+    OGG_640("SQ 无损", "O801", "ogg", 3, "ogg_640"),
+    LOSSLESS("SQ 无损 FLAC", "F000", "flac", 3, "lossless"),
 
     // ── 常规 ──
-    VERY_HIGH("极高 320k", "M800", "mp3", 2, "very_high"),
-    HIGH("较高 128k", "M500", "mp3", 1, "high"),
-    STANDARD("标准", "C400", "m4a", 0, "standard"),
-    LOW("低 48k", "C200", "m4a", -1, "low"),
+    VERY_HIGH("HQ 高品质", "M800", "mp3", 2, "very_high"),
+    HIGH("标准 MP3", "M500", "mp3", 1, "high"),
+    STANDARD("标准 AAC", "C400", "m4a", 0, "standard"),
+    LOW("流畅", "C200", "m4a", -1, "low"),
 
     // ── 加密格式（需本地解密才能播） ──
     VINYL("黑胶 (加密)", "V0M0", "mflac", 11, "vinyl", encrypted = true, selectable = false),
@@ -62,11 +62,13 @@ enum class AudioQuality(
         /**
          * 设置与播放器音质菜单对外展示的可选档位（由低到高）。
          *
-         * 加密档位 [selectable] = false，不出现在这里：选了也播不出来，
-         * 只会让用户以为「音质选项坏了」。
+         * 排除两类档位：
+         * - 加密档 `selectable = false`：选了也播不出来（需本地解密）；
+         * - [LOW]（ACC 48k）：官方客户端已把这一档从选择列表移除，
+         *   这里同样不暴露，只在降级链末端作为「实在没别的」兜底。
+         *   （上游 `size_48aac` 字段仍在，所以 [SongQualityAvailability] 依然能识别它）
          */
         val SELECTABLE_TIERS: List<AudioQuality> = listOf(
-            LOW,
             STANDARD,
             HIGH,
             VERY_HIGH,

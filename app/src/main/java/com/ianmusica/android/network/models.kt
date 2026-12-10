@@ -102,10 +102,59 @@ data class PlaySingleSongData(
     val file: PlaySingleSongFile? = null
 )
 
+/**
+ * `fcg_play_single_song.fcg` 里的 `file` 节点。
+ *
+ * 除 `media_mid`（用于拼文件名）外，上游还会给**各档位文件字节数**；
+ * 非 0 即代表这首歌在该档位有货。之前只解析 `media_mid`，导致音质菜单
+ * 无法反映「这首歌到底有哪些档位」。
+ *
+ * 字段名与 `qqmusic_api/models/base.py::File` 一一对应。
+ */
 data class PlaySingleSongFile(
     @SerializedName("media_mid")
-    val mediaMid: String = ""
-)
+    val mediaMid: String = "",
+    @SerializedName("size_24aac")
+    val size24aac: Int = 0,
+    @SerializedName("size_48aac")
+    val size48aac: Int = 0,
+    @SerializedName("size_96aac")
+    val size96aac: Int = 0,
+    @SerializedName("size_192aac")
+    val size192aac: Int = 0,
+    @SerializedName("size_128mp3")
+    val size128mp3: Int = 0,
+    @SerializedName("size_320mp3")
+    val size320mp3: Int = 0,
+    @SerializedName("size_192ogg")
+    val size192ogg: Int = 0,
+    @SerializedName("size_96ogg")
+    val size96ogg: Int = 0,
+    @SerializedName("size_flac")
+    val sizeFlac: Int = 0,
+    @SerializedName("size_dolby")
+    val sizeDolby: Int = 0,
+    @SerializedName("size_dts")
+    val sizeDts: Int = 0,
+    @SerializedName("size_try")
+    val sizeTry: Int = 0,
+    @SerializedName("size_new")
+    val sizeNew: List<Int> = emptyList(),
+) {
+    /** 转成领域层的尺寸快照，供 [SongQualityAvailability] 计算可用档位。 */
+    fun toSizes(): com.ianmusica.android.domain.SongQualityAvailability.FileSizes =
+        com.ianmusica.android.domain.SongQualityAvailability.FileSizes(
+            size24aac = size24aac,
+            size48aac = size48aac,
+            size96aac = size96aac,
+            size128mp3 = size128mp3,
+            size320mp3 = size320mp3,
+            sizeFlac = sizeFlac,
+            sizeDolby = sizeDolby,
+            sizeDts = sizeDts,
+            sizeNew = sizeNew,
+        )
+}
 
 // vkey.GetVkeyServer 响应
 data class MusicuResponse(

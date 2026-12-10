@@ -42,12 +42,31 @@ class StreamUrlCacheRepository @Inject constructor(
     private val _qualityUpdates = MutableSharedFlow<Pair<String, AudioQuality>>(extraBufferCapacity = 16)
     val qualityUpdates: SharedFlow<Pair<String, AudioQuality>> = _qualityUpdates.asSharedFlow()
 
+    /** songmid → 这首歌实际支持的档位（由上游文件尺寸推导）。 */
+    private val availableQualitiesBySongmid = ConcurrentHashMap<String, List<AudioQuality>>()
+    private val _availableQualityUpdates =
+        MutableSharedFlow<Pair<String, List<AudioQuality>>>(extraBufferCapacity = 16)
+
     fun getActualQuality(songmid: String): AudioQuality? = actualQualityBySongmid[songmid]
+
+    /**
+     * 每首歌实际支持的音质（来自上游 `file.size_*`）。
+     *
+     * UI 的音质菜单按此过滤：用户选了全景声，但这首歌只有 128k 时，
+     * 菜单里只应出现这首歌真的能放的档位。
+     * 未取过流的歌没有记录 → 返回 null，UI 按「信息未知」处理（显示全部档位）。
+     */
+    fun getAvailableQualities(songmid: String): List<AudioQuality>? = availableQualitiesBySongmid[songmid]
+
+    /** 可用音质变化的通知流（songmid → 档位列表），供 UI 就地刷新菜单。 */
+    val availableQualityUpdates: SharedFlow<Pair<String, List<AudioQuality>>> =
+        _availableQualityUpdates.asSharedFlow()
 
     /** 播放失败或音质降级前清除该曲目的流地址缓存，避免重试命中同一条坏链接。 */
     suspend fun invalidateCache(songmid: String) {
         if (songmid.isBlank()) return
         actualQualityBySongmid.remove(songmid)
+        availableQualitiesBySongmid.remove(songmid)
         runCatching { dao.deleteStreamUrlCacheForSong(songmid) }
     }
 
@@ -81,6 +100,9 @@ class StreamUrlCacheRepository @Inject constructor(
             actualQualityBySongmid[songmid] = actualQuality
             _currentActualQuality.value = actualQuality
             _qualityUpdates.tryEmit(songmid to actualQuality)
+            // 记录这首歌实际支持的档位：菜单据此过滤，避免列出放不出来的音质。
+            availableQualitiesBySongmid[songmid] = result.availableQualities
+            _availableQualityUpdates.tryEmit(songmid to result.availableQualities)
             if (url != null) {
                 dao.insertStreamUrl(
                     StreamUrlCache(
