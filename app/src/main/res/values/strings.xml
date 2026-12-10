@@ -295,6 +295,7 @@
     <string name="sleep_timer_finish_song">播完整首歌再停止播放</string>
     <string name="sleep_timer_custom_time">自定义时间</string>
     <string name="sleep_timer_minutes">分钟</string>
+    <string name="sleep_timer_remaining_minutes">剩余 %1$d 分钟</string>
 
     <!-- Side Menu -->
     <string name="side_menu_about_title">关于 IMusic</string>
@@ -692,6 +693,7 @@
     <string name="account_today_listen_minutes">今日已听 %1$d 分钟</string>
     <string name="account_today_listen_hours_minutes">今日已听 %1$d 小时 %2$d 分</string>
     <string name="account_today_listen_hours">今日已听 %1$d 小时</string>
+    <string name="account_today_listen_footer_hint">听歌时长由 QQ 音乐账号同步，报告可能稍有延迟。</string>
     <string name="account_medals_title">听歌勋章</string>
     <string name="account_medals_count">%1$d 枚</string>
     <string name="account_music_gene_section">音乐基因</string>

@@ -182,17 +182,8 @@ class CommentViewModel @Inject constructor(
                 parent.previewReplies.any { it.avatarUrl.isBlank() } &&
                 parent.id !in hydratedPreviewIds
         }
-        android.util.Log.i(
-            "CommentHydrate",
-            "comments=${comments.size} withPreview=${comments.count { it.previewReplies.isNotEmpty() }} " +
-                "targets=${targets.size} " +
-                "avatarStates=" + comments.filter { it.previewReplies.isNotEmpty() }
-                .map { p -> "${p.nickname}:${p.previewReplies.map { it.avatarUrl.isNotBlank() }}" },
-        )
         if (targets.isEmpty()) return
         targets.forEach { parent -> hydratedPreviewIds += parent.id }
-        // 与主列表共用 loadJob：换歌 / 换排序时 load() 会 cancel() 掉它，
-        // 避免旧歌的补拉结果写进新歌的 state。
         viewModelScope.launch {
             val songAtStart = songmid
             targets.forEach { parent ->
@@ -206,12 +197,6 @@ class CommentViewModel @Inject constructor(
                     )
                 }.getOrNull() ?: return@forEach
                 val fetched = result.comments
-                android.util.Log.i(
-                    "CommentHydrate",
-                    "parent=${parent.id} previewCount=${parent.previewReplies.size} " +
-                        "fetched=${fetched.size} fetchedAvatars=${fetched.map { it.avatarUrl.isNotBlank() }} " +
-                        "previewIds=${parent.previewReplies.map { it.id }} fetchedIds=${fetched.map { it.id }}",
-                )
                 if (fetched.isEmpty()) return@forEach
                 val byId = fetched.associateBy { it.id }
                 val latest = _uiState.value as? CommentUiState.Success ?: return@launch

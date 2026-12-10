@@ -363,9 +363,9 @@ internal fun AccountSoundPowerCard(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                        }
-
-                        if (todayDurationText != null) {
+                            // 今日听歌时长胶囊：放在等级名 / 总分下方（Column 内），
+                            // 不能与外层 Row 平级 —— 那样会和图标、等级名挤在同一行被推出屏幕。
+                            // 始终显示：0 秒也给出文案（旧实现在 0 时整块隐藏，看起来像功能坏了）。
                             Row(
                                 modifier = Modifier
                                     .clip(Capsule())
@@ -524,6 +524,8 @@ internal fun AccountSoundPowerCard(
                 }
             }
         }
+        // 说明数据口径：时长由 QQ 音乐账号同步，第三方客户端的上报可能有延迟
+        GlasmioGroupedTableFooter(stringResource(R.string.account_today_listen_footer_hint))
     }
 }
 
@@ -926,17 +928,25 @@ private fun DislikeEmptyState(category: DislikeCategory) {
     }
 }
 
+/**
+ * 今日听歌时长文案。
+ *
+ * **0 也必须返回文案**：旧实现在 0 时返回 null、调用方直接整块隐藏，用户看到的是
+ * 「今日听歌时长没显示」，以为功能坏了。服务端 `todayLT` 只统计 QQ 音乐自己客户端的播放，
+ * 第三方客户端不上报时恒为 0 —— 这是数据口径问题，不是功能缺失。
+ *
+ * 对齐 MeiloX 的做法（`listening_stats_info_message_generic`：「听歌时长由当前音乐账号同步」）。
+ */
 @Composable
-private fun formatTodayListenTimeText(todayListenSeconds: Int): String? {
-    if (todayListenSeconds <= 0) return null
-    return when (val format = classifyTodayListenDuration(todayListenSeconds)) {
-        is ListenDurationFormat.Seconds ->
-            stringResource(R.string.account_today_listen_seconds, format.seconds)
-        is ListenDurationFormat.Minutes ->
-            stringResource(R.string.account_today_listen_minutes, format.minutes)
-        is ListenDurationFormat.Hours ->
-            stringResource(R.string.account_today_listen_hours, format.hours)
-        is ListenDurationFormat.HoursMinutes ->
-            stringResource(R.string.account_today_listen_hours_minutes, format.hours, format.minutes)
-    }
+private fun formatTodayListenTimeText(todayListenSeconds: Int): String = when (
+    val format = classifyTodayListenDuration(todayListenSeconds)
+) {
+    is ListenDurationFormat.Seconds ->
+        stringResource(R.string.account_today_listen_seconds, format.seconds)
+    is ListenDurationFormat.Minutes ->
+        stringResource(R.string.account_today_listen_minutes, format.minutes)
+    is ListenDurationFormat.Hours ->
+        stringResource(R.string.account_today_listen_hours, format.hours)
+    is ListenDurationFormat.HoursMinutes ->
+        stringResource(R.string.account_today_listen_hours_minutes, format.hours, format.minutes)
 }

@@ -29,6 +29,9 @@ class StreamProtocol @Inject constructor(
     private val jsonParser: QQMusicJsonParser,
     private val linkResolver: QqMusicLinkResolver
 ) {
+    /** 最近一次成功取流时返回的 vkey（songmid → vkey），供听歌流水上报回查。 */
+    private val lastVkeyBySongmid = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     suspend fun getStreamUrl(
         songmid: String,
         mediaMid: String? = null,
@@ -171,9 +174,20 @@ class StreamProtocol @Inject constructor(
                 val resolvedQuality = AudioQuality.fromStreamUrl(purl)
                     ?: allQualities.find { purl.startsWith(it.prefix) }
                     ?: AudioQuality.STANDARD
+                // 缓存 vkey：听歌流水上报（PlayDurationReporter）需要它关联本次播放行为。
+                // 只在拿到有效 vkey 时覆盖，避免第三方兜底解析把官方 vkey 冲掉。
+                info.vkey?.takeIf { it.isNotBlank() }?.let { lastVkeyBySongmid[info.songmid] = it }
                 return StreamResult("$sip$purl", resolvedQuality)
             }
         }
         return StreamResult(null, targetQuality)
     }
+
+    /**
+     * 取某首歌最近一次成功取流时缓存的 vkey。
+     *
+     * 上报听歌流水需要 vkey 关联播放行为，但 vkey 只在取流时返回、有效期很短，
+     * 所以播放结束那一刻必须能回查到这里缓存的值。
+     */
+    fun cachedVkey(songmid: String): String = lastVkeyBySongmid[songmid].orEmpty()
 }

@@ -17,10 +17,15 @@ import com.ianmusica.android.data.repository.StreamUrlCacheRepository
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.asStateFlow
@@ -60,6 +65,7 @@ class MusicPlayerViewModel @Inject constructor(
     private val qqAccountRepository: QQAccountRepository,
     private val playlistRepository: com.ianmusica.android.domain.PlaylistRepository,
     private val songInsightRepository: com.ianmusica.android.domain.SongInsightRepository,
+    private val playDurationTracker: PlayDurationTracker,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(PlaybackUiState())
@@ -76,6 +82,42 @@ class MusicPlayerViewModel @Inject constructor(
 
     /** 睡眠定时「播完整首歌再停止播放」的武装状态，供 UI 回显。 */
     val playUntilEndFlow: StateFlow<Boolean> = sleepTimerManager.playUntilEndFlow
+
+    /**
+     * 分钟定时是否生效，供 UI 回显。
+     *
+     * `activeFlow` 存的是「到期时间戳」，`> now` 才算生效 —— 直接把原始时间戳传给 UI
+     * 会让弹窗每次打开都显示成未开启（这是旧实现的缺陷）。
+     */
+    val sleepTimerActiveFlow: StateFlow<Boolean> = sleepTimerManager.activeFlow
+        .map { endMs -> endMs > System.currentTimeMillis() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+    /**
+     * 分钟定时剩余毫秒数（0 = 未设置或已到期），供弹窗显示倒计时。
+     *
+     * `activeFlow` 只在设置 / 取消 / 到期时变化，不会自己跳秒，所以这里在生效期间
+     * 每秒采样一次当前时间；未生效时直接返回 0，不启动 ticker。
+     */
+    val sleepTimerRemainingMsFlow: StateFlow<Long> = sleepTimerManager.activeFlow
+        .flatMapLatest { endMs ->
+            if (endMs <= 0L) {
+                flowOf(0L)
+            } else {
+                flow {
+                    while (true) {
+                        val remaining = endMs - System.currentTimeMillis()
+                        if (remaining <= 0L) {
+                            emit(0L)
+                            break
+                        }
+                        emit(remaining)
+                        // 对齐到整秒边界，避免显示跳秒不均匀
+                        delay((remaining % 1000L).coerceAtLeast(50L))
+                    }
+                }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
 
     // ---- 单曲扩展资料（收藏数 / 制作人 / 标签 / 相似歌曲 / 其他版本 / 相关歌单）----
 
@@ -263,13 +305,29 @@ class MusicPlayerViewModel @Inject constructor(
             _uiState.update { it.copy(isPlaying = isPlaying) }
             if (isPlaying) {
                 mediaController?.let { positionTracker.start(it) }
+                // 听歌流水上报：恢复播放时重新起段（暂停时长不计入）
+                playDurationTracker.resume()
             } else {
                 positionTracker.stop()
                 positionTracker.setPosition(mediaController?.currentPosition?.coerceAtLeast(0) ?: currentPositionMs.value)
+                // 暂停时结算当前段，停止计时
+                playDurationTracker.pause()
             }
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            // 切歌：先上报上一首的收听时长，再为新曲目起段
+            playDurationTracker.finish()
+            val nextIndex = mediaController?.currentMediaItemIndex ?: 0
+            val nextItem = queueManager.playlist.value.getOrNull(nextIndex)
+            if (nextItem != null) {
+                playDurationTracker.start(
+                    songmid = nextItem.songmid,
+                    audioTimeMs = _uiState.value.durationMs.coerceAtLeast(0L),
+                    singerId = nextItem.artistId.toLongOrNull() ?: 0L,
+                    coSinger = "",
+                )
+            }
             // 「播完整首歌再停止播放」：曲目自然结束（AUTO / 单曲循环 REPEAT）时接管，
             // 暂停并回到刚播完的那首歌结尾，不继续下一首。
             val autoAdvanced = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
@@ -322,6 +380,8 @@ class MusicPlayerViewModel @Inject constructor(
                 updateState()
             }
             if (playbackState == Player.STATE_ENDED) {
+                // 队列自然播完：上报最后一首的收听时长（onMediaItemTransition 不会触发）
+                playDurationTracker.finish()
                 // 队列自然播完。优先处理睡眠定时的「播完整首歌」——
                 // 当停的是最后一首时 onMediaItemTransition 不会触发，只能在这里兜住。
                 if (sleepTimerManager.consumePlayUntilEnd()) {

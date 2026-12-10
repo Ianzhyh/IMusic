@@ -87,6 +87,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.AlbumPreview
+import com.ianmusica.android.domain.CloudPlaylist
 import com.ianmusica.android.domain.HomeDensity
 import com.ianmusica.android.domain.HomeLayout
 import com.ianmusica.android.domain.HomeLayoutDefaults
@@ -156,6 +157,16 @@ fun ListenNowPage(
     onAddToPlaylist: (Song, Long) -> Unit,
     onCreatePlaylistAndAdd: (Song, String) -> Unit = { _, _ -> },
     customPlaylists: List<DomainPlaylistCard>,
+    /**
+     * 云端自建歌单（QQ 音乐里建的）。
+     *
+     * 旧实现没这个参数，从首页加歌时 `AddToPlaylistDialog` 收不到云端歌单、也拿不到
+     * `onCloudPlaylistSelected`，于是 `isLoggedIn && onCloudPlaylistSelected != null` 恒为
+     * false —— 表现为「在 QQ 音乐里建的歌单加不进去，只有 IMusic 本地歌单能加」。
+     */
+    cloudPlaylists: List<CloudPlaylist> = emptyList(),
+    isLoggedIn: Boolean = false,
+    onAddToCloudPlaylist: (CloudPlaylist, Song) -> Unit = { _, _ -> },
     onRetry: () -> Unit,
     layout: HomeLayout = HomeLayout(),
     editMode: Boolean = false,
@@ -417,9 +428,15 @@ fun ListenNowPage(
         showAddToPlaylistDialog?.let { song ->
             AddToPlaylistDialog(
                 playlists = customPlaylists,
+                cloudPlaylists = cloudPlaylists,
+                isLoggedIn = isLoggedIn,
                 onDismiss = { showAddToPlaylistDialog = null },
                 onPlaylistSelected = { playlistId ->
                     onAddToPlaylist(song, playlistId)
+                    showAddToPlaylistDialog = null
+                },
+                onCloudPlaylistSelected = { cloud ->
+                    onAddToCloudPlaylist(cloud, song)
                     showAddToPlaylistDialog = null
                 },
                 onCreatePlaylist = { name ->

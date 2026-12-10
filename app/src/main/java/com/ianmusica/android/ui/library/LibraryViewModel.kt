@@ -117,7 +117,12 @@ class LibraryViewModel @Inject constructor(
 
     /** 直接向自建歌单添加单曲（登录态直写账号歌单并同步本地缓存）。 */
     fun addSongToCloudPlaylist(playlist: CloudPlaylist, item: PlaylistItem) {
-        if (playlist.dirId <= 0) return
+        // dirId 缺失（旧接口字段名对不上 / 服务端未下发）时不能静默 return ——
+        // 用户会以为「点了没反应」。明确提示，让问题可见。
+        if (playlist.dirId <= 0) {
+            AppToastManager.show("「${playlist.title}」缺少云端目录 ID，无法添加")
+            return
+        }
         accountRepository.addSongToCloudPlaylist(playlist.dirId, item) { ok ->
             AppToastManager.show(
                 if (ok) "已添加到「${playlist.title}」" else "添加失败，请稍后重试",

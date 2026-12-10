@@ -18,6 +18,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +50,9 @@ import io.github.neoruaa.glasmio.ui.rememberGlasmioSheetState
 
 /**
  * 睡眠定时弹窗（基于 [GlasmioBottomSheet] + [GlasmioGroupedList] + [GlasmioAlertDialog]）。
+ *
+ * 开关与选中档位由调用方传入的 [timerActive] / [remainingMs] 驱动 —— 旧实现用本地
+ * `remember` 存开关，每次打开弹窗都会重置成「未开启」，即使定时器仍在跑。
  */
 @Composable
 fun SleepTimerDialog(
@@ -56,17 +60,32 @@ fun SleepTimerDialog(
     onTimerSet: (Int) -> Unit,
     playUntilEndActive: Boolean = false,
     onPlayUntilEndChange: (Boolean) -> Unit = {},
+    /** 分钟定时是否生效（由 ViewModel 的 activeFlow 推导）。 */
+    timerActive: Boolean = false,
+    /** 分钟定时剩余毫秒数；0 = 未设置或已到期。 */
+    remainingMs: Long = 0L,
     @Suppress("UNUSED_PARAMETER") backdrop: Backdrop? = null,
 ) {
     val sheetState = rememberGlasmioSheetState(skipPartiallyExpanded = true)
     val colors = LocalGlassColors.current
 
-    var timerEnabled by remember { mutableStateOf(false) }
     val options = remember { listOf(10, 20, 30, 45, 60, 90) }
+    // 选中档位跟随实际剩余时间：定时在跑时高亮「设定时的档位」，否则默认 30
     var selectedOption by remember { mutableIntStateOf(30) }
 
     var showCustomTimeDialog by remember { mutableStateOf(false) }
     var customTimeInput by remember { mutableStateOf(TextFieldValue("")) }
+
+    val remainingMinutes = remember(remainingMs) {
+        if (remainingMs <= 0L) 0 else ((remainingMs + 59_999L) / 60_000L).toInt()
+    }
+    // 定时生效期间，把选中档位对齐到最接近的预设档，避免「已开启但高亮在 30」
+    LaunchedEffect(timerActive, remainingMinutes) {
+        if (timerActive && remainingMinutes > 0) {
+            val nearest = options.minByOrNull { kotlin.math.abs(it - remainingMinutes) } ?: remainingMinutes
+            selectedOption = nearest
+        }
+    }
 
     val titleText = stringResource(R.string.sleep_timer_title)
     val selectTimeText = stringResource(R.string.sleep_timer_select_time)
@@ -99,15 +118,19 @@ fun SleepTimerDialog(
             GlasmioGroupedList {
                 GlasmioListRow(
                     title = selectTimeText,
+                    subtitle = if (timerActive && remainingMinutes > 0) {
+                        stringResource(R.string.sleep_timer_remaining_minutes, remainingMinutes)
+                    } else {
+                        null
+                    },
                     showTopSeparator = false,
                     leading = {
                         SfIcon("moon.zzz", null, tint = colors.accent, size = 19.dp)
                     },
                     trailing = {
                         GlasmioSwitch(
-                            checked = timerEnabled,
+                            checked = timerActive,
                             onCheckedChange = { enabled ->
-                                timerEnabled = enabled
                                 if (enabled) onTimerSet(selectedOption) else onTimerSet(0)
                             },
                         )
@@ -128,7 +151,7 @@ fun SleepTimerDialog(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     options.forEach { min ->
-                        val isSelected = selectedOption == min && timerEnabled
+                        val isSelected = selectedOption == min && timerActive
                         Box(
                             modifier = Modifier
                                 .size(46.dp)
@@ -139,7 +162,6 @@ fun SleepTimerDialog(
                                 )
                                 .clickable(role = Role.Button) {
                                     selectedOption = min
-                                    timerEnabled = true
                                     onTimerSet(min)
                                 },
                             contentAlignment = Alignment.Center,
@@ -215,7 +237,6 @@ fun SleepTimerDialog(
                     onClick = {
                         if (parsedMinutes != null && parsedMinutes > 0) {
                             selectedOption = parsedMinutes
-                            timerEnabled = true
                             onTimerSet(parsedMinutes)
                         }
                         showCustomTimeDialog = false

@@ -242,6 +242,7 @@
     <string name="sleep_timer_finish_song">Finish current song before stopping</string>
     <string name="sleep_timer_custom_time">Custom Time</string>
     <string name="sleep_timer_minutes">minutes</string>
+    <string name="sleep_timer_remaining_minutes">%1$d min left</string>
 
     <!-- Side Menu -->
     <string name="side_menu_about_title">About IMusic</string>
@@ -638,6 +639,7 @@
     <string name="account_today_listen_minutes">%1$d min today</string>
     <string name="account_today_listen_hours_minutes">%1$dh %2$dm today</string>
     <string name="account_today_listen_hours">%1$dh today</string>
+    <string name="account_today_listen_footer_hint">Listening time is synced from your QQ Music account and may lag slightly.</string>
     <string name="account_medals_title">Listening Medals</string>
     <string name="account_medals_count">%1$d earned</string>
     <string name="account_music_gene_section">Music Taste</string>

@@ -456,6 +456,7 @@ class QQUserCloudProtocol @Inject constructor(
                 if (pageLen < pageSize || added == 0) break
             }
             if (out.isNotEmpty()) return@withContext out
+            Log.w("QQUserCloud", "fetchCloudCreatedPlaylists(ch1) empty, trying fallback")
 
             // 备用通道：music.musicasset.PlaylistBaseRead.GetPlaylistByUin
             val payload = JSONObject().apply {
@@ -1388,73 +1389,134 @@ class QQUserCloudProtocol @Inject constructor(
         )
     }
 
+    /**
+     * 解析个人音乐基因与听歌报告（`GetProfileReport`）。
+     *
+     * 真实报文（2026-12 实测）的基因数据不在 `UserInfoCard.Preferences`（那里只有 JumpUrl），
+     * 而在这几个顶层字段：
+     * - `Singers[].Base`：`TypeTitle`（歌手名）+ `KeyWord`（「我的歌手榜」等栏目标题）+ `Slogan`
+     * - `Genres` / `BPM` / `SlowDegrees` / `MusicTastes` / `Grooving` / `TimePreference` /
+     *   `Personality` / `CharacterColor` / `MainDescription`：真正的音乐偏好画像
+     * - `ListeningReport.Report[]`：`{Month, Num}` 月度听歌数
+     *
+     * 旧实现只找 `Preferences` / `Tags` / `StyleTags`，字段名全对不上，所以永远返回 null。
+     */
     internal fun parseMusicGeneResponse(data: JSONObject?): UserMusicGeneSummary? {
         if (data == null) return null
         val tags = LinkedHashSet<String>()
-        val preferences = data.optJSONObject("UserInfoCard")?.optJSONObject("Preferences")
-            ?: data.optJSONObject("userInfoCard")?.optJSONObject("preferences")
-            ?: data.optJSONObject("Preferences")
-            ?: data.optJSONArray("Tags")
-            ?: data.optJSONArray("StyleTags")
-        if (preferences != null) {
-            fun collectStrings(node: Any?) {
-                if (tags.size >= 8 || node == null) return
-                when (node) {
-                    is String -> {
-                        val cleaned = node.trim()
-                        if (cleaned.length in 1..20 && !cleaned.startsWith("http")) {
-                            tags.add(cleaned)
-                        }
-                    }
-                    is JSONArray -> {
-                        for (i in 0 until node.length()) {
-                            collectStrings(node.opt(i))
-                            if (tags.size >= 8) break
-                        }
-                    }
-                    is JSONObject -> {
-                        val named = sequenceOf("Name", "name", "Title", "title", "TagName", "tagName", "Label", "label")
-                            .mapNotNull { k -> node.optString(k, "").trim().takeIf { it.isNotEmpty() } }
-                            .firstOrNull()
-                        if (named != null) {
-                            collectStrings(named)
-                        } else {
-                            val keys = node.keys()
-                            while (keys.hasNext() && tags.size < 8) {
-                                val key = keys.next()
-                                if (key.contains("Url", ignoreCase = true) || key.contains("Icon", ignoreCase = true) ||
-                                    key.contains("Pic", ignoreCase = true) || key.contains("Scheme", ignoreCase = true) ||
-                                    key.contains("Id", ignoreCase = true) || key.contains("Color", ignoreCase = true)
-                                ) continue
-                                collectStrings(node.opt(key))
-                            }
-                        }
-                    }
-                }
+        val highlights = mutableListOf<Pair<String, String>>()
+
+        // ── 1. 歌手画像：TypeTitle（歌手名）+ Slogan（描述），KeyWord 是栏目标题 ──
+        data.optJSONArray("Singers")?.let { singers ->
+            for (i in 0 until singers.length()) {
+                if (tags.size >= 8) break
+                val base = singers.optJSONObject(i)?.optJSONObject("Base") ?: continue
+                val singer = base.optString("TypeTitle", "").trim()
+                val slogan = base.optString("Slogan", "").trim()
+                if (singer.isNotEmpty()) tags += singer
+                if (slogan.isNotEmpty() && slogan.length <= 20) tags += slogan
             }
-            collectStrings(preferences)
         }
 
-        val highlights = buildList {
-            val reportArr = data.optJSONObject("ListeningReport")?.optJSONArray("Report")
-                ?: data.optJSONObject("listeningReport")?.optJSONArray("report")
-                ?: data.optJSONArray("Report")
-            if (reportArr != null) {
-                for (i in 0 until reportArr.length()) {
-                    if (size >= 4) break
-                    val obj = reportArr.optJSONObject(i) ?: continue
-                    val label = sequenceOf("Title", "title", "Name", "name", "MainTitle", "Header", "CardTitle")
-                        .mapNotNull { k -> obj.optString(k, "").trim().takeIf { it.isNotEmpty() } }
+        // ── 2. 偏好画像字段：可能是数组 / 对象 / 字符串，递归抽取短文本 ──
+        fun collectShortText(node: Any?, budget: Int) {
+            if (tags.size >= 8 || node == null) return
+            when (node) {
+                is String -> {
+                    val cleaned = node.trim()
+                    if (cleaned.length in 1..20 && !cleaned.startsWith("http") &&
+                        !cleaned.startsWith("qqmusic:")
+                    ) {
+                        tags += cleaned
+                    }
+                }
+                is JSONArray -> {
+                    for (i in 0 until node.length()) {
+                        collectShortText(node.opt(i), budget)
+                        if (tags.size >= 8) break
+                    }
+                }
+                is JSONObject -> {
+                    // 先取常见的「名称」键，取不到再遍历非 URL / 非 ID / 非色值字段
+                    val named = sequenceOf("Name", "name", "Title", "title", "TagName", "tagName", "Label", "label", "Desc", "desc", "Text", "Value")
+                        .mapNotNull { k -> node.optString(k, "").trim().takeIf { it.isNotEmpty() } }
                         .firstOrNull()
-                    val value = sequenceOf("Desc", "desc", "SubTitle", "subTitle", "Value", "value", "Text", "Content", "Summary")
-                        .mapNotNull { k -> obj.optString(k, "").trim().takeIf { it.isNotEmpty() } }
-                        .firstOrNull()
-                    if (label != null && value != null) {
-                        add(label to value)
+                    if (named != null) {
+                        collectShortText(named, budget)
+                    } else {
+                        val keys = node.keys()
+                        while (keys.hasNext() && tags.size < 8) {
+                            val key = keys.next()
+                            if (key.contains("Url", true) || key.contains("Icon", true) ||
+                                key.contains("Pic", true) || key.contains("Scheme", true) ||
+                                key.contains("Id", true) || key.contains("Color", true) ||
+                                key.contains("Jump", true)
+                            ) continue
+                            collectShortText(node.opt(key), budget)
+                        }
                     }
                 }
             }
         }
+        listOf(
+            "Genres", "MusicTastes", "TimePreference", "Personality",
+            "CharacterColor", "BPM", "SlowDegrees", "Grooving",
+        ).forEach { key -> collectShortText(data.opt(key), 8) }
+
+        // ── 2b. 旧结构兜底：`Preferences` / 顶层 `Tags` / `StyleTags`（老版本服务端与现有测试覆盖）──
+        if (tags.isEmpty()) {
+            val legacy = data.optJSONObject("UserInfoCard")?.optJSONObject("Preferences")
+                ?: data.optJSONObject("userInfoCard")?.optJSONObject("preferences")
+                ?: data.optJSONObject("Preferences")
+                ?: data.optJSONArray("Tags")
+                ?: data.optJSONArray("StyleTags")
+            if (legacy != null) collectShortText(legacy, 8)
+        }
+
+        // ── 3. 听歌报告 ──
+        val report = data.optJSONObject("ListeningReport")
+        val reportArr = report?.optJSONArray("Report")
+            ?: data.optJSONObject("listeningReport")?.optJSONArray("report")
+            ?: data.optJSONArray("Report")
+        if (reportArr != null && reportArr.length() > 0) {
+            val currentMonth = report?.optInt("CurrentMonth", 0) ?: 0
+            // 旧结构：带 Title/Desc 键的卡片式报告（保留兼容）
+            val cardStyle = (0 until reportArr.length()).mapNotNull { i ->
+                val obj = reportArr.optJSONObject(i) ?: return@mapNotNull null
+                val label = sequenceOf("Title", "title", "Name", "name", "MainTitle", "Header", "CardTitle")
+                    .mapNotNull { k -> obj.optString(k, "").trim().takeIf { it.isNotEmpty() } }
+                    .firstOrNull()
+                val value = sequenceOf("Desc", "desc", "SubTitle", "subTitle", "Value", "value", "Text", "Content", "Summary")
+                    .mapNotNull { k -> obj.optString(k, "").trim().takeIf { it.isNotEmpty() } }
+                    .firstOrNull()
+                if (label != null && value != null) label to value else null
+            }
+            if (cardStyle.isNotEmpty()) {
+                highlights += cardStyle.take(4)
+            } else {
+                // 新结构：`{Month, Num}` 月度听歌数，取最近 3 个月
+                (0 until reportArr.length()).mapNotNull { i ->
+                    val obj = reportArr.optJSONObject(i) ?: return@mapNotNull null
+                    val month = obj.optInt("Month", 0)
+                    val num = obj.optInt("Num", 0)
+                    if (month <= 0 || num <= 0) null else month to num
+                }.sortedByDescending { it.first }.take(3).forEach { (month, num) ->
+                    val label = if (month == currentMonth) "本月听歌" else "${month} 月听歌"
+                    highlights += label to "$num 首"
+                }
+            }
+        }
+
+        // ── 4. 主描述（`MainDescription` / `DeepseekInterpretation`）作为报告行兜底 ──
+        if (highlights.isEmpty()) {
+            sequenceOf("MainDescription", "DeepseekInterpretation")
+                .mapNotNull { k -> data.opt(k)?.toString()?.trim()?.takeIf { it.isNotEmpty() && !it.startsWith("{") } }
+                .firstOrNull()
+                ?.let { desc ->
+                    if (desc.length in 1..60) highlights += "听歌画像" to desc
+                }
+        }
+
         if (tags.isEmpty() && highlights.isEmpty()) return null
         return UserMusicGeneSummary(tags = tags.toList(), reportHighlights = highlights)
     }

@@ -1250,6 +1250,16 @@ fun MainScreen(
                                                     libraryViewModel.createPlaylistWithSong(name, song.toPlaylistItem())
                                                 },
                                                 customPlaylists = customPlaylists,
+                                                // 云端自建歌单：缺了这两个参数，首页加歌弹窗就看不到
+                                                // QQ 音乐里建的歌单（旧实现的缺陷）。
+                                                cloudPlaylists = cloudCreatedPlaylists,
+                                                isLoggedIn = userProfile != null,
+                                                onAddToCloudPlaylist = { cloud, song ->
+                                                    libraryViewModel.addSongToCloudPlaylist(
+                                                        cloud,
+                                                        song.toPlaylistItem(),
+                                                    )
+                                                },
                                                 onRetry = { homeViewModel.fetchHomeData() },
                                                 layout = homeLayout,
                                                 editMode = homeEditMode,
@@ -2192,11 +2202,17 @@ fun MainScreen(
                 }
 
                 if (showSleepTimerDialog) {
+                    val sleepTimerActive by musicPlayerViewModel.sleepTimerActiveFlow
+                        .collectAsStateWithLifecycle()
+                    val sleepTimerRemainingMs by musicPlayerViewModel.sleepTimerRemainingMsFlow
+                        .collectAsStateWithLifecycle()
                     SleepTimerDialog(
                         onDismiss = { showSleepTimerDialog = false },
                         onTimerSet = { minutes -> musicPlayerViewModel.setSleepTimer(minutes) },
                         playUntilEndActive = playUntilEndActive,
                         onPlayUntilEndChange = { enabled -> musicPlayerViewModel.setPlayUntilEnd(enabled) },
+                        timerActive = sleepTimerActive,
+                        remainingMs = sleepTimerRemainingMs,
                         backdrop = modalSheetBackdrop,
                     )
                 }

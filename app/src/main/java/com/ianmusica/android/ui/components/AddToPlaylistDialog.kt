@@ -83,7 +83,10 @@ fun AddToPlaylistDialog(
         UnifiedPlaylistMerger.resolveVisiblePlaylists(
             isLoggedIn = isLoggedIn && onCloudPlaylistSelected != null,
             localPlaylists = playlists,
-            cloudCreated = cloudPlaylists.filter { it.isOwned && it.dirId > 0 },
+            // 旧实现额外按 `dirId > 0` 过滤，导致「在 QQ 音乐里建的自建歌单」在资料库可见、
+            // 加歌弹窗却消失。dirId 缺失时仍要列出：写入会失败并 toast 提示，但不能让用户
+            // 误以为「我没有歌单」。
+            cloudCreated = cloudPlaylists.filter { it.isOwned },
             cloudCollected = emptyList(),
         )
     }

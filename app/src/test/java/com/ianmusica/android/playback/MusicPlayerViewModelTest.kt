@@ -140,6 +140,7 @@ class MusicPlayerViewModelTest {
             qqAccountRepository,
             playlistRepository,
             mockk(relaxed = true),
+            mockk(relaxed = true),
         )
 
         // 反射注入 mediaController，使播放列表方法不再提前返回
@@ -365,6 +366,7 @@ class MusicPlayerViewModelTest {
             songDownloadManager,
             qqAccountRepository,
             playlistRepository,
+            mockk(relaxed = true),
             mockk(relaxed = true),
         )
         val uiStateField = MusicPlayerViewModel::class.java.getDeclaredField("_uiState").apply { isAccessible = true }

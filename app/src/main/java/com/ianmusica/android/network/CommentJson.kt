@@ -181,16 +181,7 @@ internal object CommentJson {
             .firstOrNull { it.length() > 0 }
         val previews = if (previewArr != null) {
             (0 until previewArr.length()).mapNotNull { idx ->
-                previewArr.optJSONObject(idx)?.let { sub ->
-                    // 临时诊断：预览回复子项的完整字段值（排查完删掉）
-                    android.util.Log.i(
-                        "CommentSubDiag",
-                        "nick=${sub.optString("Nick")} " +
-                            "Avatar='${sub.optString("Avatar")}' " +
-                            "keys=${sub.keys().asSequence().toList()}",
-                    )
-                    parseMusicuCommentObject(sub)
-                }
+                previewArr.optJSONObject(idx)?.let { parseMusicuCommentObject(it) }
             }
         } else {
             emptyList()
@@ -203,18 +194,6 @@ internal object CommentJson {
             c.optInt("CommentReplyCnt", 0),
             previews.size,
         )
-        // 临时诊断：主评论的回复相关数组到底是什么状态（排查完删掉）
-        if (replyCount > 0) {
-            android.util.Log.i(
-                "CommentDiag",
-                "cmId=$cmId nick=${c.optString("Nick")} replyCount=$replyCount previews=${previews.size} " +
-                    "arrays=" + listOf("Replies", "SubComments", "PreviewReplies", "ReplyList", "SubCmListV1")
-                    .joinToString { k ->
-                        val a = c.optJSONArray(k)
-                        "$k=${if (a == null) "null" else a.length().toString()}"
-                    },
-            )
-        }
 
         val firstReplied = c.optJSONArray("RepliedComments")?.optJSONObject(0)
         val repliedNick = c.optString("RepliedNick", "")
