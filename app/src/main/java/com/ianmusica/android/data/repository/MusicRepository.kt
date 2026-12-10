@@ -9,6 +9,8 @@ import com.ianmusica.android.data.local.PlaylistEntity
 import com.ianmusica.android.data.local.PlaylistSongCrossRef
 import com.ianmusica.android.data.local.SongEntity
 import com.ianmusica.android.data.local.PlaylistWithCover
+import com.ianmusica.android.data.local.PendingCloudOpEntity
+import com.ianmusica.android.domain.PendingOpType
 import com.ianmusica.android.domain.PlaylistItem
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -50,6 +52,9 @@ class MusicRepository @Inject constructor(
 
         /** 单条红心写回失败的最大重试次数；超过后丢弃该意图（用户可从云端同步纠正）。 */
         const val MAX_LIKE_SYNC_ATTEMPTS = 5
+
+        /** 通用写回队列单条操作的最大重试次数。 */
+        const val MAX_CLOUD_OP_ATTEMPTS = 5
     }
 
     private val _favoritesPlaylistId = MutableStateFlow(0L)
@@ -413,6 +418,58 @@ class MusicRepository @Inject constructor(
     suspend fun clearPendingLikeSync() = dao.clearPendingLikeSync()
 
     suspend fun pendingLikeSyncSnapshot(): List<PendingLikeSyncEntity> = dao.getAllPendingLikeSync()
+
+    // ---- 通用离线写回队列（v12：歌单增删 / 收藏专辑·歌单 / 关注歌手 / 不喜欢） ----
+
+    /**
+     * 记录一条待写回的云端操作。
+     *
+     * 同类型同目标会**覆盖**（主键 REPLACE）：用户「加了又删」「收藏又取消」
+     * 只保留最后一次意图，否则重放顺序一变就会把最终状态写反。
+     */
+    suspend fun enqueuePendingCloudOp(
+        type: PendingOpType,
+        targetId: String,
+        enabled: Boolean,
+        payload: String = "",
+    ) {
+        if (targetId.isBlank() || targetId.startsWith("local_")) return
+        val opKey = "${type.name}|$targetId"
+        dao.upsertPendingCloudOp(
+            PendingCloudOpEntity(
+                opKey = opKey,
+                type = type.name,
+                targetId = targetId,
+                enabled = enabled,
+                payload = payload,
+                attempts = 0,
+                updatedAt = System.currentTimeMillis(),
+            )
+        )
+    }
+
+    /** 取一批待派发条目（按入队顺序，已超限的被跳过）。 */
+    suspend fun takePendingCloudOps(
+        maxAttempts: Int = MAX_CLOUD_OP_ATTEMPTS,
+        limit: Int = 40,
+    ): List<PendingCloudOpEntity> = dao.getPendingCloudOps(maxAttempts, limit)
+
+    suspend fun pendingCloudOpCount(): Int = dao.countPendingCloudOps()
+
+    suspend fun removePendingCloudOp(opKey: String) = dao.deletePendingCloudOp(opKey)
+
+    /** 失败累加；超限条目清出，避免一条坏数据永久堵死队列。 */
+    suspend fun bumpPendingCloudOpAttempt(opKey: String) {
+        dao.bumpPendingCloudOpAttempt(opKey)
+        dao.deleteExhaustedPendingCloudOps(MAX_CLOUD_OP_ATTEMPTS)
+    }
+
+    suspend fun clearPendingCloudOps() = dao.clearPendingCloudOps()
+
+    suspend fun pendingCloudOpSnapshot(): List<PendingCloudOpEntity> = dao.getAllPendingCloudOps()
+
+    /** 换账号时清空通用队列（把 A 的操作写进 B 是灾难）。 */
+    suspend fun clearPendingCloudOpsOnAccountSwitch() = dao.clearPendingCloudOps()
 
     private fun PlaylistWithCover.toDomain() = PlaylistCard(
         id = playlist.id,

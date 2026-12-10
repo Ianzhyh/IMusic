@@ -183,6 +183,38 @@ interface MusicDao {
 
     @Query("DELETE FROM downloaded_songs")
     suspend fun clearDownloadedSongs()
+
+    // ---- 通用离线写回队列（v12） ----
+
+    /**
+     * 入队 / 覆盖同 key 条目。
+     *
+     * 用 `REPLACE` 实现「同类型同目标只留一条」：用户「点了又取消」时
+     * 直接覆盖成最后一次意图，而不是追加两条互相抵消的记录。
+     */
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPendingCloudOp(entity: PendingCloudOpEntity)
+
+    @Query("SELECT * FROM pending_cloud_op ORDER BY updatedAt ASC")
+    suspend fun getAllPendingCloudOps(): List<PendingCloudOpEntity>
+
+    @Query("SELECT * FROM pending_cloud_op WHERE attempts < :maxAttempts ORDER BY updatedAt ASC LIMIT :limit")
+    suspend fun getPendingCloudOps(maxAttempts: Int, limit: Int): List<PendingCloudOpEntity>
+
+    @Query("SELECT COUNT(*) FROM pending_cloud_op")
+    suspend fun countPendingCloudOps(): Int
+
+    @Query("DELETE FROM pending_cloud_op WHERE opKey = :opKey")
+    suspend fun deletePendingCloudOp(opKey: String)
+
+    @Query("UPDATE pending_cloud_op SET attempts = attempts + 1, updatedAt = :now WHERE opKey = :opKey")
+    suspend fun bumpPendingCloudOpAttempt(opKey: String, now: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM pending_cloud_op WHERE attempts >= :maxAttempts")
+    suspend fun deleteExhaustedPendingCloudOps(maxAttempts: Int)
+
+    @Query("DELETE FROM pending_cloud_op")
+    suspend fun clearPendingCloudOps()
 }
 
 data class SongPlayCount(

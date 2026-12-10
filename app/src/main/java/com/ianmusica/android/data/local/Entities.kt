@@ -114,3 +114,26 @@ data class DownloadedSongEntity(
     val sizeBytes: Long = 0L,
     val downloadedAt: Long = System.currentTimeMillis()
 )
+
+/**
+ * 通用离线写回队列（v12 新增）。
+ *
+ * 与只处理红心的 [PendingLikeSyncEntity] 并存：
+ * - 后者是历史实现，已有数据与补推逻辑保持不变；
+ * - 本表承载**其余所有**云端写操作（歌单增删、收藏专辑/歌单、关注歌手、不喜欢）。
+ *
+ * 主键 `opKey` = `"{type}|{targetId}"`，靠主键冲突实现「同类型同目标只留一条」，
+ * 避免「点了又取消」在队列里留下两条互相抵消的记录。
+ */
+@Entity(tableName = "pending_cloud_op")
+data class PendingCloudOpEntity(
+    @PrimaryKey val opKey: String,
+    /** [com.ianmusica.android.domain.PendingOpType] 的名称。 */
+    val type: String,
+    val targetId: String,
+    val enabled: Boolean,
+    /** 附加参数（JSON 或简单分隔串），由各类型的派发函数自行解释。 */
+    val payload: String = "",
+    val attempts: Int = 0,
+    val updatedAt: Long = System.currentTimeMillis(),
+)

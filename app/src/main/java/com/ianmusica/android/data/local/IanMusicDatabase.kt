@@ -13,9 +13,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         LyricEntity::class,
         StreamUrlCache::class,
         DownloadedSongEntity::class,
-        PendingLikeSyncEntity::class
+        PendingLikeSyncEntity::class,
+        PendingCloudOpEntity::class
     ],
-    version = 11,
+    version = 12,
     exportSchema = false
 )
 abstract class IanMusicDatabase : RoomDatabase() {
@@ -119,6 +120,34 @@ abstract class IanMusicDatabase : RoomDatabase() {
         val MIGRATION_10_11 = object : Migration(10, 11) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("DELETE FROM lyrics")
+            }
+        }
+
+        /**
+         * 新增「通用离线写回队列」表（v12）。
+         *
+         * 与只处理红心的 `pending_like_sync` 并存：后者保留历史数据与补推逻辑，
+         * 本表承载歌单增删、收藏专辑/歌单、关注歌手、不喜欢五类写操作的重试。
+         *
+         * 列定义与 Room 为全新安装生成的建表语句逐字一致（含默认值与列顺序），
+         * 保证升级库与新装库的 `TableInfo` 完全相同，否则 Room 迁移校验会失败。
+         */
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS pending_cloud_op (
+                        opKey TEXT NOT NULL,
+                        type TEXT NOT NULL,
+                        targetId TEXT NOT NULL,
+                        enabled INTEGER NOT NULL,
+                        payload TEXT NOT NULL,
+                        attempts INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL,
+                        PRIMARY KEY(opKey)
+                    )
+                    """.trimIndent()
+                )
             }
         }
     }
