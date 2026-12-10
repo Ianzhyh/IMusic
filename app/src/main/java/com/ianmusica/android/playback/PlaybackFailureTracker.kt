@@ -1,5 +1,8 @@
 package com.ianmusica.android.playback
 
+import javax.inject.Inject
+import javax.inject.Singleton
+
 /**
  * 播放失败的**有界重试 + 健康判定**跟踪器（对照 MeiloX 的 `PlaybackFailureTracker`）。
  *
@@ -19,10 +22,23 @@ package com.ianmusica.android.playback
  *
  * 纯逻辑、无 Android 依赖，可直接单测。
  */
-class PlaybackFailureTracker(
-    private val maximumFailures: Int = DEFAULT_MAX_FAILURES,
-    private val healthyPlaybackDurationMs: Long = DEFAULT_HEALTHY_DURATION_MS,
-) {
+@Singleton
+class PlaybackFailureTracker @Inject constructor() {
+
+    /**
+     * 主构造：便于单测直接指定阈值。
+     *
+     * Dagger 无法注入 `Int` / `Long` 这类基本类型，因此把可配置项做成
+     * 可变属性，生产用默认值（由 [@Inject] 无参构造创建），测试直接赋值。
+     */
+    var maximumFailures: Int = DEFAULT_MAX_FAILURES
+    var healthyPlaybackDurationMs: Long = DEFAULT_HEALTHY_DURATION_MS
+
+    /** 测试用构造：显式指定阈值。 */
+    internal constructor(maximumFailures: Int, healthyPlaybackDurationMs: Long) : this() {
+        this.maximumFailures = maximumFailures
+        this.healthyPlaybackDurationMs = healthyPlaybackDurationMs
+    }
 
     companion object {
         const val DEFAULT_MAX_FAILURES = 5

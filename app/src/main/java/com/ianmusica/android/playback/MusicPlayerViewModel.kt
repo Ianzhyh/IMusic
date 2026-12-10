@@ -17,6 +17,7 @@ import com.ianmusica.android.data.repository.StreamUrlCacheRepository
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -68,6 +69,7 @@ class MusicPlayerViewModel @Inject constructor(
     private val playlistRepository: com.ianmusica.android.domain.PlaylistRepository,
     private val songInsightRepository: com.ianmusica.android.domain.SongInsightRepository,
     private val playDurationTracker: PlayDurationTracker,
+    private val failureTracker: PlaybackFailureTracker,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(PlaybackUiState())
@@ -209,6 +211,21 @@ class MusicPlayerViewModel @Inject constructor(
     private var mediaController: MediaController? = null
 
     init {
+        // 健康判定：持续喂入播放进度，同一首歌真的连续播够时长才清零失败计数。
+        // 用 elapsedRealtime 而不是 System.currentTimeMillis（后者会被系统时间调整影响）。
+        viewModelScope.launch {
+            combine(currentPositionMs, uiState) { position, state ->
+                Triple(position, state.currentSongmid, state.isPlaying)
+            }.collect { (position, songmid, isPlaying) ->
+                failureTracker.recordProgress(
+                    entryId = songmid,
+                    positionMs = position,
+                    realtimeMs = android.os.SystemClock.elapsedRealtime(),
+                    isPlaying = isPlaying,
+                )
+            }
+        }
+
         viewModelScope.launch {
             musicRepository.favoriteSongsFlow.collect { favorites ->
                 _favoriteSongmidSet.value = favorites.map { it.songmid }.toSet()
@@ -370,6 +387,14 @@ class MusicPlayerViewModel @Inject constructor(
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             // 切歌：先上报上一首的收听时长，再为新曲目起段
             playDurationTracker.finish()
+            // 健康判定记账：只有用户主动切歌（SEEK / PLAYLIST_CHANGED）才清零失败计数；
+            // 自动跳过（AUTO / REPEAT）属于失败链的延续，不能清。
+            val userInitiated = reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK ||
+                reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED
+            failureTracker.onMediaItemTransition(
+                entryId = mediaItem?.mediaId,
+                isAutomaticSkip = !userInitiated,
+            )
             val nextIndex = mediaController?.currentMediaItemIndex ?: 0
             val nextItem = queueManager.playlist.value.getOrNull(nextIndex)
             if (nextItem != null) {
@@ -428,7 +453,10 @@ class MusicPlayerViewModel @Inject constructor(
         override fun onPlaybackStateChanged(playbackState: Int) {
             _uiState.update { it.copy(isBuffering = playbackState == Player.STATE_BUFFERING) }
             if (playbackState == Player.STATE_READY) {
-                errorHandler.resetSkipCounter()
+                // 注意：这里**不再**直接 resetSkipCounter()。
+                // 坏流往往先短暂进入 READY 再立刻失败，无条件清零会让计数器
+                // 永远清不掉，最终一首接一首无限跳歌。
+                // 恢复健康交由 failureTracker 判定：同一首歌真的连续播够时长才算。
                 updateState()
             }
             if (playbackState == Player.STATE_ENDED) {
@@ -486,6 +514,10 @@ class MusicPlayerViewModel @Inject constructor(
     }
 
     private fun dispatchPlaybackErrorAction(error: PlaybackException, hasMore: Boolean) {
+        // 先让健康判定记账：连续失败达上限时直接停止，不再继续跳歌。
+        // 这一步必须早于 errorHandler.handle —— 后者用的是它自己的跳过计数，
+        // 而这里判的是「同一首歌是否真的播稳过」。
+        val exhausted = failureTracker.recordFailure()
         when (val action = errorHandler.handle(error, hasMore)) {
             is PlaybackErrorHandler.Action.Retry -> {
                 _uiState.update { it.copy(playbackError = action.message) }
@@ -495,15 +527,22 @@ class MusicPlayerViewModel @Inject constructor(
                 }
             }
             is PlaybackErrorHandler.Action.SkipToNext -> {
-                _uiState.update { it.copy(playbackError = action.message) }
-                if (action.hasMore) {
-                    mediaController?.seekToNextMediaItem()
+                if (exhausted) {
+                    _uiState.update { it.copy(playbackError = "连续多首歌曲无法播放，已停止") }
+                    mediaController?.stop()
+                    failureTracker.reset()
+                } else {
+                    _uiState.update { it.copy(playbackError = action.message) }
+                    if (action.hasMore) {
+                        mediaController?.seekToNextMediaItem()
+                    }
                 }
             }
             is PlaybackErrorHandler.Action.Stop -> {
                 _uiState.update { it.copy(playbackError = action.message) }
                 mediaController?.stop()
                 errorHandler.resetSkipCounter()
+                failureTracker.reset()
             }
         }
     }
