@@ -20,6 +20,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import com.ianmusica.android.R
 import com.ianmusica.android.ui.components.IanProgressIndicator
@@ -122,33 +123,44 @@ fun AppUpdateDialog(
                 },
                 buttons = buttons,
             ) {
-                Text(
-                    text = stringResource(
-                        R.string.update_version_compare,
-                        currentVersionName,
-                        manifest.versionName,
-                    ),
-                    style = IosTypography.footnote,
-                    color = LocalGlassColors.current.secondaryContent,
-                )
-                if (manifest.changelog.isNotBlank()) {
-                    Spacer(Modifier.height(10.dp))
+                // Glasmio 的 AlertSurface 只给 title/message 加内边距，content() 和 buttons
+                // 都直接挂在外层 Column 上（仅 14dp 基础 padding）。所以内容区必须自己补
+                // 水平 8dp（与标题对齐）和上下间距，否则文字贴边、按钮紧贴内容。
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp)
+                        .padding(top = 2.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                     Text(
-                        text = stringResource(R.string.update_changelog),
-                        style = IosTypography.footnote,
-                        fontWeight = FontWeight.SemiBold,
-                        color = LocalGlassColors.current.content,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = manifest.changelog.trim(),
+                        text = stringResource(
+                            R.string.update_version_compare,
+                            currentVersionName,
+                            manifest.versionName,
+                        ),
                         style = IosTypography.footnote,
                         color = LocalGlassColors.current.secondaryContent,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 180.dp)
-                            .verticalScroll(rememberScrollState()),
                     )
+                    if (manifest.changelog.isNotBlank()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = stringResource(R.string.update_changelog),
+                                style = IosTypography.footnote,
+                                fontWeight = FontWeight.SemiBold,
+                                color = LocalGlassColors.current.content,
+                            )
+                            Text(
+                                text = manifest.changelog.trim(),
+                                style = IosTypography.footnote.copy(lineHeight = 20.sp),
+                                color = LocalGlassColors.current.secondaryContent,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 200.dp)
+                                    .verticalScroll(rememberScrollState()),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -169,34 +181,41 @@ fun AppUpdateDialog(
                     ),
                 ),
             ) {
-                // 百分比 + 已下载/总量（左百分比、右字节数，与 iOS 下载弹窗一致）
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                // 同「发现新版本」：content() 不走 AlertSurface 的内边距，这里自己补
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp)
+                        .padding(top = 2.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text(
-                        text = if (percent != null) {
-                            stringResource(R.string.update_download_percent, percent)
-                        } else {
-                            stringResource(R.string.update_downloading_title)
-                        },
-                        style = IosTypography.subheadline.copy(fontWeight = FontWeight.SemiBold),
-                        color = LocalGlassColors.current.content,
-                    )
-                    Text(
-                        text = stringResource(
-                            R.string.update_download_size,
-                            formatBytes(state.downloaded),
-                            if (state.total > 0) formatBytes(state.total) else "--",
-                        ),
-                        style = IosTypography.footnote,
-                        color = LocalGlassColors.current.secondaryContent,
-                    )
+                    // 百分比 + 已下载/总量（左百分比、右字节数，与 iOS 下载弹窗一致）
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = if (percent != null) {
+                                stringResource(R.string.update_download_percent, percent)
+                            } else {
+                                stringResource(R.string.update_downloading_title)
+                            },
+                            style = IosTypography.subheadline.copy(fontWeight = FontWeight.SemiBold),
+                            color = LocalGlassColors.current.content,
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.update_download_size,
+                                formatBytes(state.downloaded),
+                                if (state.total > 0) formatBytes(state.total) else "--",
+                            ),
+                            style = IosTypography.footnote,
+                            color = LocalGlassColors.current.secondaryContent,
+                        )
+                    }
+                    UpdateProgressBar(fraction = state.fraction ?: 0f)
                 }
-                Spacer(Modifier.height(10.dp))
-                UpdateProgressBar(fraction = state.fraction ?: 0f)
-                Spacer(Modifier.height(4.dp))
             }
         }
 
