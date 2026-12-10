@@ -71,45 +71,70 @@ class AudioQualityTest {
     }
 
     @Test
-    fun `nextLowerQuality 跳过加密档并止于最低非加密档`() {
-        // 从 VINYL（加密，level=11）往下降：第一个应是非加密的 DTS_X(10)
-        assertEquals(AudioQuality.DTS_X, AudioQuality.nextLowerQuality(AudioQuality.VINYL))
-        // 从 LOSSLESS_ENC(3) 下降：跳过 OGG_640_ENC(3)、LOSSLESS(3) 同级 → 落到 VERY_HIGH(2)
+    fun `nextLowerQuality 跳过加密与不可播放档并止于最低档`() {
+        // 从 VINYL（加密，level=11）往下降：跳过 DTS_X(10, .mp4 不可播) → MASTER(9)
+        assertEquals(AudioQuality.MASTER, AudioQuality.nextLowerQuality(AudioQuality.VINYL))
+        // 从 LOSSLESS_ENC(3) 下降：跳过同级 OGG_640_ENC(3) 与 LOSSLESS(3) → VERY_HIGH(2)
         assertEquals(AudioQuality.VERY_HIGH, AudioQuality.nextLowerQuality(AudioQuality.LOSSLESS_ENC))
-        // 最低非加密档 LOW 没有更低档
+        // 最低档 LOW 没有更低档
         assertNull(AudioQuality.nextLowerQuality(AudioQuality.LOW))
-        // 全链不得出现任何加密档
-        var q: AudioQuality? = AudioQuality.DTS_X
+        // 全链不得出现加密档或不可播放档（从第一个**可播放**的高档起算）
+        var q: AudioQuality? = AudioQuality.MASTER
         while (q != null) {
             assertFalse("降级链不应包含加密档: $q", q.encrypted)
+            assertTrue("降级链不应包含不可播放档: $q", q.playable)
             q = AudioQuality.nextLowerQuality(q)
         }
     }
 
     @Test
-    fun `fromPrefKey 向后兼容历史 lowest 键`() {
+    fun `fromPrefKey 向后兼容历史键且自动归一到可播放档`() {
         assertEquals(AudioQuality.LOW, AudioQuality.fromPrefKey("lowest"))
         assertEquals(AudioQuality.LOW, AudioQuality.fromPrefKey("low"))
         assertEquals(AudioQuality.HIGH, AudioQuality.fromPrefKey(null))
         assertEquals(AudioQuality.HIGH, AudioQuality.fromPrefKey("不存在的键"))
-        // 新增档位键位可解析
-        assertEquals(AudioQuality.DTS_X, AudioQuality.fromPrefKey("dts_x"))
-        assertEquals(AudioQuality.ATMOS_DB, AudioQuality.fromPrefKey("atmos_db"))
-        assertEquals(AudioQuality.NAC, AudioQuality.fromPrefKey("nac"))
+        // 可播放档位原样解析
+        assertEquals(AudioQuality.MASTER, AudioQuality.fromPrefKey("master"))
+        assertEquals(AudioQuality.ATMOS, AudioQuality.fromPrefKey("atmos"))
+        assertEquals(AudioQuality.HIRES, AudioQuality.fromPrefKey("hires"))
+        // 不可播放档位（.mp4 / .nac）自动降到最近的可用档，避免启动无声
+        assertEquals(AudioQuality.MASTER, AudioQuality.fromPrefKey("dts_x"))
+        assertEquals(AudioQuality.HIRES, AudioQuality.fromPrefKey("atmos_db"))
+        assertEquals(AudioQuality.HIRES, AudioQuality.fromPrefKey("nac"))
     }
 
     @Test
-    fun `SELECTABLE_TIERS 不含加密档与 LOW，且覆盖其余全部非加密档`() {
+    fun `SELECTABLE_TIERS 只含可播放的非加密档`() {
         assertTrue("可选项不应为空", AudioQuality.SELECTABLE_TIERS.isNotEmpty())
         AudioQuality.SELECTABLE_TIERS.forEach {
-            assertFalse("加密档不应出现在设置页: $it", it.encrypted)
+            assertFalse("加密档不应出现在选择页: $it", it.encrypted)
+            assertTrue("不可播放的档位不应出现在选择页: $it", it.playable)
         }
-        // LOW（48k）官方已从选择列表移除，只在降级链末端兜底，因此不在可选项里。
+        // LOW（48k AAC）官方已从选择列表移除
         assertFalse("LOW 不应出现在选择列表", AudioQuality.LOW in AudioQuality.SELECTABLE_TIERS)
+        // .mp4 容器与 .nac 私有编码当前无法解码，必须排除
+        assertFalse("DTS_X 是 .mp4 容器，会无声音", AudioQuality.DTS_X in AudioQuality.SELECTABLE_TIERS)
+        assertFalse("ATMOS_DB 是 .mp4 容器", AudioQuality.ATMOS_DB in AudioQuality.SELECTABLE_TIERS)
+        assertFalse("NAC 是腾讯私有编码", AudioQuality.NAC in AudioQuality.SELECTABLE_TIERS)
+
         val expected = AudioQuality.entries
-            .filter { !it.encrypted && it != AudioQuality.LOW }
+            .filter { it.playable && !it.encrypted && it != AudioQuality.LOW }
             .toSet()
-        assertEquals("其余非加密档都应可选", expected, AudioQuality.SELECTABLE_TIERS.toSet())
+        assertEquals("可选项应恰好等于可播放的非加密档", expected, AudioQuality.SELECTABLE_TIERS.toSet())
+    }
+
+    @Test
+    fun `不可播放的档位被标记并可从偏好归一`() {
+        assertFalse(AudioQuality.DTS_X.playable)
+        assertFalse(AudioQuality.ATMOS_DB.playable)
+        assertFalse(AudioQuality.NAC.playable)
+        assertTrue(AudioQuality.MASTER.playable)
+
+        // 用户历史上存了 dts_x，现在不可播放 → 自动降到最近的可用档，避免启动无声
+        val resolved = AudioQuality.fromPrefKey("dts_x")
+        assertTrue("必须落到可播放档", resolved.playable)
+        assertEquals(AudioQuality.MASTER, resolved)
+        assertEquals(AudioQuality.HIRES, AudioQuality.nearestPlayable(AudioQuality.NAC))
     }
 
     @Test

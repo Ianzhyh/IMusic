@@ -84,14 +84,19 @@ fun PlayerOptionsBottomSheet(
     val colors = LocalGlassColors.current
     val savedQualityStr by viewModel.audioQualityFlow.collectAsStateWithLifecycle(initialValue = "high")
     val currentQuality = AudioQuality.fromPrefKey(savedQualityStr)
-    // 这首歌实际支持哪些档位。null = 信息未知（尚未取过流），此时不做任何灰化。
+    // 这首歌实际支持哪些档位。null = 信息未知（尚未取过流），此时显示全部可播放档位。
     val currentSongmid = viewModel.uiState.collectAsStateWithLifecycle().value.currentSongmid
     val supportedQualities = remember(currentSongmid) {
         viewModel.availableQualitiesFor(currentSongmid)?.toSet()
     }
-    // 菜单始终列出**完整**的可选档位，不隐藏、不篡改勾选：
-    // 用户选了这首歌不放出来的档位时，应当看到「不支持」而不是被悄悄换成别的档。
-    val audioOptions = AudioQuality.SELECTABLE_TIERS
+    /**
+     * 菜单内容：**只显示这首歌真的能放的档位**。
+     *
+     * 规则集中在 [computeAudioMenuOptions]，此处只负责取当前曲目的可用集合。
+     */
+    val audioOptions = remember(currentSongmid, supportedQualities) {
+        computeAudioMenuOptions(supportedQualities)
+    }
     val showTranslation by viewModel.showTranslationFlow.collectAsStateWithLifecycle(initialValue = true)
     val coverShape = remember { ContinuousRoundedRectangle(10.dp) }
 
@@ -348,26 +353,16 @@ fun PlayerOptionsBottomSheet(
                             },
                         ) { _, close ->
                             audioOptions.forEach { quality ->
-                                // 上游对每首歌开放的音质不同。不支持的档位**照常列出但标注**
-                                // 「本曲不支持」，而不是隐藏或把勾选挪到别的档位——
-                                // 隐藏会让用户以为选项丢了，改勾选等于篡改他的选择。
-                                val notSupported = supportedQualities != null &&
-                                    quality !in supportedQualities
-                                val label = if (notSupported) {
-                                    stringResource(R.string.quality_not_supported_for_song, quality.label)
-                                } else {
-                                    quality.label
-                                }
+                                // 菜单里只会出现这首歌真的能放的档位（audioOptions 已过滤），
+                                // 因此这里不需要再标注「不支持」——直接给出干净列表。
                                 GlasmioMenuItem(
-                                    title = label,
+                                    title = quality.label,
                                     checked = currentQuality == quality,
                                     onClick = {
-                                        // 本曲不支持的档位仍允许设置（可能为其它歌提前设定），
-                                        // 但不给「已生效」的错觉，因此只保存偏好不立即重载。
                                         close()
                                         coroutineScope.launch {
                                             appPreferences.saveAudioQuality(quality.prefKey)
-                                            if (!notSupported) onQualityChange()
+                                            onQualityChange()
                                         }
                                     },
                                 )

@@ -242,8 +242,8 @@ class UserExperienceFixesTest {
 
     @Test
     fun nextLowerQuality_stepsStrictlyDownFromMasterToLowAndStops() {
-        // 从最高非加密档 MASTER 一路降级到最低档 LOW。
-        // 注意：新档位里 DTS_X 等更高档不在 MASTER 之下，因此链路从 MASTER 开始。
+        // 从 MASTER 一路降级到最低档 LOW。
+        // 链条**跳过不可播放的档位**（ATMOS_DB 是 .mp4、NAC 是私有编码）。
         val chain = buildList {
             var q: AudioQuality? = AudioQuality.MASTER
             while (q != null) {
@@ -256,8 +256,6 @@ class UserExperienceFixesTest {
                 AudioQuality.MASTER,
                 AudioQuality.ATMOS_71,
                 AudioQuality.ATMOS,
-                AudioQuality.ATMOS_DB,
-                AudioQuality.NAC,
                 AudioQuality.HIRES,
                 AudioQuality.OGG_640,
                 AudioQuality.VERY_HIGH,
@@ -268,8 +266,9 @@ class UserExperienceFixesTest {
             chain,
         )
         assertNull(AudioQuality.nextLowerQuality(AudioQuality.LOW))
-        // 降级链中不得出现加密档（加密文件解不出来）
+        // 降级链中不得出现加密档或不可播放档
         assertTrue(chain.none { it.encrypted })
+        assertTrue("降级链不应包含 .mp4 / .nac 等不可播放档", chain.all { it.playable })
     }
 
     @Test

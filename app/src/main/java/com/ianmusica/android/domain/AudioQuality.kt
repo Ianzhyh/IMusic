@@ -8,8 +8,14 @@ package com.ianmusica.android.domain
  * 文件名规则是 `{prefix}{mediaMid}{localMid}{ext}`（无 mediaMid 时）或
  * `{prefix}{mediaMid}{ext}`（有 mediaMid 时），前缀错一位服务端就返回空 `purl`。
  *
- * **加密格式**（[encrypted] = true）的地址以 `.mflac` / `.mgg` / `.mnac` 结尾，
- * 需要本地解密才能播放；当前只做「可见但不默认选 + 播放失败自动跳过回落」。
+ * **三类不可直接播放的档位**（[playable] = false），它们**不出现在选择列表**：
+ * 1. 加密格式（[encrypted] = true）：`.mflac` / `.mgg` / `.mnac`，需本地解密；
+ * 2. 视频容器：`.mp4`（DTS:X 的 `DT03`、杜比全景声 `D004`）——
+ *    ExoPlayer 按纯音频解析会直接失败，实测表现为「播放状态 ERROR / 无声音」；
+ * 3. 私有编码：`.nac`（腾讯自研 AICodec），系统没有对应解码器。
+ *
+ * 这些档位仍保留在枚举里：取流降级链需要知道它们的存在，且未来接入专用解码器
+ * （或改用 `MediaCodec` 直通）时只需把 [playable] 改回 true。
  *
  * @param label 设置页展示名
  * @param prefix 文件名起始码
@@ -17,6 +23,7 @@ package com.ianmusica.android.domain
  * @param level 排序权重，越大越高级
  * @param prefKey 持久化键（**不要改名**，否则用户已保存的偏好失效）
  * @param encrypted 是否加密格式（需本地解密，取流走 `GetEVkey`）
+ * @param playable 当前播放器是否具备直接解码能力
  * @param selectable 是否出现在设置页的可选档位里
  */
 enum class AudioQuality(
@@ -26,15 +33,16 @@ enum class AudioQuality(
     val level: Int,
     val prefKey: String,
     val encrypted: Boolean = false,
+    val playable: Boolean = true,
     val selectable: Boolean = true,
 ) {
     // ── 高阶（非加密） ──
-    DTS_X("DTS:X", "DT03", "mp4", 10, "dts_x"),
+    DTS_X("DTS:X", "DT03", "mp4", 10, "dts_x", playable = false),
     MASTER("臻品母带", "AI00", "flac", 9, "master"),
     ATMOS_71("臻品全景声 7.1", "Q003", "ogg", 8, "atmos_71"),
     ATMOS("臻品全景声 5.1", "Q001", "flac", 7, "atmos"),
-    ATMOS_DB("杜比全景声", "D004", "mp4", 6, "atmos_db"),
-    NAC("NAC 品质", "TL01", "nac", 5, "nac"),
+    ATMOS_DB("杜比全景声", "D004", "mp4", 6, "atmos_db", playable = false),
+    NAC("NAC 品质", "TL01", "nac", 5, "nac", playable = false),
     HIRES("Hi-Res", "RS01", "flac", 4, "hires"),
     OGG_640("SQ 无损", "O801", "ogg", 3, "ogg_640"),
     LOSSLESS("SQ 无损 FLAC", "F000", "flac", 3, "lossless"),
@@ -46,12 +54,27 @@ enum class AudioQuality(
     LOW("流畅", "C200", "m4a", -1, "low"),
 
     // ── 加密格式（需本地解密才能播） ──
-    VINYL("黑胶 (加密)", "V0M0", "mflac", 11, "vinyl", encrypted = true, selectable = false),
-    MASTER_ENC("臻品母带 (加密)", "AIM0", "mflac", 9, "master_enc", encrypted = true, selectable = false),
-    ATMOS_71_ENC("臻品全景声 7.1 (加密)", "Q0M3", "mgg", 8, "atmos_71_enc", encrypted = true, selectable = false),
-    ATMOS_ENC("臻品全景声 5.1 (加密)", "Q0M1", "mflac", 7, "atmos_enc", encrypted = true, selectable = false),
-    LOSSLESS_ENC("无损 (加密)", "F0M0", "mflac", 3, "lossless_enc", encrypted = true, selectable = false),
-    OGG_640_ENC("SQ 无损 (加密)", "O8M1", "mgg", 3, "ogg_640_enc", encrypted = true, selectable = false);
+    VINYL("黑胶 (加密)", "V0M0", "mflac", 11, "vinyl", encrypted = true, playable = false, selectable = false),
+    MASTER_ENC(
+        "臻品母带 (加密)", "AIM0", "mflac", 9, "master_enc",
+        encrypted = true, playable = false, selectable = false,
+    ),
+    ATMOS_71_ENC(
+        "臻品全景声 7.1 (加密)", "Q0M3", "mgg", 8, "atmos_71_enc",
+        encrypted = true, playable = false, selectable = false,
+    ),
+    ATMOS_ENC(
+        "臻品全景声 5.1 (加密)", "Q0M1", "mflac", 7, "atmos_enc",
+        encrypted = true, playable = false, selectable = false,
+    ),
+    LOSSLESS_ENC(
+        "无损 (加密)", "F0M0", "mflac", 3, "lossless_enc",
+        encrypted = true, playable = false, selectable = false,
+    ),
+    OGG_640_ENC(
+        "SQ 无损 (加密)", "O8M1", "mgg", 3, "ogg_640_enc",
+        encrypted = true, playable = false, selectable = false,
+    );
 
     companion object {
         /** 按等级降序的**全部**档位（含加密档，取流瀑布用）。 */
@@ -62,26 +85,16 @@ enum class AudioQuality(
         /**
          * 设置与播放器音质菜单对外展示的可选档位（由低到高）。
          *
-         * 排除两类档位：
-         * - 加密档 `selectable = false`：选了也播不出来（需本地解密）；
-         * - [LOW]（ACC 48k）：官方客户端已把这一档从选择列表移除，
-         *   这里同样不暴露，只在降级链末端作为「实在没别的」兜底。
-         *   （上游 `size_48aac` 字段仍在，所以 [SongQualityAvailability] 依然能识别它）
+         * 只保留**当前播放器能直接解码**且非加密的档位：
+         * - 加密档（`.mflac`/`.mgg`）：需本地解密；
+         * - `.mp4` 容器（DTS:X `DT03` / 杜比全景声 `D004`）：按纯音频解析会失败，
+         *   实测表现就是「选了 DTS:X 没有声音」；
+         * - `.nac`（腾讯私有编码 TL01）：系统无对应解码器；
+         * - [LOW]（48k AAC）：官方客户端已从选择列表移除。
          */
-        val SELECTABLE_TIERS: List<AudioQuality> = listOf(
-            STANDARD,
-            HIGH,
-            VERY_HIGH,
-            OGG_640,
-            LOSSLESS,
-            HIRES,
-            NAC,
-            ATMOS_DB,
-            ATMOS,
-            ATMOS_71,
-            MASTER,
-            DTS_X,
-        )
+        val SELECTABLE_TIERS: List<AudioQuality> = entries
+            .filter { it.playable && !it.encrypted && it != LOW }
+            .sortedBy { it.level }
 
         /**
          * 返回严格低于 [current] 的下一档**非加密**音质；已到最低档时返回 null。
@@ -90,29 +103,52 @@ enum class AudioQuality(
          * 必须落到能直接播的格式，否则降级链会卡在解不出来的文件上。
          */
         fun nextLowerQuality(current: AudioQuality): AudioQuality? =
-            ALL_QUALITIES_DESC.firstOrNull { it.level < current.level && !it.encrypted }
+            ALL_QUALITIES_DESC.firstOrNull { it.level < current.level && it.playable && !it.encrypted }
+
+        /**
+         * 把任意档位归一到「当前播放器能放」的档位。
+         *
+         * 用于两处：
+         * 1. 解析持久化偏好：用户历史上存了 `dts_x`（当时还能选），
+         *    现在不可播放了要自动降到最近的可用档，而不是启动就无声；
+         * 2. 播放失败降级的最终兜底。
+         *
+         * 规则：优先取 <= 该档的最高可播放档；都比它低就取最低可播放档。
+         */
+        fun nearestPlayable(quality: AudioQuality): AudioQuality {
+            if (quality.playable && !quality.encrypted) return quality
+            val tiers = SELECTABLE_TIERS
+            return tiers.filter { it.level <= quality.level }.maxByOrNull { it.level }
+                ?: tiers.minByOrNull { it.level }
+                ?: STANDARD
+        }
 
         /**
          * 解析持久化键。
          *
-         * 兼容点：`"lowest"` 是老版本存下的键（当时错误的 `C100` 档），
-         * 现在统一解析到 [LOW]，避免用户升级后音质选项突然跳到 `HIGH`。
+         * 两条兼容处理：
+         * - `"lowest"` 是老版本存下的键（当时错误的 `C100` 档），统一解析到 [LOW]；
+         * - 解析结果若**当前不可播放**（例如用户早先选了 `dts_x`，但该档是 `.mp4`
+         *   容器、本播放器解不了），自动归一到最近的可播放档 —— 否则启动即无声。
          */
-        fun fromPrefKey(key: String?): AudioQuality = when (key) {
-            "dts_x" -> DTS_X
-            "master" -> MASTER
-            "atmos_71" -> ATMOS_71
-            "atmos" -> ATMOS
-            "atmos_db" -> ATMOS_DB
-            "nac" -> NAC
-            "hires" -> HIRES
-            "ogg_640" -> OGG_640
-            "lossless" -> LOSSLESS
-            "very_high" -> VERY_HIGH
-            "high" -> HIGH
-            "standard" -> STANDARD
-            "low", "lowest" -> LOW
-            else -> HIGH
+        fun fromPrefKey(key: String?): AudioQuality {
+            val parsed = when (key) {
+                "dts_x" -> DTS_X
+                "master" -> MASTER
+                "atmos_71" -> ATMOS_71
+                "atmos" -> ATMOS
+                "atmos_db" -> ATMOS_DB
+                "nac" -> NAC
+                "hires" -> HIRES
+                "ogg_640" -> OGG_640
+                "lossless" -> LOSSLESS
+                "very_high" -> VERY_HIGH
+                "high" -> HIGH
+                "standard" -> STANDARD
+                "low", "lowest" -> LOW
+                else -> HIGH
+            }
+            return nearestPlayable(parsed)
         }
 
         /**
