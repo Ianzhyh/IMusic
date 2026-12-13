@@ -149,6 +149,7 @@ import com.ianmusica.android.ui.library.LocalMusicViewModel
 import com.ianmusica.android.ui.library.PlaylistDetailPage
 import com.ianmusica.android.ui.listen.AlbumArtistViewModel
 import com.ianmusica.android.ui.listen.AlbumDetailPage
+import com.ianmusica.android.ui.mv.MvPage
 import com.ianmusica.android.ui.sheet.SheetMusicDetailPage
 import com.ianmusica.android.ui.sheet.SheetMusicPage
 import com.ianmusica.android.ui.listen.ArtistDetailPage
@@ -1338,6 +1339,7 @@ fun MainScreen(
                                             val successState = homeUiState as? HomeUiState.Success
                                             BrowsePage(
                                                 onSearchClick = { navigateTo(Screen.Search) },
+                                                onOpenMv = { navigateTo(Screen.Mv) },
                                                 onPlaylistClick = { dissId, name, coverUrl ->
                                                     navigateTo(Screen.OnlinePlaylist(dissId, name, coverUrl))
                                                 },
@@ -1745,6 +1747,7 @@ fun MainScreen(
                                             SheetMusicPage(
                                                 songMid = screen.songmid,
                                                 songTitle = screen.songTitle,
+                                                bottomPadding = pageBottomPadding,
                                                 onBack = { navigateBack() },
                                                 onOpenSheet = { sheet ->
                                                     selectedSheet = sheet
@@ -1763,9 +1766,22 @@ fun MainScreen(
                                             } else {
                                                 SheetMusicDetailPage(
                                                     sheet = sheet,
+                                                    bottomPadding = pageBottomPadding,
                                                     onBack = { navigateBack() },
                                                 )
                                             }
+                                        }
+
+                                        is Screen.Mv -> {
+                                            MvPage(
+                                                onBack = { navigateBack() },
+                                                onPauseMusic = {
+                                                    if (playbackState.isPlaying) {
+                                                        musicPlayerViewModel.playOrPause()
+                                                    }
+                                                },
+                                                bottomPadding = pageBottomPadding,
+                                            )
                                         }
 
                                         is Screen.AlbumDetail -> {

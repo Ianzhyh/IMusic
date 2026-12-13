@@ -55,6 +55,10 @@ sealed class Screen : Parcelable {
     @Parcelize
     data class SheetMusicDetail(val songmid: String, val scoreMid: String) : Screen()
 
+    /** 音乐视频 MV 广场页。 */
+    @Parcelize
+    data object Mv : Screen()
+
     /** 是否为底部导航栏的主 tab。二级页面（Settings、详情页、Search）返回 false。 */
     val showsBottomNav: Boolean
         // 设置页现在也是底栏一级 tab（对齐 MeiloX：首页/发现/媒体库/设置 + 搜索按钮）
