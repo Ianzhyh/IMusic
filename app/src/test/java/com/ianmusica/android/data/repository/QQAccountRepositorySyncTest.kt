@@ -3,6 +3,9 @@ package com.ianmusica.android.data.repository
 import com.ianmusica.android.data.AppPreferences
 import com.ianmusica.android.data.local.PendingLikeSyncEntity
 import com.ianmusica.android.domain.CloudPlaylist
+import com.ianmusica.android.domain.DislikeCategory
+import com.ianmusica.android.domain.PendingOpType
+import com.ianmusica.android.domain.PlaylistItem
 import com.ianmusica.android.network.QQMusicJsonParser
 import com.ianmusica.android.network.QQUserCloudProtocol
 import io.mockk.coEvery
@@ -129,15 +132,39 @@ class QQAccountRepositorySyncTest {
     }
 
     @Test
-    fun `换账号后丢弃上一账号遗留的红心意图`() = runTest {
+    fun `换账号后同时丢弃上一账号遗留的红心与通用写回队列`() = runTest {
         loggedIn()
         coEvery { musicRepository.takePendingLikeSync(any(), any()) } returns emptyList()
+        coEvery { musicRepository.takePendingCloudOps(any(), any()) } returns emptyList()
         repository.flushPendingLikeSync() // 记录 uin=12345
 
         every { jsonParser.extractUin() } returns "67890"
         repository.flushPendingLikeSync()
+        repository.flushPendingCloudOps()
 
         coVerify(exactly = 1) { musicRepository.clearPendingLikeSync() }
+        coVerify(exactly = 1) { musicRepository.clearPendingCloudOps() }
+    }
+
+    @Test
+    fun `歌单收藏与不喜欢写回失败时自动进入通用离线队列`() = runTest {
+        loggedIn()
+        coEvery { cloudProtocol.favPlaylistCloud("diss_1", true) } returns false
+        coEvery { cloudProtocol.setDislike(DislikeCategory.SONGS, listOf(99L), true) } returns false
+        coEvery { cloudProtocol.syncPlaylistTracks(3001, listOf("003abc"), true) } returns false
+
+        repository.toggleCollectOnlinePlaylist("diss_1", save = true)
+        repository.setDislike(DislikeCategory.SONGS, 99L, dislike = true)
+        repository.addSongToCloudPlaylist(
+            dirId = 3001,
+            item = PlaylistItem(songmid = "003abc", title = "T", artist = "A", albumUrl = ""),
+        )
+
+        coVerify(exactly = 1) { musicRepository.enqueuePendingCloudOp(PendingOpType.PLAYLIST_FAV, "diss_1", true) }
+        coVerify(exactly = 1) {
+            musicRepository.enqueuePendingCloudOp(PendingOpType.DISLIKE, "99", true, DislikeCategory.SONGS.name)
+        }
+        coVerify(exactly = 1) { musicRepository.enqueuePendingCloudOp(PendingOpType.PLAYLIST_ADD, "3001:003abc", true) }
     }
 
     @Test

@@ -64,11 +64,14 @@ class QQUserCloudProtocol @Inject constructor(
      * 改造前的实现直接调 `transport.postSignedMusicu`，没有任何重试与并发闸门；
      * 红心、歌单、评论等写操作在弱网下会直接失败且被上层 `catch` 吞掉。
      */
-    private suspend fun postMusicu(payload: JSONObject): JSONObject =
+    private suspend fun postMusicu(
+        payload: JSONObject,
+        tier: MusicuClient.TimeoutTier = MusicuClient.TimeoutTier.READ,
+    ): JSONObject =
         musicuClient.post(
             payload = payload,
             channel = MusicuClient.Channel.SIGNED,
-            tier = MusicuClient.TimeoutTier.READ,
+            tier = tier,
         )
 
     /** 明文通道（`musicu.fcg`）：读接口与 Android 通道。 */

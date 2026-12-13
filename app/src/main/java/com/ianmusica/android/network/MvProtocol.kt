@@ -108,10 +108,9 @@ class MvProtocol @Inject constructor(
                     put("request_type", 10003)
                     put("guid", java.util.UUID.randomUUID().toString().replace("-", ""))
                     put("videoformat", 1)
-                    put("format", 265)
-                    put("dolby", 1)
+                    // 默认 H.264（不强制 HEVC 265），保证全机型与模拟器 ExoPlayer 硬/软解兼容性
                     put("use_new_domain", 1)
-                    put("use_ipv6", 1)
+                    put("use_ipv6", 0)
                 },
             )
         }
@@ -149,7 +148,7 @@ class MvProtocol @Inject constructor(
             vid = vid,
             title = title,
             artist = parseArtist(raw),
-            coverUrl = firstNonBlank(raw, "cover_pic", "picurl", "cover", "pic"),
+            coverUrl = upgradeHttps(firstNonBlank(raw, "cover_pic", "picurl", "cover", "pic")),
             durationSeconds = firstInt(raw, "duration", "interval", "time"),
             playCount = firstLong(raw, "playcnt", "play_count", "listennum"),
             publishDate = firstNonBlank(raw, "pubdate", "publish_date", "time_public"),
@@ -158,19 +157,34 @@ class MvProtocol @Inject constructor(
         )
     }
 
-    /** 解析详情；按请求顺序返回（上游可能乱序或缺项）。 */
+    /**
+     * 解析详情（兼容上游 `data: {"<vid>": {...}}` Map 形态及历史数组容器），并按请求顺序重排。
+     */
     internal fun parseMvDetail(data: JSONObject?, requestedVids: List<String>): List<MvDetail> {
         if (data == null) return emptyList()
+        val byVid = LinkedHashMap<String, MvDetail>()
         val array = data.optJSONArray("getinfo")
             ?: data.optJSONArray("mv_list")
             ?: data.optJSONArray("list")
             ?: data.optJSONArray("vecMv")
-            ?: return emptyList()
-        val byVid = LinkedHashMap<String, MvDetail>(array.length())
-        for (index in 0 until array.length()) {
-            val item = array.optJSONObject(index) ?: continue
-            val detail = parseMvDetailItem(item) ?: continue
-            byVid[detail.vid] = detail
+        if (array != null) {
+            for (index in 0 until array.length()) {
+                val item = array.optJSONObject(index) ?: continue
+                val detail = parseMvDetailItem(item) ?: continue
+                byVid[detail.vid] = detail
+            }
+        } else {
+            // 上游真实结构（QQMusicApi/models/mv.py::GetMvDetailResponse）：data 直接是以 vid 为键的 Map
+            val keys = data.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val item = data.optJSONObject(key) ?: continue
+                if (!item.has("vid") && key.isNotBlank()) {
+                    item.put("vid", key)
+                }
+                val detail = parseMvDetailItem(item) ?: continue
+                byVid[detail.vid] = detail
+            }
         }
         // 按请求顺序重排，未命中项直接省略（调用方按 vid 对齐展示）。
         return requestedVids.mapNotNull { byVid[it] }
@@ -184,24 +198,19 @@ class MvProtocol @Inject constructor(
             vid = vid,
             title = title,
             artist = parseArtist(raw),
-            coverUrl = firstNonBlank(raw, "cover_pic", "picurl", "cover", "pic"),
+            coverUrl = upgradeHttps(firstNonBlank(raw, "cover_pic", "picurl", "cover", "pic")),
             durationSeconds = firstInt(raw, "duration", "interval", "time"),
             playCount = firstLong(raw, "playcnt", "play_count", "listennum"),
             publishDate = firstNonBlank(raw, "pubdate", "publish_date", "time_public"),
             description = firstNonBlank(raw, "desc", "description", "content"),
             uploaderNick = firstNonBlank(raw, "uploader_nick", "uploaderNick", "nick"),
-            uploaderAvatarUrl = firstNonBlank(raw, "uploader_headurl", "uploaderHeadurl", "headurl"),
+            uploaderAvatarUrl = upgradeHttps(firstNonBlank(raw, "uploader_headurl", "uploaderHeadurl", "headurl")),
         )
     }
 
     /**
-     * 解析播放地址。
-     *
-     * 上游结构（`GetMvUrls` 的 data）大致是：
-     * ```
-     * {"getMvinfo": {"mvUrl": {"vid": {"freeflow_urls": "...", "urls": [...]}}}}
-     * ```
-     * 不同版本键名不一，这里按「vid → 各种 url 容器」逐层兜底，并把清晰度标签对齐到地址。
+     * 解析播放地址（对齐上游 `GetMvUrlsResponse`：`data[vid].mp4[]` / `hls[]`，每项内含字符串数组 `freeflow_url`/`url`/`comm_url`）。
+     * 同时向后兼容 `urls[]` 与单字段旧结构，全部直链自动升级 HTTPS。
      */
     internal fun parseMvStreamUrls(data: JSONObject?, vid: String): MvStreamUrls? {
         if (data == null) return null
@@ -212,29 +221,61 @@ class MvProtocol @Inject constructor(
             ?: info.optJSONObject("mvurl")
             ?: info
 
-        // 优先取 vid 对应节点，取不到就直接在当前层找地址。
         val node = mvUrlNode.optJSONObject(vid) ?: mvUrlNode
 
-        val urls = ArrayList<String>(4)
-        val qualities = ArrayList<String>(4)
+        val urls = ArrayList<String>(6)
+        val qualities = ArrayList<String>(6)
 
-        // 1. 多清晰度数组（推荐来源）
-        val urlArray = node.optJSONArray("urls")
-            ?: node.optJSONArray("freeflow_urls")
-            ?: node.optJSONArray("url_list")
-        if (urlArray != null) {
-            for (i in 0 until urlArray.length()) {
-                val entry = urlArray.optJSONObject(i) ?: continue
-                val link = entry.optString("url", "").takeIf { it.startsWith("http") } ?: continue
-                val quality = entry.optString("filetype", entry.optString("quality", "")).ifBlank {
-                    entry.optInt("height", 0).takeIf { it > 0 }?.let { "${it}P" }.orEmpty()
-                }
+        fun addCandidate(rawLink: String, qualityLabel: String) {
+            val trimmed = rawLink.trim()
+            if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) return
+            val link = upgradeHttps(trimmed)
+            if (urls.none { it == link }) {
                 urls.add(link)
-                qualities.add(quality)
+                qualities.add(qualityLabel)
             }
         }
 
-        // 2. 单字段形式（旧版 / 部分专区）
+        // 1. 上游真实形态：mp4[] / hls[] 数组，按 filetype 降序（60=4K, 40=1080P, 30=720P, 20=480P, 10=360P）
+        fun extractMediaTrackArray(arr: JSONArray?) {
+            if (arr == null) return
+            val entries = (0 until arr.length())
+                .mapNotNull { arr.optJSONObject(it) }
+                .filter { it.optInt("code", 0) == 0 }
+                .sortedByDescending { it.optInt("filetype", 0) }
+            for (entry in entries) {
+                val ft = entry.optInt("filetype", 0)
+                val label = qualityLabelForFiletype(ft)
+                val pickedUrl = firstUrlFromStringArray(entry, "freeflow_url", "url", "comm_url", "validUrl")
+                    ?: entry.optString("m3u8", "").takeIf { it.startsWith("http") }
+                if (!pickedUrl.isNullOrBlank()) {
+                    addCandidate(pickedUrl, label)
+                }
+            }
+        }
+        extractMediaTrackArray(node.optJSONArray("mp4"))
+        if (urls.isEmpty()) {
+            extractMediaTrackArray(node.optJSONArray("hls"))
+        }
+
+        // 2. 兼容形态：多清晰度 urls[] 数组
+        if (urls.isEmpty()) {
+            val urlArray = node.optJSONArray("urls")
+                ?: node.optJSONArray("freeflow_urls")
+                ?: node.optJSONArray("url_list")
+            if (urlArray != null) {
+                for (i in 0 until urlArray.length()) {
+                    val entry = urlArray.optJSONObject(i) ?: continue
+                    val link = entry.optString("url", "")
+                    val quality = entry.optString("filetype", entry.optString("quality", "")).ifBlank {
+                        entry.optInt("height", 0).takeIf { it > 0 }?.let { "${it}P" }.orEmpty()
+                    }
+                    addCandidate(link, quality)
+                }
+            }
+        }
+
+        // 3. 兼容形态：单字段
         if (urls.isEmpty()) {
             listOf(
                 "freeflow_url" to "流畅",
@@ -245,17 +286,42 @@ class MvProtocol @Inject constructor(
                 "url" to "",
                 "playurl" to "",
             ).forEach { (key, label) ->
-                val link = node.optString(key, "").takeIf { it.startsWith("http") } ?: return@forEach
-                if (urls.none { it == link }) {
-                    urls.add(link)
-                    qualities.add(label)
-                }
+                val link = node.optString(key, "")
+                addCandidate(link, label)
             }
         }
 
         if (urls.isEmpty()) return null
         return MvStreamUrls(vid = vid, urls = urls, qualities = qualities)
     }
+
+    private fun firstUrlFromStringArray(obj: JSONObject, vararg keys: String): String? {
+        for (key in keys) {
+            val arr = obj.optJSONArray(key)
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i, "").trim()
+                    if (v.startsWith("http://") || v.startsWith("https://")) return v
+                }
+            } else {
+                val single = obj.optString(key, "").trim()
+                if (single.startsWith("http://") || single.startsWith("https://")) return single
+            }
+        }
+        return null
+    }
+
+    private fun qualityLabelForFiletype(filetype: Int): String = when (filetype) {
+        60 -> "4K"
+        40 -> "1080P"
+        30 -> "720P"
+        20 -> "480P"
+        10 -> "360P"
+        else -> if (filetype > 0) "${filetype}P" else ""
+    }
+
+    private fun upgradeHttps(url: String): String =
+        if (url.startsWith("http://")) "https://" + url.removePrefix("http://") else url
 
     // ==================== 字段兜底工具 ====================
 

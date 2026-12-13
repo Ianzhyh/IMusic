@@ -151,6 +151,7 @@ class TenBandEqualizerProcessor(
     private var sampleRate = 0
     private var channelCount = 0
     private var encoding = C.ENCODING_INVALID
+    private var lastSettings: AudioEffectSettings? = null
     private var appliedSignature: Triple<Boolean, List<Float>, Float>? = null
     private var bypassed = true
     private var preampMultiplier = 1f
@@ -177,6 +178,7 @@ class TenBandEqualizerProcessor(
         firstDelays = FloatArray(channelCount * bandCount)
         secondDelays = FloatArray(channelCount * bandCount)
         channelCursor = 0
+        lastSettings = null
         appliedSignature = null
         bypassed = true
         return inputAudioFormat
@@ -222,6 +224,7 @@ class TenBandEqualizerProcessor(
         sampleRate = 0
         channelCount = 0
         encoding = C.ENCODING_INVALID
+        lastSettings = null
         appliedSignature = null
         bypassed = true
         preampMultiplier = 1f
@@ -233,17 +236,22 @@ class TenBandEqualizerProcessor(
     /**
      * 配置变化时重算系数。
      *
-     * 只比较「增益列表 + preamp」，不比较整个 settings 对象 ——
-     * 低音增强 / 声场这些字段与均衡器无关，它们变化不该触发重算。
+     * 1. 先做引用判等快路径（`settings === lastSettings`），稳态播放每 buffer 零堆分配。
+     * 2. 只比较「增益列表 + preamp」，忽略低音增强 / 声场等无关字段。
+     * 3. 实时调滑块时**保留** biquad 延迟线状态以防波形跳变咔嗒爆音，仅在 bypass ↔ active 切换时清零。
      */
     private fun refreshConfiguration() {
         val settings = state.snapshot()
+        if (settings === lastSettings) return
+        lastSettings = settings
+
         val gains = EqualizerCurve.resolveGains(settings)
         val preampDb = EqualizerCurve.resolvePreampDb(gains)
         val signature = Triple(settings.enabled, gains, preampDb)
         if (signature == appliedSignature) return
         appliedSignature = signature
 
+        val wasBypassed = bypassed
         val allBypassed = !settings.enabled ||
             (abs(preampDb) < BYPASS_EPSILON && gains.all { abs(it) < BYPASS_EPSILON })
         bypassed = allBypassed
@@ -266,8 +274,10 @@ class TenBandEqualizerProcessor(
             a2[band] = coefficient.a2
         }
 
-        firstDelays.fill(0f)
-        secondDelays.fill(0f)
+        if (wasBypassed != allBypassed) {
+            firstDelays.fill(0f)
+            secondDelays.fill(0f)
+        }
     }
 
     /** 单个采样点依次过 10 个 biquad。 */

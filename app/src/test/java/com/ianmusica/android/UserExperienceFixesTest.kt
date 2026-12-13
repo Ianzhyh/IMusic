@@ -259,6 +259,7 @@ class UserExperienceFixesTest {
                 AudioQuality.ATMOS,
                 AudioQuality.HIRES,
                 AudioQuality.OGG_640,
+                AudioQuality.LOSSLESS,
                 AudioQuality.VERY_HIGH,
                 AudioQuality.HIGH,
                 AudioQuality.STANDARD,

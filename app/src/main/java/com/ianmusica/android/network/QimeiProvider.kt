@@ -163,14 +163,16 @@ class QimeiProvider @Inject constructor(
                         payload.toString().toByteArray(Charsets.UTF_8),
                     ),
                 )
-            val sign = md5(key, params, timestampMs.toString(), nonce, SECRET, EXTRA)
+            val tsSeconds = timestampMs / 1000L
+            val signTsMs = tsSeconds * 1000L
+            val sign = md5(key, params, signTsMs.toString(), nonce, SECRET, EXTRA)
             return JSONObject().apply {
                 put("app", 0)
                 put("os", 1)
                 put("qimeiParams", JSONObject().apply {
                     put("key", key)
                     put("params", params)
-                    put("time", (timestampMs / 1000L).toString())
+                    put("time", tsSeconds.toString())
                     put("nonce", nonce)
                     put("sign", sign)
                     put("extra", EXTRA)

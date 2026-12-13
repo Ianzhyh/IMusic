@@ -312,10 +312,27 @@ class QQAccountRepository @Inject constructor(
         }
         return anyCloudMutated
     }
+    /**
+     * 换账号保护：若当前登录 UIN 与上一次同步的 UIN 不同，**同时清空**红心与通用两张离线队列后再更新标记，
+     * 避免先 flush 一张表把 `lastSyncedUin` 改写掉导致另一张表跨账号污染。
+     */
+    private suspend fun guardPendingQueuesForCurrentAccount() {
+        val currentUin = jsonParser.extractUin()
+        if (lastSyncedUin.isNotEmpty() && currentUin.isNotEmpty() && currentUin != lastSyncedUin) {
+            musicRepository.clearPendingLikeSync()
+            musicRepository.clearPendingCloudOps()
+            Log.i("QQAccountRepository", "账号切换 ${lastSyncedUin}→$currentUin，已同时清空红心与通用离线写回队列")
+        }
+        if (currentUin.isNotEmpty()) {
+            lastSyncedUin = currentUin
+        }
+    }
+
     private suspend fun flushPendingLikesQuietly() {
-            runCatching { flushPendingLikeSync() }
-            runCatching { flushPendingCloudOps() }
+        runCatching { flushPendingLikeSync() }
             .onFailure { Log.w("QQAccountRepository", "flushPendingLikeSync 异常", it) }
+        runCatching { flushPendingCloudOps() }
+            .onFailure { Log.w("QQAccountRepository", "flushPendingCloudOps 异常", it) }
     }
 
     /** 红心喜欢/取消喜欢双向同步：先更新本地缓存，登录态下异步通过 ag-1 签名通道写回 QQ 音乐云端 dirId=201。 */
@@ -356,13 +373,7 @@ class QQAccountRepository @Inject constructor(
      */
     suspend fun flushPendingLikeSync(): Int {
         if (!jsonParser.isLoggedIn()) return 0
-        // 换账号则丢弃上一账号遗留的意图，绝不把 A 的喜欢写进 B 的云端
-        val currentUin = jsonParser.extractUin()
-        if (lastSyncedUin.isNotEmpty() && currentUin.isNotEmpty() && currentUin != lastSyncedUin) {
-            musicRepository.clearPendingLikeSync()
-            Log.i("QQAccountRepository", "账号切换 ${lastSyncedUin}→$currentUin，已清空待同步红心队列")
-        }
-        lastSyncedUin = currentUin
+        guardPendingQueuesForCurrentAccount()
         var synced = 0
         while (true) {
             val batch = musicRepository.takePendingLikeSync()
@@ -400,12 +411,7 @@ class QQAccountRepository @Inject constructor(
      */
     suspend fun flushPendingCloudOps(): Int {
         if (!jsonParser.isLoggedIn()) return 0
-        val currentUin = jsonParser.extractUin()
-        if (lastSyncedUin.isNotEmpty() && currentUin.isNotEmpty() && currentUin != lastSyncedUin) {
-            musicRepository.clearPendingCloudOps()
-            Log.i("QQAccountRepository", "账号切换 ${lastSyncedUin}→$currentUin，已清空通用写回队列")
-        }
-        lastSyncedUin = currentUin
+        guardPendingQueuesForCurrentAccount()
 
         var synced = 0
         while (true) {
@@ -514,10 +520,11 @@ class QQAccountRepository @Inject constructor(
         onResult: ((Boolean) -> Unit)? = null,
     ) {
         val onlineIds = songmids.filter { it.isNotBlank() && !it.startsWith("local_") }.distinct()
-        if (!jsonParser.isLoggedIn() || onlineIds.isEmpty() || localPlaylistId <= 0L) {
+        if (onlineIds.isEmpty() || localPlaylistId <= 0L) {
             onResult?.invoke(false)
             return
         }
+        val opType = if (add) PendingOpType.PLAYLIST_ADD else PendingOpType.PLAYLIST_REMOVE
         scope.launch {
             val entity = runCatching { musicRepository.getPlaylistEntity(localPlaylistId) }.getOrNull()
             val dirId = entity?.cloudDirId ?: 0
@@ -526,7 +533,19 @@ class QQAccountRepository @Inject constructor(
                 onResult?.invoke(false)
                 return@launch
             }
+            if (!jsonParser.isLoggedIn()) {
+                onlineIds.forEach { mid ->
+                    musicRepository.enqueuePendingCloudOp(opType, "$dirId:$mid", add)
+                }
+                onResult?.invoke(false)
+                return@launch
+            }
             val ok = cloudProtocol.syncPlaylistTracks(dirId = dirId, songmids = onlineIds, add = add)
+            if (!ok) {
+                onlineIds.forEach { mid ->
+                    musicRepository.enqueuePendingCloudOp(opType, "$dirId:$mid", add)
+                }
+            }
             onResult?.invoke(ok)
         }
     }
@@ -614,9 +633,16 @@ class QQAccountRepository @Inject constructor(
     suspend fun fetchFrequentSeedSongmids(limit: Int = 5): List<String> =
         fetchFrequentEntries(limit).map { it.first.id }
 
-    /** 收藏/取消收藏歌单双向写回云端并刷新云端歌单列表。 */
+    /** 收藏/取消收藏歌单双向写回云端并刷新云端歌单列表（离线/失败自动入队补推）。 */
     fun toggleCollectOnlinePlaylist(dissId: String, save: Boolean, onResult: (Boolean) -> Unit = {}) {
+        if (dissId.isBlank()) {
+            onResult(false)
+            return
+        }
         if (!jsonParser.isLoggedIn()) {
+            scope.launch {
+                musicRepository.enqueuePendingCloudOp(PendingOpType.PLAYLIST_FAV, dissId, save)
+            }
             onResult(false)
             return
         }
@@ -624,6 +650,8 @@ class QQAccountRepository @Inject constructor(
             val ok = cloudProtocol.favPlaylistCloud(dissId, save)
             if (ok) {
                 _cloudCollectedPlaylists.value = cloudProtocol.fetchCloudCollectedPlaylists()
+            } else {
+                musicRepository.enqueuePendingCloudOp(PendingOpType.PLAYLIST_FAV, dissId, save)
             }
             onResult(ok)
         }
@@ -666,13 +694,24 @@ class QQAccountRepository @Inject constructor(
         }
     }
 
-    /** 登录态直接向云端自建歌单加歌，并同步更新已绑定的本地副本与云端歌单曲目数。 */
+    /** 登录态直接向云端自建歌单加歌，并同步更新已绑定的本地副本与云端歌单曲目数（失败/离线入队补推）。 */
     fun addSongToCloudPlaylist(
         dirId: Int,
         item: PlaylistItem,
         onDone: (Boolean) -> Unit = {},
     ) {
-        if (!jsonParser.isLoggedIn() || dirId <= 0 || item.songmid.isBlank() || item.songmid.startsWith("local_")) {
+        if (dirId <= 0 || item.songmid.isBlank() || item.songmid.startsWith("local_")) {
+            onDone(false)
+            return
+        }
+        if (!jsonParser.isLoggedIn()) {
+            scope.launch {
+                musicRepository.enqueuePendingCloudOp(
+                    PendingOpType.PLAYLIST_ADD,
+                    "$dirId:${item.songmid}",
+                    enabled = true,
+                )
+            }
             onDone(false)
             return
         }
@@ -688,6 +727,12 @@ class QQAccountRepository @Inject constructor(
                 if (refreshed.isNotEmpty()) {
                     _cloudCreatedPlaylists.value = refreshed
                 }
+            } else {
+                musicRepository.enqueuePendingCloudOp(
+                    PendingOpType.PLAYLIST_ADD,
+                    "$dirId:${item.songmid}",
+                    enabled = true,
+                )
             }
             onDone(ok)
         }
@@ -808,14 +853,26 @@ class QQAccountRepository @Inject constructor(
         }
     }
 
-    /** 添加或移除单条不喜欢项（歌曲 / 歌手 / 风格）。 */
+    /** 添加或移除单条不喜欢项（歌曲 / 歌手 / 风格；离线/失败入队补推）。 */
     fun setDislike(
         category: DislikeCategory,
         id: Long,
         dislike: Boolean,
         onResult: (Boolean) -> Unit = {},
     ) {
-        if (!jsonParser.isLoggedIn() || id <= 0L) {
+        if (id <= 0L) {
+            onResult(false)
+            return
+        }
+        if (!jsonParser.isLoggedIn()) {
+            scope.launch {
+                musicRepository.enqueuePendingCloudOp(
+                    type = PendingOpType.DISLIKE,
+                    targetId = id.toString(),
+                    enabled = dislike,
+                    payload = category.name,
+                )
+            }
             onResult(false)
             return
         }
@@ -837,6 +894,13 @@ class QQAccountRepository @Inject constructor(
                         DislikeCategory.STYLES -> cur.copy(styles = refreshed)
                     }
                 }
+            } else {
+                musicRepository.enqueuePendingCloudOp(
+                    type = PendingOpType.DISLIKE,
+                    targetId = id.toString(),
+                    enabled = dislike,
+                    payload = category.name,
+                )
             }
             onResult(ok)
         }

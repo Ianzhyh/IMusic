@@ -33,6 +33,15 @@ class QQMusicJsonParser @Inject constructor(
     private val songIdCache = ConcurrentHashMap<String, Int>()
     /** songmid → songType 映射缓存（部分单曲 type != 0，云端写红心必须传准确 songType） */
     private val songTypeCache = ConcurrentHashMap<String, Int>()
+    /** 由 [AndroidSessionProvider] 同步写入的设备匿名会话（uid, sid），避免 Hilt 循环依赖。 */
+    @Volatile
+    private var androidSessionPair: Pair<String, String>? = null
+
+    fun updateAndroidSession(uid: String, sid: String) {
+        if (uid.isNotBlank() && sid.isNotBlank()) {
+            androidSessionPair = uid to sid
+        }
+    }
 
     fun getCachedSongId(songmid: String): Int? = songIdCache[songmid]
 
@@ -166,6 +175,10 @@ class QQMusicJsonParser @Inject constructor(
         // QIMEI 只在真实取到时下发，避免伪造指纹触发服务端风控。
         qimeiProvider?.q36?.takeIf { it.isNotBlank() }?.let { put("QIMEI36", it) }
         qimeiProvider?.q16?.takeIf { it.isNotBlank() }?.let { put("QIMEI", it) }
+        androidSessionPair?.let { (uid, sid) ->
+            put("uid", uid)
+            put("sid", sid)
+        }
     }
 
     fun isLoggedIn(): Boolean {

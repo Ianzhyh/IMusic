@@ -68,21 +68,10 @@ class OutputChannelProbe @Inject constructor(
         val devices = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
         if (devices.isEmpty()) return DEFAULT_CHANNELS
 
-        // AudioDeviceInfo 不直接暴露声道数，用「类型 + 能力」推断：
-        // HDMI / USB / 线路输出可能支持多声道，听筒/扬声器/蓝牙 A2DP 按立体声处理。
+        // 优先使用 API 23+ 真实暴露的 device.channelCounts（避免把双声道 USB-C / 3.5mm 耳机误判为 12 声道）；
+        // 仅在系统驱动未上报 channelCounts 时，才对明确面向多声道功放的 HDMI/数字线路做兜底放行。
         val maxChannels = devices.maxOfOrNull { device ->
-            when (device.type) {
-                AudioDeviceInfo.TYPE_HDMI,
-                AudioDeviceInfo.TYPE_HDMI_ARC,
-                AudioDeviceInfo.TYPE_HDMI_EARC,
-                AudioDeviceInfo.TYPE_USB_DEVICE,
-                AudioDeviceInfo.TYPE_USB_HEADSET,
-                AudioDeviceInfo.TYPE_LINE_ANALOG,
-                AudioDeviceInfo.TYPE_LINE_DIGITAL,
-                -> MULTICHANNEL_CAPABLE
-
-                else -> DEFAULT_CHANNELS
-            }
+            inferDeviceChannels(device.type, device.channelCounts)
         } ?: DEFAULT_CHANNELS
 
         return maxChannels.coerceAtLeast(DEFAULT_CHANNELS)
@@ -94,5 +83,22 @@ class OutputChannelProbe @Inject constructor(
 
         /** 可能支持多声道的输出类型给一个足够放 7.1(12ch) 的上限。 */
         private const val MULTICHANNEL_CAPABLE = 12
+
+        /** 纯函数推断单个输出设备支持的最大声道数（便于纯 JVM 单元测试覆盖）。 */
+        internal fun inferDeviceChannels(deviceType: Int, reportedChannelCounts: IntArray): Int {
+            val reportedMax = reportedChannelCounts.maxOrNull()
+            if (reportedMax != null && reportedMax > 0) {
+                return reportedMax.coerceAtLeast(DEFAULT_CHANNELS)
+            }
+            return when (deviceType) {
+                AudioDeviceInfo.TYPE_HDMI,
+                AudioDeviceInfo.TYPE_HDMI_ARC,
+                AudioDeviceInfo.TYPE_HDMI_EARC,
+                AudioDeviceInfo.TYPE_LINE_DIGITAL,
+                -> MULTICHANNEL_CAPABLE
+
+                else -> DEFAULT_CHANNELS
+            }
+        }
     }
 }

@@ -32,8 +32,8 @@ class AudioQualityChannelCapabilityTest {
             "2 声道设备放 12 声道文件会出杂音",
             AudioQuality.isSupportedByOutputChannels(AudioQuality.ATMOS_71, stereo),
         )
-        assertFalse(
-            "5.1 是 6 声道，2 声道设备同样不足",
+        assertTrue(
+            "5.1(Q001) 是 6 声道 FLAC，2 声道设备可正常降混",
             AudioQuality.isSupportedByOutputChannels(AudioQuality.ATMOS, stereo),
         )
         assertTrue(AudioQuality.isSupportedByOutputChannels(AudioQuality.MASTER, stereo))
@@ -65,16 +65,48 @@ class AudioQualityChannelCapabilityTest {
         val clamped = AudioQuality.clampToDeviceCapability(AudioQuality.ATMOS_71, 2)
         assertNotEquals7Point1(clamped)
         assertTrue("夹取结果必须可播放", clamped.playable && !clamped.encrypted)
-        // 2 声道下，12 声道(7.1) 与 6 声道(5.1) 都不可用；
-        // 在 <= ATMOS_71.level(8) 的可用档里取最高 → HIRES(4)。
-        // 注意 MASTER(level 9) 比 ATMOS_71(8) 更高，不属于「降级」候选。
-        assertEquals(AudioQuality.HIRES, clamped)
+        // 2 声道下，12 声道(7.1) 不可用；5.1(Q001) 为 6 声道 FLAC 可正常降混，故落到 ATMOS(7)。
+        assertEquals(AudioQuality.ATMOS, clamped)
     }
 
     @Test
-    fun `立体声设备选 5点1 时夹到 HIRES`() {
-        // 5.1 是 6 声道，2 声道设备放不了；降到 <= level 7 的最高可用档
-        assertEquals(AudioQuality.HIRES, AudioQuality.clampToDeviceCapability(AudioQuality.ATMOS, 2))
+    fun `立体声设备选 5点1 时保留 ATMOS`() {
+        assertEquals(AudioQuality.ATMOS, AudioQuality.clampToDeviceCapability(AudioQuality.ATMOS, 2))
+    }
+
+    @Test
+    fun `OutputChannelProbe 优先使用真实上报声道且不把双声道 USB 耳机误判为 12 声道`() {
+        // USB-C 立体声耳机上报 [2] 或空数组，均应按 2 声道处理
+        assertEquals(
+            2,
+            OutputChannelProbe.inferDeviceChannels(
+                android.media.AudioDeviceInfo.TYPE_USB_HEADSET,
+                intArrayOf(2),
+            ),
+        )
+        assertEquals(
+            2,
+            OutputChannelProbe.inferDeviceChannels(
+                android.media.AudioDeviceInfo.TYPE_USB_HEADSET,
+                intArrayOf(),
+            ),
+        )
+        // 真正的多声道 USB DAC 上报 [2, 6, 8, 12] 时放行 12 声道
+        assertEquals(
+            12,
+            OutputChannelProbe.inferDeviceChannels(
+                android.media.AudioDeviceInfo.TYPE_USB_DEVICE,
+                intArrayOf(2, 6, 12),
+            ),
+        )
+        // HDMI 未上报声道数组时保守允许 12 声道
+        assertEquals(
+            12,
+            OutputChannelProbe.inferDeviceChannels(
+                android.media.AudioDeviceInfo.TYPE_HDMI,
+                intArrayOf(),
+            ),
+        )
     }
 
     @Test

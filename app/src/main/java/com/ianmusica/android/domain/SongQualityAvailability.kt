@@ -43,6 +43,7 @@ object SongQualityAvailability {
         val size128mp3: Int = 0,
         val size320mp3: Int = 0,
         val sizeFlac: Int = 0,
+        val sizeHires: Int = 0,
         val sizeDolby: Int = 0,
         val sizeDts: Int = 0,
         val sizeNew: List<Int> = emptyList(),
@@ -50,7 +51,7 @@ object SongQualityAvailability {
         /** 是否完全没有任何尺寸信息（无法判断可用档位）。 */
         val isEmpty: Boolean
             get() = size24aac <= 0 && size48aac <= 0 && size96aac <= 0 &&
-                size128mp3 <= 0 && size320mp3 <= 0 && sizeFlac <= 0 &&
+                size128mp3 <= 0 && size320mp3 <= 0 && sizeFlac <= 0 && sizeHires <= 0 &&
                 sizeDolby <= 0 && sizeDts <= 0 && sizeNew.all { it <= 0 }
 
         /** 安全读取 `size_new[index]`，越界或负值返回 0。 */
@@ -77,6 +78,7 @@ object SongQualityAvailability {
         addIf(sizes.size128mp3 > 0, AudioQuality.HIGH)
         addIf(sizes.size320mp3 > 0, AudioQuality.VERY_HIGH)
         addIf(sizes.sizeFlac > 0, AudioQuality.LOSSLESS)
+        addIf(sizes.sizeHires > 0 || sizes.new(1) > 0, AudioQuality.HIRES)
         addIf(sizes.sizeDolby > 0, AudioQuality.ATMOS_DB)
         addIf(sizes.sizeDts > 0 || sizes.new(9) > 0, AudioQuality.DTS_X)
 

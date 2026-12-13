@@ -1,4 +1,4 @@
-﻿package com.ianmusica.android.network
+package com.ianmusica.android.network
 
 import android.util.Log
 import com.ianmusica.android.domain.AlbumArtistRepository

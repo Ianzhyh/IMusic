@@ -52,7 +52,7 @@ class QqLoginDataSourceImpl @Inject constructor(
         cv = cv,
     ).apply {
         put("ct", ct)
-        if (ct == 11) put("v", QimeiProvider.APP_VERSION_CODE)
+        put("v", QimeiProvider.APP_VERSION_CODE)
         put("format", "json")
     }
 

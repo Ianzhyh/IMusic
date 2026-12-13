@@ -106,6 +106,22 @@ class MusicuClientTest {
         assertEquals("PLAIN", MusicuClient.Channel.PLAIN.name)
     }
 
+    @Test
+    fun `CancellationException 必须直接透传而不被重试循环吞掉`() = kotlinx.coroutines.test.runTest {
+        val transport = mockk<HttpTransport>(relaxed = true)
+        io.mockk.coEvery { transport.postSignedMusicu(any()) } throws
+            kotlinx.coroutines.CancellationException("cancelled")
+        val client = MusicuClient(transport = transport, qimeiProvider = null)
+        var caughtCancel = false
+        try {
+            client.post(JSONObject(), channel = MusicuClient.Channel.SIGNED, tier = MusicuClient.TimeoutTier.READ)
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            caughtCancel = true
+        }
+        assertTrue("CancellationException 必须透传", caughtCancel)
+        io.mockk.coVerify(exactly = 1) { transport.postSignedMusicu(any()) }
+    }
+
     private fun newClient(): MusicuClient =
         MusicuClient(transport = mockk(relaxed = true), qimeiProvider = mockk(relaxed = true))
 }

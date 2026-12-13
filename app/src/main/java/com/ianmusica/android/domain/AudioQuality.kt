@@ -152,12 +152,14 @@ enum class AudioQuality(
          * 跳过加密档的原因：加密档需要解密密钥才能播，播放失败时继续往下降级
          * 必须落到能直接播的格式，否则降级链会卡在解不出来的文件上。
          */
-        fun nextLowerQuality(current: AudioQuality): AudioQuality? =
-            ALL_QUALITIES_DESC.firstOrNull {
+        fun nextLowerQuality(current: AudioQuality): AudioQuality? {
+            if (current == OGG_640) return LOSSLESS
+            return ALL_QUALITIES_DESC.firstOrNull {
                 it.level < current.level &&
                     it.playable &&
                     !it.encrypted
             }
+        }
 
         /**
          * 把任意档位归一到「当前播放器能放」的档位。
@@ -194,7 +196,9 @@ enum class AudioQuality(
         ): Boolean {
             if (quality.encrypted) return false
             if (!quality.playable) return false
-            if (quality.channels <= 0) return true
+            // 仅 >6 声道的空间音频（实测 7.1 Q003 为 12 声道 Ogg Vorbis，12→2 降混出杂音）
+            // 需严格匹配设备声道能力；5.1 Q001 为常规 6 声道 FLAC，立体声设备可正常降混。
+            if (quality.channels <= 6) return true
             return deviceOutputChannels >= quality.channels
         }
 

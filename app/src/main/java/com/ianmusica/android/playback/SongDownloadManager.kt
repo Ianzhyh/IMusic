@@ -177,20 +177,24 @@ class SongDownloadManager @Inject constructor(
         val localBytes = if (tmpFile.exists()) tmpFile.length() else 0L
         val validators = readValidators(song.id)
 
-        val remote = probeRemote(client, url)
-        val decision = DownloadResume.decide(
-            local = DownloadResume.LocalState(bytesOnDisk = localBytes, validators = validators),
-            remote = remote.validators,
-            rangeSupported = remote.rangeSupported,
-        )
-
-        val startOffset: Long
-        when (decision) {
-            is DownloadResume.Decision.Restart -> {
-                runCatching { if (tmpFile.exists()) tmpFile.delete() }
-                startOffset = 0L
+        val startOffset: Long = if (localBytes <= 0L) {
+            // 全新下载无需先发一次 HEAD 探测，直接走 GET 拿正文与响应头里的 ETag/Last-Modified。
+            0L
+        } else {
+            val remote = probeRemote(client, url)
+            when (
+                val decision = DownloadResume.decide(
+                    local = DownloadResume.LocalState(bytesOnDisk = localBytes, validators = validators),
+                    remote = remote.validators,
+                    rangeSupported = remote.rangeSupported,
+                )
+            ) {
+                is DownloadResume.Decision.Restart -> {
+                    runCatching { if (tmpFile.exists()) tmpFile.delete() }
+                    0L
+                }
+                is DownloadResume.Decision.Resume -> decision.offset
             }
-            is DownloadResume.Decision.Resume -> startOffset = decision.offset
         }
 
         val requestBuilder = Request.Builder().url(url)

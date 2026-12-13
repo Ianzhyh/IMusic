@@ -82,6 +82,7 @@ class AndroidSessionProvider @Inject constructor(
         val savedAt = prefs.getLong(KEY_SAVED_AT, 0L)
         if (uid.isNotEmpty() && sid.isNotEmpty() && savedAt > 0L) {
             cached = AndroidSession(uid, sid, savedAt)
+            jsonParser.updateAndroidSession(uid, sid)
         }
         scope.launch { ensure() }
     }
@@ -116,6 +117,8 @@ class AndroidSessionProvider @Inject constructor(
 
     private suspend fun fetch(stale: AndroidSession?, caller: Int): AndroidSession =
         withContext(Dispatchers.IO) {
+            // 与上游 android_session.py:131 一致：冷启动先等待 QIMEI 刷新，避免无指纹发 GetSession。
+            runCatching { qimeiProvider.refreshIfNeeded() }
             val device = qimeiProvider.device
             val body = JSONObject().apply {
                 put(
@@ -181,6 +184,7 @@ class AndroidSessionProvider @Inject constructor(
             val savedAt = System.currentTimeMillis() / 1000L
             AndroidSession(uid, sid, savedAt).also {
                 cached = it
+                jsonParser.updateAndroidSession(uid, sid)
                 prefs.edit()
                     .putString(KEY_UID, uid)
                     .putString(KEY_SID, sid)

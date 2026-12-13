@@ -33,6 +33,17 @@ class HttpTransport @Inject constructor(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
         /**
+         * 仅允许向 QQ 音乐官方域注入用户 Cookie 与 Referer，严禁在第三方回退源（如 vkeys / tang）泄露登录凭据。
+         */
+        internal fun isQqCredentialHost(host: String): Boolean {
+            val normalized = host.trim().lowercase()
+            return normalized == "qq.com" ||
+                normalized.endsWith(".qq.com") ||
+                normalized == "tencentmusic.com" ||
+                normalized.endsWith(".tencentmusic.com")
+        }
+
+        /**
          * 规范化 QQ 音乐 Cookie：确保同时携带 `uin`/`qqmusic_uin` 与 `qm_keyst`/`qqmusic_key`，
          * 避免扫码/手机/微信登录某单一键名缺失导致 `musics.fcg` 写接口静默拒签。
          */
@@ -80,13 +91,14 @@ class HttpTransport @Inject constructor(
             .addInterceptor { chain ->
                 val orig = chain.request()
                 val requestBuilder = orig.newBuilder()
-                if (orig.header("Referer") == null) {
+                val allowQqCredentials = isQqCredentialHost(orig.url.host)
+                if (orig.header("Referer") == null && allowQqCredentials) {
                     requestBuilder.addHeader("Referer", "https://y.qq.com/")
                 }
                 if (orig.header("User-Agent") == null) {
                     requestBuilder.addHeader("User-Agent", USER_AGENT)
                 }
-                if (orig.header("Cookie") == null) {
+                if (orig.header("Cookie") == null && allowQqCredentials) {
                     val normalizedCookie = normalizeQqCookie(appPreferences.cookieStateFlow.value)
                     if (normalizedCookie.isNotEmpty()) {
                         requestBuilder.addHeader("Cookie", normalizedCookie)
@@ -115,7 +127,14 @@ class HttpTransport @Inject constructor(
      * 通过 QQ 音乐官方 `musics.fcg`（`encoding=ag-1` AES-GCM 加密 + `zzc` 签名 + `Origin: https://y.qq.com`）
      * 发送请求并解掩码返回 JSON；若 `ag-1` 通道异常则自动降级到普通 `musicu.fcg`。
      */
-    suspend fun postSignedMusicu(payload: JSONObject): JSONObject = withContext(Dispatchers.IO) {
+    suspend fun postSignedMusicu(payload: JSONObject): JSONObject =
+        postSignedMusicu(payload, okHttpClient, emptyMap())
+
+    suspend fun postSignedMusicu(
+        payload: JSONObject,
+        client: OkHttpClient,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): JSONObject = withContext(Dispatchers.IO) {
         val bodyStr = payload.toString()
         runCatching {
             val signedUrl = QQMusicAg1Crypto.buildSignedUrl(bodyStr)
@@ -127,8 +146,9 @@ class HttpTransport @Inject constructor(
                 .header("Accept", "application/octet-stream")
                 .header("Origin", "https://y.qq.com")
                 .header("Referer", "https://y.qq.com/")
+                .apply { extraHeaders.forEach { (k, v) -> header(k, v) } }
                 .build()
-            okHttpClient.newCall(req).execute().use { resp ->
+            client.newCall(req).execute().use { resp ->
                 val rawBytes = resp.body?.bytes() ?: ByteArray(0)
                 if (resp.isSuccessful && rawBytes.isNotEmpty()) {
                     val decoded = QQMusicAg1Crypto.decodeAg1Response(rawBytes)
@@ -139,6 +159,7 @@ class HttpTransport @Inject constructor(
                 Log.w(TAG, "postSignedMusicu ag-1 decode failed: http=${resp.code}, bytes=${rawBytes.size}")
             }
         }.onFailure { err ->
+            if (err is kotlinx.coroutines.CancellationException) throw err
             Log.w(TAG, "postSignedMusicu ag-1 error, falling back to musicu.fcg", err)
         }
 
@@ -150,8 +171,9 @@ class HttpTransport @Inject constructor(
             .header("Accept", "application/json")
             .header("Origin", "https://y.qq.com")
             .header("Referer", "https://y.qq.com/")
+            .apply { extraHeaders.forEach { (k, v) -> header(k, v) } }
             .build()
-        okHttpClient.newCall(fallbackReq).execute().use { resp ->
+        client.newCall(fallbackReq).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
             if (raw.isBlank()) JSONObject() else JSONObject(raw)
         }

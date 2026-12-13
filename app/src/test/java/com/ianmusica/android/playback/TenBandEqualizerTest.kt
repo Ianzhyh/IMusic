@@ -233,4 +233,56 @@ class TenBandEqualizerTest {
         assertTrue(config.enabled)
         assertEquals(EqPreset.BASS_BOOST, config.preset)
     }
+
+    @Test
+    fun `实时调节频段增益时不清空延迟线避免波形跳变爆音`() {
+        val state = EqualizerState()
+        state.update(
+            AudioEffectSettings(
+                enabled = true,
+                preset = EqPreset.CUSTOM,
+                customBandGainsDb = listOf(4f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f),
+            ),
+        )
+        val processor = TenBandEqualizerProcessor(state)
+        processor.configure(
+            androidx.media3.common.audio.AudioProcessor.AudioFormat(
+                44_100,
+                1,
+                androidx.media3.common.C.ENCODING_PCM_FLOAT,
+            ),
+        )
+        processor.flush()
+
+        // 喂一段直流/低频正弦稳态信号，使 biquad 延迟线充入状态
+        fun feedBlock(startIdx: Int, count: Int): FloatArray {
+            val buf = java.nio.ByteBuffer.allocate(count * 4).order(java.nio.ByteOrder.nativeOrder())
+            for (i in 0 until count) {
+                val sample = (0.4 * sin(2.0 * Math.PI * 60.0 * (startIdx + i) / 44_100.0)).toFloat()
+                buf.putFloat(sample)
+            }
+            buf.flip()
+            processor.queueInput(buf)
+            val out = processor.output
+            val result = FloatArray(out.remaining() / 4)
+            for (i in result.indices) result[i] = out.float
+            return result
+        }
+
+        val first = feedBlock(0, 512)
+        // 微调 31Hz 增益 4dB -> 4.5dB（模拟拖动滑块）
+        state.update(
+            AudioEffectSettings(
+                enabled = true,
+                preset = EqPreset.CUSTOM,
+                customBandGainsDb = listOf(4.5f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f),
+            ),
+        )
+        val second = feedBlock(512, 64)
+        val discontinuity = abs(second.first() - first.last())
+        assertTrue(
+            "微调滑块首样本不应因清零延迟线产生大跳变，实际跳变=$discontinuity",
+            discontinuity < 0.08f,
+        )
+    }
 }

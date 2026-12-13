@@ -132,6 +132,8 @@ data class PlaySingleSongFile(
     val size96ogg: Int = 0,
     @SerializedName("size_flac")
     val sizeFlac: Int = 0,
+    @SerializedName("size_hires")
+    val sizeHires: Int = 0,
     @SerializedName("size_dolby")
     val sizeDolby: Int = 0,
     @SerializedName("size_dts")
@@ -150,6 +152,7 @@ data class PlaySingleSongFile(
             size128mp3 = size128mp3,
             size320mp3 = size320mp3,
             sizeFlac = sizeFlac,
+            sizeHires = sizeHires,
             sizeDolby = sizeDolby,
             sizeDts = sizeDts,
             sizeNew = sizeNew,

@@ -78,6 +78,19 @@ class SongQualityAvailabilityTest {
     }
 
     @Test
+    fun `sizeHires 或 size_new 1 均可正确解锁 HIRES 档位`() {
+        val byField = SongQualityAvailability.availableQualities(
+            SongQualityAvailability.FileSizes(sizeHires = 45_000_000),
+        )
+        assertTrue("size_hires > 0 必须包含 HIRES", AudioQuality.HIRES in byField)
+
+        val byNew1 = SongQualityAvailability.availableQualities(
+            sizes(new = listOf(0, 19_407_042)),
+        )
+        assertTrue("size_new[1] > 0 必须包含 HIRES", AudioQuality.HIRES in byNew1)
+    }
+
+    @Test
     fun `size_new 各索引映射到对应臻品档位`() {
         val available = SongQualityAvailability.availableQualities(
             sizes(

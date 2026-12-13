@@ -32,8 +32,28 @@ class SheetMusicProtocolParseTest {
         assertEquals("七里香-周杰伦〖数字简谱〗", s.scoreName)
         assertEquals("吉他谱", s.instrumentType)
         assertEquals("用户上传", s.scoreType)
-        assertEquals("http://p/1.jpg", s.previewUrl)
+        assertEquals("https://p/1.jpg", s.previewUrl)
         assertEquals(3, s.pageCount)
+    }
+
+    @Test
+    fun `parseSheets 对齐上游真实 strInsType_strScoreType_coverURL 且升级 picURLs 为 HTTPS`() {
+        val data = JSONObject(
+            """
+            {"result":[
+              {"scoreMID":"sm9","scoreName":"晴天","strInsType":"钢琴谱","strScoreType":"虫虫钢琴",
+               "coverURL":"http://y.gtimg.cn/cover.jpg",
+               "picURLs":["http://y.gtimg.cn/p1.png","https://y.gtimg.cn/p2.png"],
+               "pageNum":2}
+            ]}
+            """.trimIndent(),
+        )
+        val s = protocol.parseSheets(data).single()
+        assertEquals("钢琴谱", s.instrumentType)
+        assertEquals("虫虫钢琴", s.scoreType)
+        assertEquals("https://y.gtimg.cn/cover.jpg", s.previewUrl)
+        assertEquals(listOf("https://y.gtimg.cn/p1.png", "https://y.gtimg.cn/p2.png"), s.pictureUrls)
+        assertEquals("h5", SheetMusicProtocol.h5Comm().getString("platform"))
     }
 
     @Test

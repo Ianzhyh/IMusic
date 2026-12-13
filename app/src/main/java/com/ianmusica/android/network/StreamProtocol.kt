@@ -121,6 +121,7 @@ class StreamProtocol @Inject constructor(
                 size128mp3 = file.optInt("size_128mp3", 0),
                 size320mp3 = file.optInt("size_320mp3", 0),
                 sizeFlac = file.optInt("size_flac", 0),
+                sizeHires = file.optInt("size_hires", 0),
                 sizeDolby = file.optInt("size_dolby", 0),
                 sizeDts = file.optInt("size_dts", 0),
                 sizeNew = if (newArr == null) emptyList() else (0 until newArr.length()).map { newArr.optInt(it, 0) },
@@ -142,6 +143,7 @@ class StreamProtocol @Inject constructor(
             size128mp3 = maxOf(a.size128mp3, b.size128mp3),
             size320mp3 = maxOf(a.size320mp3, b.size320mp3),
             sizeFlac = maxOf(a.sizeFlac, b.sizeFlac),
+            sizeHires = maxOf(a.sizeHires, b.sizeHires),
             sizeDolby = maxOf(a.sizeDolby, b.sizeDolby),
             sizeDts = maxOf(a.sizeDts, b.sizeDts),
             sizeNew = (0 until maxLen).map { i -> maxOf(a.new(i), b.new(i)) },
@@ -209,7 +211,7 @@ class StreamProtocol @Inject constructor(
         val allQualities = AudioQuality.ALL_QUALITIES_DESC
         // 只在「非加密」档位里按 level 过滤：加密格式需要本地解密才能播，
         // 混进来会让服务端返回 .mflac 直链，ExoPlayer 直接解不出声。
-        val qualityList = allQualities.filter { !it.encrypted && it.level <= effectiveQuality.level }
+        val qualityList = allQualities.filter { it.playable && !it.encrypted && it.level <= effectiveQuality.level }
 
         val songmidArr = JSONArray()
         val filenameArr = JSONArray()

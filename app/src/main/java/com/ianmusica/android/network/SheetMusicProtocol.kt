@@ -33,14 +33,15 @@ class SheetMusicProtocol @Inject constructor(
         /** 上游「没有曲谱」的业务码，属正常空结果。 */
         private const val CODE_NO_SHEET = 10007
 
-        /** 虫虫钢琴通道专用的 H5 公参。 */
-        private fun h5Comm(): JSONObject = JSONObject().apply {
+        /** 虫虫钢琴与曲谱通道专用的 H5 公参（对齐 `QQMusicApi/modules/song.py:524`）。 */
+        internal fun h5Comm(): JSONObject = JSONObject().apply {
             put("g_tk", 5381)
             put("uin", "")
             put("format", "json")
             put("inCharset", "utf-8")
             put("outCharset", "utf-8")
             put("notice", 0)
+            put("platform", "h5")
             put("needNewCode", 1)
         }
     }
@@ -135,16 +136,14 @@ class SheetMusicProtocol @Inject constructor(
                 SheetMusic(
                     scoreMid = scoreMid,
                     scoreName = name,
-                    // 只取「展示文案」字段。上游 `insType` / `scoreType` 是数字 ID
-                    // （实测返回 "3"、"5"），兜底到它们会让界面显示一个裸数字。
-                    instrumentType = firstNonBlank(item, "insTypeText", "ins_type_text", "instrument", "insName"),
-                    scoreType = firstNonBlank(item, "scoreTypeText", "score_type_text", "typeName"),
-                    // 谱面图片列表：曲谱的**实际内容**（上游 `picURLs`）。
-                    // 之前只取 picUrl（封面），所以曲谱页只有标题、没有谱可看。
-                    pictureUrls = stringList(item, "picURLs", "pic_urls", "picUrls"),
-                    detailUrl = firstNonBlank(item, "url", "detailUrl", "detail_url"),
-                    sheetFileUrl = firstNonBlank(item, "sheetFile", "sheet_file", "fileUrl"),
-                    previewUrl = firstNonBlank(item, "picUrl", "pic_url", "bigPic"),
+                    // 对齐 `QQMusicApi/models/song.py:305-320`：真实字段名为 strInsType / strScoreType / coverURL
+                    instrumentType = firstNonBlank(item, "strInsType", "insTypeText", "ins_type_text", "instrument", "insName"),
+                    scoreType = firstNonBlank(item, "strScoreType", "scoreTypeText", "score_type_text", "typeName"),
+                    // 谱面图片列表（picURLs）统一升 HTTPS，避免 cleartextTrafficPermitted=false 拦截谱面加载
+                    pictureUrls = stringList(item, "picURLs", "pic_urls", "picUrls").map(::upgradeHttps),
+                    detailUrl = upgradeHttps(firstNonBlank(item, "url", "detailUrl", "detail_url")),
+                    sheetFileUrl = upgradeHttps(firstNonBlank(item, "sheetFile", "sheet_file", "fileUrl")),
+                    previewUrl = upgradeHttps(firstNonBlank(item, "coverURL", "coverUrl", "picUrl", "pic_url", "bigPic")),
                     pageCount = firstInt(item, "pageNum", "page_num", "pages", "pageCount"),
                     tonality = firstNonBlank(item, "tonality", "tone", "key"),
                     version = firstNonBlank(item, "version", "subName", "sub_name"),
@@ -168,6 +167,9 @@ class SheetMusicProtocol @Inject constructor(
         }
         return emptyList()
     }
+
+    private fun upgradeHttps(url: String): String =
+        if (url.startsWith("http://")) "https://" + url.removePrefix("http://") else url
 
     private fun firstNonBlank(raw: JSONObject, vararg keys: String): String {
         for (key in keys) {

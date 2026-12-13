@@ -105,7 +105,46 @@ class MvProtocolParseTest {
         assertEquals(listOf("v1", "v2"), list.map { it.vid })
         assertEquals("简介A", list[0].description)
         assertEquals("UP-B", list[1].uploaderNick)
-        assertEquals("http://h/b.jpg", list[1].uploaderAvatarUrl)
+        assertEquals("https://h/b.jpg", list[1].uploaderAvatarUrl)
+    }
+
+    @Test
+    fun `parseMvDetail 解析上游真实 vid Map 结构并升级封面为 HTTPS`() {
+        val data = JSONObject(
+            """
+            {
+              "v2":{"vid":"v2","name":"稻香","cover_pic":"http://y.gtimg.cn/mv2.jpg","uploader_headurl":"http://y.gtimg.cn/u2.jpg"},
+              "v1":{"name":"七里香","cover_pic":"http://y.gtimg.cn/mv1.jpg","desc":"经典"}
+            }
+            """.trimIndent(),
+        )
+        val list = protocol.parseMvDetail(data, listOf("v1", "v2"))
+        assertEquals(listOf("v1", "v2"), list.map { it.vid })
+        assertEquals("https://y.gtimg.cn/mv1.jpg", list[0].coverUrl)
+        assertEquals("https://y.gtimg.cn/u2.jpg", list[1].uploaderAvatarUrl)
+    }
+
+    @Test
+    fun `parseMvStreamUrls 解析上游真实 mp4 数组与 freeflow_url 字符串数组并按清晰度降序`() {
+        val data = JSONObject(
+            """
+            {
+              "v001":{
+                "mp4":[
+                  {"code":2000,"filetype":60,"freeflow_url":["http://bad.example/4k.mp4"]},
+                  {"code":0,"filetype":30,"freeflow_url":["http://cdn.qq.com/720.mp4"]},
+                  {"code":0,"filetype":40,"freeflow_url":[],"url":["http://cdn.qq.com/1080.mp4"]}
+                ],
+                "hls":[]
+              }
+            }
+            """.trimIndent(),
+        )
+        val urls = protocol.parseMvStreamUrls(data, "v001")!!
+        assertEquals(listOf("https://cdn.qq.com/1080.mp4", "https://cdn.qq.com/720.mp4"), urls.urls)
+        assertEquals(listOf("1080P", "720P"), urls.qualities)
+        assertEquals("https://cdn.qq.com/1080.mp4", urls.primaryUrl)
+        assertEquals("1080P", urls.primaryQuality)
     }
 
     @Test

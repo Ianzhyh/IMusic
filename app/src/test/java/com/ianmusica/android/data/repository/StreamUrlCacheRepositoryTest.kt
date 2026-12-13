@@ -312,4 +312,26 @@ class StreamUrlCacheRepositoryTest {
         assertEquals(AudioQuality.MASTER, repo.getActualQuality("song_master"))
         advanceUntilIdle()
     }
+
+    @Test
+    fun `getStreamUrl - 降级曲目同时按偏好键与实际键落盘避免重播 100 穿透缓存`() = runTest {
+        val dao = mockk<MusicDao>(relaxed = true)
+        val streamProtocol = mockk<StreamProtocol>(relaxed = true)
+        val prefs = mockk<AppPreferences>(relaxed = true)
+        every { prefs.audioQualityStateFlow } returns MutableStateFlow("master")
+        val repo = StreamUrlCacheRepository(dao, streamProtocol, prefs, this)
+
+        coEvery { dao.getStreamUrlCache("song_deg", "mid_deg", "master") } returns null
+        coEvery { streamProtocol.getStreamUrl("song_deg", "mid_deg") } returns
+            StreamResult("https://ws.stream.qqmusic.qq.com/F000001deg.flac?vkey=99", AudioQuality.LOSSLESS)
+
+        val inserted = mutableListOf<StreamUrlCache>()
+        coEvery { dao.insertStreamUrl(capture(inserted)) } returns Unit
+
+        val url = repo.getStreamUrl("song_deg", "mid_deg")
+        assertEquals("https://ws.stream.qqmusic.qq.com/F000001deg.flac?vkey=99", url)
+        assertEquals(AudioQuality.LOSSLESS, repo.getActualQuality("song_deg"))
+        assertEquals(setOf("lossless", "master"), inserted.map { it.quality }.toSet())
+        advanceUntilIdle()
+    }
 }

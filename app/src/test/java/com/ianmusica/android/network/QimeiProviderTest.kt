@@ -197,6 +197,38 @@ class QimeiProviderTest {
     }
 
     @Test
+    fun `buildQimeiRequestBody 传入非整秒毫秒时 sign 仍按 ts_seconds 乘 1000 计算`() {
+        val body = QimeiProvider.buildQimeiRequestBody(
+            device = sampleDevice(),
+            cryptKey = "0123456789abcdef",
+            nonce = "fedcba9876543210",
+            timestampMs = 1_700_000_000_789L,
+            beaconId = "fixed-beacon",
+        )
+        val params = body.getJSONObject("qimeiParams")
+        assertEquals("1700000000", params.getString("time"))
+        val expected = QimeiProvider.md5(
+            params.getString("key"),
+            params.getString("params"),
+            "1700000000000",
+            "fedcba9876543210",
+            "ZdJqM15EeO2zWc08",
+            """{"appKey":"0AND0HD6FE4HY80F"}""",
+        )
+        assertEquals("非零毫秒尾部必须截断到整秒再乘 1000 签名", expected, params.getString("sign"))
+    }
+
+    @Test
+    fun `HttpTransport 仅允许向 QQ 官方域附带 Cookie 凭据`() {
+        assertTrue(HttpTransport.isQqCredentialHost("u.y.qq.com"))
+        assertTrue(HttpTransport.isQqCredentialHost("aqqmusic.tc.qq.com"))
+        assertTrue(HttpTransport.isQqCredentialHost("stream.tencentmusic.com"))
+        assertFalse(HttpTransport.isQqCredentialHost("api.vkeys.cn"))
+        assertFalse(HttpTransport.isQqCredentialHost("evil-qq.com"))
+        assertFalse(HttpTransport.isQqCredentialHost("s01s.cn"))
+    }
+
+    @Test
     fun `buildQimeiRequestBody 同输入可复现（beaconId 固定时）`() {
         val args = arrayOf("0123456789abcdef", "fedcba9876543210")
         val a = QimeiProvider.buildQimeiRequestBody(sampleDevice(), args[0], args[1], 1_700_000_000_000L, "b")

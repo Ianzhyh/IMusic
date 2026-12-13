@@ -76,6 +76,8 @@ class AudioQualityTest {
         assertEquals(AudioQuality.MASTER, AudioQuality.nextLowerQuality(AudioQuality.VINYL))
         // 从 LOSSLESS_ENC(3) 下降：跳过同级 OGG_640_ENC(3) 与 LOSSLESS(3) → VERY_HIGH(2)
         assertEquals(AudioQuality.VERY_HIGH, AudioQuality.nextLowerQuality(AudioQuality.LOSSLESS_ENC))
+        // 从 OGG_640(3) 下降应先落到 LOSSLESS(FLAC)，而非直接跳过无损掉到 320k MP3
+        assertEquals(AudioQuality.LOSSLESS, AudioQuality.nextLowerQuality(AudioQuality.OGG_640))
         // 最低档 LOW 没有更低档
         assertNull(AudioQuality.nextLowerQuality(AudioQuality.LOW))
         // 全链不得出现加密档或不可播放档（从第一个**可播放**的高档起算）

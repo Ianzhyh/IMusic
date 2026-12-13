@@ -1,12 +1,14 @@
 ﻿package com.ianmusica.android.network
 
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
@@ -105,13 +107,25 @@ class MusicuClient @Inject constructor(
 
     private val semaphore = Semaphore(DEFAULT_MAX_CONCURRENCY)
 
+    /** 按三档超时懒缓存派生 OkHttpClient（共享底层连接池，避免每次请求 newBuilder().build()）。 */
+    private val clientsByTier: Map<TimeoutTier, OkHttpClient> by lazy {
+        TimeoutTier.entries.associateWith { tier ->
+            transport.okHttpClient.newBuilder()
+                .connectTimeout(tier.connectSeconds.toLong(), java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(tier.readSeconds.toLong(), java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+        }
+    }
+
+    private fun clientFor(tier: TimeoutTier): OkHttpClient = clientsByTier[tier] ?: transport.okHttpClient
+
     /**
      * 发送一次 CGI 请求并返回解析后的 JSON。
      *
      * @param payload 完整请求体（含 `comm` 与 `req_*`）
      * @param channel 通道，默认走签名通道
      * @param tier 超时档位
-     * @param maxRetries 重试次数；传 0 表示不重试（幂等性不确定的写操作）
+     * @param maxRetries 重试次数；`TimeoutTier.WRITE` 默认为 0 避免非幂等写操作重复提交
      * @param extraHeaders 额外请求头（极少使用）
      *
      * @throws MusicuException 传输失败、HTTP 非 2xx、响应非 JSON
@@ -120,7 +134,7 @@ class MusicuClient @Inject constructor(
         payload: JSONObject,
         channel: Channel = Channel.SIGNED,
         tier: TimeoutTier = TimeoutTier.READ,
-        maxRetries: Int = DEFAULT_MAX_RETRIES,
+        maxRetries: Int = if (tier == TimeoutTier.WRITE) 0 else DEFAULT_MAX_RETRIES,
         extraHeaders: Map<String, String> = emptyMap(),
     ): JSONObject = semaphore.withPermit {
         withContext(Dispatchers.IO) {
@@ -129,6 +143,8 @@ class MusicuClient @Inject constructor(
             while (attempt <= maxRetries) {
                 try {
                     return@withContext executeOnce(payload, channel, tier, extraHeaders)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: MusicuException) {
                     lastError = e
                     if (e.isClientError || attempt == maxRetries) break
@@ -203,9 +219,20 @@ class MusicuClient @Inject constructor(
         // 这里只在它外面加重试、并发闸门与错误分级，不重复实现协议。
         if (channel == Channel.SIGNED) {
             return try {
-                transport.postSignedMusicu(payload).also {
+                val signedResult = if (tier == TimeoutTier.READ && extraHeaders.isEmpty()) {
+                    transport.postSignedMusicu(payload)
+                } else {
+                    transport.postSignedMusicu(
+                        payload = payload,
+                        client = clientFor(tier),
+                        extraHeaders = extraHeaders,
+                    )
+                }
+                signedResult.also {
                     if (it.length() == 0) throw MusicuException("签名通道返回空对象", channel, 1)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: MusicuException) {
                 throw e
             } catch (e: IOException) {
@@ -214,6 +241,7 @@ class MusicuClient @Inject constructor(
                 throw MusicuException("签名通道失败: ${e.message}", channel, 1, cause = e)
             }
         }
+        val client = clientFor(tier)
 
         val bodyStr = payload.toString()
         val request = Request.Builder()
@@ -230,11 +258,6 @@ class MusicuClient @Inject constructor(
         } else {
             request.newBuilder().apply { extraHeaders.forEach { (k, v) -> header(k, v) } }.build()
         }
-
-        val client = transport.okHttpClient.newBuilder()
-            .connectTimeout(tier.connectSeconds.toLong(), java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(tier.readSeconds.toLong(), java.util.concurrent.TimeUnit.SECONDS)
-            .build()
 
         val response = try {
             client.newCall(finalRequest).execute()

@@ -104,19 +104,30 @@ class StreamUrlCacheRepository @Inject constructor(
             availableQualitiesBySongmid[songmid] = result.availableQualities
             _availableQualityUpdates.tryEmit(songmid to result.availableQualities)
             if (url != null) {
+                val now = System.currentTimeMillis()
                 dao.insertStreamUrl(
                     StreamUrlCache(
                         songmid = songmid,
                         mediaMid = effectiveMediaMid,
                         url = url,
-                        // 必须用**实际命中**的档位做 key，不能用用户偏好。
-                        // 否则用户选了 atmos_71 但只拿到 RS01(Hi-Res) 时，会把
-                        // Hi-Res 的地址存进 atmos_71 行 —— 之后读缓存就会
-                        // 把 Hi-Res 当成 7.1 播放/显示，档位与文件彻底错位。
                         quality = actualQuality.prefKey,
-                        fetchedAt = System.currentTimeMillis()
+                        fetchedAt = now
                     )
                 )
+                // 当用户偏好高于本曲最高可用档（例如偏好 master 但本曲最高 lossless）时，
+                // 同步写入一条请求偏好键索引，避免每次重播 100% 穿透缓存重发 3 次网络请求；
+                // 命中后仍由 AudioQuality.fromStreamUrl(url) 还原真实音质铭牌，绝不误标高档位。
+                if (maxQualityOverride == null && cacheQualityKey != actualQuality.prefKey) {
+                    dao.insertStreamUrl(
+                        StreamUrlCache(
+                            songmid = songmid,
+                            mediaMid = effectiveMediaMid,
+                            url = url,
+                            quality = cacheQualityKey,
+                            fetchedAt = now
+                        )
+                    )
+                }
             }
         } else {
             // 缓存命中：优先从缓存流地址文件名前缀解析真实落盘音质，再回退到 prefKey 映射

@@ -55,7 +55,6 @@ class PlayDurationTracker @Inject constructor(
     )
 
     private var session: Session? = null
-    private var reportJob: Job? = null
 
     /** 开始（或切换到）一首新歌。上报上一首的收听时长。 */
     fun start(songmid: String, audioTimeMs: Long, singerId: Long = 0L, coSinger: String = "") {
@@ -101,16 +100,19 @@ class PlayDurationTracker @Inject constructor(
             Log.i(TAG, "skip ${current.songmid}: played ${playSeconds}s < $MIN_REPORT_SECONDS s")
             return
         }
-        // vkey 有效期短，延迟一点上报避免与取流请求抢同一个缓存窗口
-        reportJob?.cancel()
-        reportJob = scope.launch {
+        // 独立协程发出上报，避免快速切歌时取消上一首的在途上报；
+        // 且在短暂延迟后二次回查 songId，解决首播曲目 start() 时 StreamProtocol 尚未写入缓存的问题。
+        scope.launch {
             delay(300)
+            val resolvedSongId = current.songId.takeIf { it > 0L }
+                ?: jsonParser.getCachedSongId(current.songmid)?.toLong()
+                ?: 0L
             val vkey = streamProtocol.cachedVkey(current.songmid)
             // uid 来自官方匿名会话：上报网关用它关联本次播放，缺它会变成无归属流水。
             val sessionUid = runCatching { sessionProvider.ensure()?.uid.orEmpty() }.getOrDefault("")
             val ok = reporter.report(
                 songmid = current.songmid,
-                songId = current.songId,
+                songId = resolvedSongId,
                 audioTimeMs = current.audioTimeMs,
                 playSeconds = playSeconds,
                 vkey = vkey,
@@ -121,7 +123,7 @@ class PlayDurationTracker @Inject constructor(
             Log.i(
                 TAG,
                 "reported ${current.songmid} ${playSeconds}s ok=$ok " +
-                    "vkeyBlank=${vkey.isBlank()} uidBlank=${sessionUid.isBlank()}",
+                    "songId=$resolvedSongId vkeyBlank=${vkey.isBlank()} uidBlank=${sessionUid.isBlank()}",
             )
         }
     }
