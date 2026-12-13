@@ -121,6 +121,7 @@ class LyricSettingsTest {
         assertEquals(PlayerBackgroundStyle.AMBIENT, PlayerBackgroundStyle.fromKey("ambient"))
         assertEquals(PlayerBackgroundStyle.COVER_BLUR, PlayerBackgroundStyle.fromKey("cover_blur"))
         assertEquals(PlayerBackgroundStyle.AURORA, PlayerBackgroundStyle.fromKey("aurora"))
+        assertEquals(PlayerBackgroundStyle.DYNAMIC_COVER, PlayerBackgroundStyle.fromKey("dynamic_cover"))
     }
 
     @Test

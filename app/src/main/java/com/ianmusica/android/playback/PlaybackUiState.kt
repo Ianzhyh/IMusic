@@ -11,6 +11,7 @@ data class PlaybackUiState(
     val currentTitle: String = "",
     val currentArtist: String = "",
     val currentArtistId: String = "",
+    val currentAlbumId: String = "",
     val currentAlbumName: String = "",
     val currentAlbumUrl: String = "",
     val currentSongmid: String = "",
@@ -22,6 +23,10 @@ data class PlaybackUiState(
     val playbackError: String? = null,
     val lyrics: List<LyricLine> = emptyList(),
     val lyricsLoading: Boolean = false,
+    /** 当前歌曲可用的多风格翻译列表（诗意 / 粤语 / 方言等），空表示上游未提供。 */
+    val availableTranslationStyles: List<com.ianmusica.android.domain.MultiStyleTranslation> = emptyList(),
+    /** 当前选中的翻译风格 ID；null 表示使用默认官方翻译。 */
+    val selectedTranslationStyleId: String? = null,
     val isFavorite: Boolean = false,
     val audioQualityLabel: String = ""
 )

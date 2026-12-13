@@ -10,5 +10,6 @@ fun Song.toPlaylistItem() = PlaylistItem(
     mediaMid = mediaMid,
     playCount = 0,
     artistId = artistId,
+    albumId = albumId,
     albumName = albumName,
 )

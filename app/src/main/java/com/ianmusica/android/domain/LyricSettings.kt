@@ -36,7 +36,10 @@ enum class PlayerBackgroundStyle(val key: String) {
     AURORA("aurora"),
 
     /** 经典深邃（静态封面主色暗调渐变，极致专注歌词与省电）。 */
-    CLASSIC("classic");
+    CLASSIC("classic"),
+
+    /** Apple Music 风格动态封面（循环播放 QQ 音乐动态封面视频，无动效时平滑回退封面虚化）。 */
+    DYNAMIC_COVER("dynamic_cover");
 
     companion object {
         fun fromKey(key: String?): PlayerBackgroundStyle =

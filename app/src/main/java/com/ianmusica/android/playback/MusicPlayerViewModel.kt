@@ -36,7 +36,11 @@ import com.ianmusica.android.domain.SongQualityAvailability
 import com.ianmusica.android.domain.PlaylistItem
 import com.ianmusica.android.domain.Song
 import com.ianmusica.android.domain.withLocalFileIfDownloaded
+import com.ianmusica.android.domain.LyricEnhanceRepository
 import com.ianmusica.android.domain.toPlaylistItem
+import com.ianmusica.android.network.DynamicCoverProtocol
+import com.ianmusica.android.network.LyricParser
+import com.ianmusica.android.network.QQMusicJsonParser
 import com.ianmusica.android.playback.PlaybackConstants
 import com.ianmusica.android.theme.ThemeColorController
 import com.ianmusica.android.ui.components.AppToastManager
@@ -70,6 +74,10 @@ class MusicPlayerViewModel @Inject constructor(
     private val songInsightRepository: com.ianmusica.android.domain.SongInsightRepository,
     private val playDurationTracker: PlayDurationTracker,
     private val failureTracker: PlaybackFailureTracker,
+    private val dynamicCoverProtocol: DynamicCoverProtocol,
+    private val lyricEnhanceRepository: LyricEnhanceRepository,
+    private val lyricParser: LyricParser,
+    private val qqMusicJsonParser: QQMusicJsonParser,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(PlaybackUiState())
@@ -203,10 +211,68 @@ class MusicPlayerViewModel @Inject constructor(
     /** 歌词外观（渲染参数 + 样式选择），设置页会实时写回。 */
     val lyricSettingsFlow = appPreferences.lyricSettingsFlow
 
-    /** 播放器背景样式（经典封面渐变 / 网格漂移）。 */
+    /** 播放器背景样式（经典封面渐变 / 网格漂移 / 动态封面）。 */
     val playerBackgroundStyleFlow = appPreferences.playerBackgroundStyleFlow
 
+    /** 解析当前歌曲的动态封面本地循环视频 URI（尊重仅 Wi-Fi 偏好与 64MB 本地缓存）。 */
+    suspend fun resolveDynamicCoverUri(
+        songMid: String,
+        albumMid: String,
+        coverUrl: String,
+    ): String? = dynamicCoverProtocol.resolveLocalMediaUri(
+        songMid = songMid,
+        albumMid = albumMid,
+        coverUrl = coverUrl,
+        wifiOnly = appPreferences.dynamicCoverWifiOnlyStateFlow.value,
+        preferSquare = false,
+    )
+
+    private fun loadMultiStyleTranslationsFor(songmid: String) {
+        multiStyleJob?.cancel()
+        if (songmid.isBlank() || songmid.startsWith("local_")) return
+        multiStyleJob = viewModelScope.launch {
+            var songId = qqMusicJsonParser.getCachedSongId(songmid)
+            if (songId == null || songId <= 0) {
+                delay(600L)
+                songId = qqMusicJsonParser.getCachedSongId(songmid)
+            }
+            if (songId == null || songId <= 0) return@launch
+            val styles = runCatching { lyricEnhanceRepository.getMultiStyleTranslations(songId) }
+                .getOrDefault(emptyList())
+                .filter { it.lyricText.isNotBlank() }
+            if (styles.isNotEmpty() && _uiState.value.currentSongmid == songmid) {
+                _uiState.update { it.copy(availableTranslationStyles = styles) }
+            }
+        }
+    }
+
+    /** 切换当前歌曲的多风格翻译（`styleId == null` 恢复官方默认翻译，不重新拉取整首歌词）。 */
+    fun selectTranslationStyle(styleId: String?) {
+        val currentBase = baseLyrics.ifEmpty { _uiState.value.lyrics }
+        if (styleId == null) {
+            _uiState.update {
+                it.copy(
+                    lyrics = currentBase,
+                    selectedTranslationStyleId = null,
+                )
+            }
+            return
+        }
+        val picked = _uiState.value.availableTranslationStyles.firstOrNull { it.styleId == styleId } ?: return
+        val merged = lyricParser.applyTranslationOverlay(currentBase, picked.lyricText)
+        _uiState.update {
+            it.copy(
+                lyrics = merged,
+                selectedTranslationStyleId = styleId,
+            )
+        }
+        viewModelScope.launch { appPreferences.saveShowTranslation(true) }
+    }
+
     private var paletteJob: Job? = null
+    private var multiStyleJob: Job? = null
+    /** 当前曲目原始解析出的歌词基准（含官方默认翻译），切换回默认翻译时零网络瞬间恢复。 */
+    private var baseLyrics: List<com.ianmusica.android.domain.LyricLine> = emptyList()
 
     private var mediaController: MediaController? = null
 
@@ -217,12 +283,17 @@ class MusicPlayerViewModel @Inject constructor(
             combine(currentPositionMs, uiState) { position, state ->
                 Triple(position, state.currentSongmid, state.isPlaying)
             }.collect { (position, songmid, isPlaying) ->
-                failureTracker.recordProgress(
-                    entryId = songmid,
-                    positionMs = position,
-                    realtimeMs = android.os.SystemClock.elapsedRealtime(),
-                    isPlaying = isPlaying,
-                )
+                if (
+                    failureTracker.recordProgress(
+                        entryId = songmid,
+                        positionMs = position,
+                        realtimeMs = android.os.SystemClock.elapsedRealtime(),
+                        isPlaying = isPlaying,
+                    )
+                ) {
+                    // 同一首歌连续稳定推进满 2 秒后同步清零 errorHandler 的跳过计数，避免历史误差永久累积
+                    errorHandler.resetSkipCounter()
+                }
             }
         }
 
@@ -442,7 +513,16 @@ class MusicPlayerViewModel @Inject constructor(
                 }
                 viewModelScope.launch {
                     val lyrics = lyricsLoader.loadFor(currentItem.songmid)
-                    _uiState.update { it.copy(lyrics = lyrics, lyricsLoading = false) }
+                    baseLyrics = lyrics
+                    _uiState.update {
+                        it.copy(
+                            lyrics = lyrics,
+                            lyricsLoading = false,
+                            availableTranslationStyles = emptyList(),
+                            selectedTranslationStyleId = null,
+                        )
+                    }
+                    loadMultiStyleTranslationsFor(currentItem.songmid)
                 }
             }
             updateState()
@@ -520,16 +600,24 @@ class MusicPlayerViewModel @Inject constructor(
         val exhausted = failureTracker.recordFailure()
         when (val action = errorHandler.handle(error, hasMore)) {
             is PlaybackErrorHandler.Action.Retry -> {
-                _uiState.update { it.copy(playbackError = action.message) }
-                viewModelScope.launch {
-                    delay(action.delayMs)
-                    reloadCurrentTrack(bypassCache = true)
+                if (exhausted) {
+                    _uiState.update { it.copy(playbackError = "多次重试播放失败，已停止") }
+                    mediaController?.stop()
+                    errorHandler.resetSkipCounter()
+                    failureTracker.reset()
+                } else {
+                    _uiState.update { it.copy(playbackError = action.message) }
+                    viewModelScope.launch {
+                        delay(action.delayMs)
+                        reloadCurrentTrack(bypassCache = true)
+                    }
                 }
             }
             is PlaybackErrorHandler.Action.SkipToNext -> {
                 if (exhausted) {
                     _uiState.update { it.copy(playbackError = "连续多首歌曲无法播放，已停止") }
                     mediaController?.stop()
+                    errorHandler.resetSkipCounter()
                     failureTracker.reset()
                 } else {
                     _uiState.update { it.copy(playbackError = action.message) }
@@ -613,6 +701,7 @@ class MusicPlayerViewModel @Inject constructor(
         val title = currentItem?.title ?: ""
         val artist = currentItem?.artist ?: ""
         val artistId = currentItem?.artistId ?: ""
+        val albumId = currentItem?.albumId ?: ""
         val albumName = currentItem?.albumName ?: ""
         val albumUrl = currentItem?.albumUrl ?: ""
         val resolvedQualityLabel = when {
@@ -633,6 +722,7 @@ class MusicPlayerViewModel @Inject constructor(
                 currentTitle = title,
                 currentArtist = artist,
                 currentArtistId = artistId,
+                currentAlbumId = albumId,
                 currentAlbumName = albumName,
                 currentAlbumUrl = albumUrl,
                 currentSongmid = songmid,
@@ -1082,6 +1172,7 @@ class MusicPlayerViewModel @Inject constructor(
                 currentTitle = "",
                 currentArtist = "",
                 currentArtistId = "",
+                currentAlbumId = "",
                 currentAlbumName = "",
                 currentAlbumUrl = "",
                 currentSongmid = "",

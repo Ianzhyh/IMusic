@@ -566,6 +566,20 @@ fun FullScreenPlayer(
                     backdrop = backdrop,
                     behindLyrics = effectiveBehindLyrics,
                 )
+
+                PlayerBackgroundStyle.DYNAMIC_COVER -> DynamicCoverBackground(
+                    songMid = uiState.currentSongmid,
+                    albumMid = uiState.currentAlbumId,
+                    coverUrl = uiState.currentAlbumUrl,
+                    palette = albumPalette,
+                    driftSpeed = bgDriftSpeed,
+                    colorIntensity = bgColorIntensity,
+                    isPlaying = uiState.isPlaying,
+                    isVisible = isOpen,
+                    backdrop = backdrop,
+                    resolveMediaUri = viewModel::resolveDynamicCoverUri,
+                    behindLyrics = effectiveBehindLyrics,
+                )
             }
         }
 

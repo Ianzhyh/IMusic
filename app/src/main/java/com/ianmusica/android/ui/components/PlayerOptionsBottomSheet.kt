@@ -98,6 +98,7 @@ fun PlayerOptionsBottomSheet(
         computeAudioMenuOptions(supportedQualities)
     }
     val showTranslation by viewModel.showTranslationFlow.collectAsStateWithLifecycle(initialValue = true)
+    var translationStyleMenuExpanded by remember { mutableStateOf(false) }
     val coverShape = remember { ContinuousRoundedRectangle(10.dp) }
 
     IanBottomSheet(
@@ -311,6 +312,73 @@ fun PlayerOptionsBottomSheet(
                         coroutineScope.launch { appPreferences.saveShowTranslation(!showTranslation) }
                     },
                 )
+                if (uiState.availableTranslationStyles.isNotEmpty()) {
+                    val defaultStyleLabel = stringResource(R.string.player_translation_style_default)
+                    val activeStyleLabel = uiState.availableTranslationStyles
+                        .firstOrNull { it.styleId == uiState.selectedTranslationStyleId }
+                        ?.styleName
+                        ?: defaultStyleLabel
+                    GlasmioListRow(
+                        title = stringResource(R.string.player_translation_style),
+                        leading = {
+                            SfIcon("text.bubble", null, tint = colors.accent, size = 19.dp)
+                        },
+                        showTopSeparator = true,
+                        showDisclosure = false,
+                        onClick = { translationStyleMenuExpanded = true },
+                        trailing = {
+                            GlasmioMenu(
+                                expanded = translationStyleMenuExpanded,
+                                onExpandedChange = { translationStyleMenuExpanded = it },
+                                itemCount = uiState.availableTranslationStyles.size + 1,
+                                exportChildBackdrop = false,
+                                anchor = { onOpen ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier.clickable(
+                                            interactionSource = null,
+                                            indication = null,
+                                            role = Role.Button,
+                                            onClick = onOpen,
+                                        ),
+                                    ) {
+                                        Text(
+                                            text = activeStyleLabel,
+                                            style = IosTypography.body,
+                                            color = colors.secondaryContent,
+                                        )
+                                        SfIcon(
+                                            systemName = "chevron.up.chevron.down",
+                                            contentDescription = null,
+                                            tint = colors.tertiaryContent,
+                                            size = 13.dp,
+                                        )
+                                    }
+                                },
+                            ) { _, close ->
+                                GlasmioMenuItem(
+                                    title = defaultStyleLabel,
+                                    checked = uiState.selectedTranslationStyleId == null,
+                                    onClick = {
+                                        close()
+                                        viewModel.selectTranslationStyle(null)
+                                    },
+                                )
+                                uiState.availableTranslationStyles.forEach { style ->
+                                    GlasmioMenuItem(
+                                        title = style.styleName.ifBlank { style.styleId },
+                                        checked = uiState.selectedTranslationStyleId == style.styleId,
+                                        onClick = {
+                                            close()
+                                            viewModel.selectTranslationStyle(style.styleId)
+                                        },
+                                    )
+                                }
+                            }
+                        },
+                    )
+                }
                 GlasmioListRow(
                     title = stringResource(R.string.settings_quality_selection),
                     leading = {

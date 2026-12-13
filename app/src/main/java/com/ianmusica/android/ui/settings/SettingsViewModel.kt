@@ -53,9 +53,13 @@ class SettingsViewModel @Inject constructor(
     val lyricSettings: StateFlow<com.ianmusica.android.domain.LyricSettings> =
         appPreferences.lyricSettingsStateFlow
 
-    /** 播放器背景样式（经典封面渐变 / 网格漂移）。 */
+    /** 播放器背景样式（经典封面渐变 / 网格漂移 / 动态封面）。 */
     val playerBackgroundStyle: StateFlow<com.ianmusica.android.domain.PlayerBackgroundStyle> =
         appPreferences.playerBackgroundStyleStateFlow
+
+    /** 动态封面是否仅在 Wi-Fi / 非计量网络下加载。 */
+    val dynamicCoverWifiOnly: StateFlow<Boolean> =
+        appPreferences.dynamicCoverWifiOnlyStateFlow
 
     /** 全局玻璃效果档位（通透 / 默认 / 高斯模糊 / 实心）。 */
     val glassEffectMode: StateFlow<com.ianmusica.android.domain.GlassEffectMode> =
@@ -75,6 +79,10 @@ class SettingsViewModel @Inject constructor(
 
     fun savePlayerBackgroundStyle(style: com.ianmusica.android.domain.PlayerBackgroundStyle) {
         viewModelScope.launch { appPreferences.savePlayerBackgroundStyle(style) }
+    }
+
+    fun saveDynamicCoverWifiOnly(wifiOnly: Boolean) {
+        viewModelScope.launch { appPreferences.saveDynamicCoverWifiOnly(wifiOnly) }
     }
 
     fun saveGlassEffectMode(mode: com.ianmusica.android.domain.GlassEffectMode) {

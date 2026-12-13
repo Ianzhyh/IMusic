@@ -222,12 +222,15 @@ fun SettingsPage(
     val backgroundStyle by viewModel.playerBackgroundStyle.collectAsStateWithLifecycle(
         initialValue = PlayerBackgroundStyle.MESH,
     )
+    val dynamicCoverWifiOnly by viewModel.dynamicCoverWifiOnly.collectAsStateWithLifecycle(
+        initialValue = true,
+    )
     val glassEffectMode by viewModel.glassEffectMode.collectAsStateWithLifecycle(
         initialValue = GlassEffectMode.DEFAULT,
     )
     val audioEffectSettings by viewModel.audioEffects.collectAsStateWithLifecycle()
     val effectBands by viewModel.effectBands.collectAsStateWithLifecycle(initialValue = emptyList())
-    val effectsAvailable by viewModel.effectsAvailable.collectAsStateWithLifecycle(initialValue = false)
+    val effectsAvailable by viewModel.effectsAvailable.collectAsStateWithLifecycle(initialValue = true)
     val lyricSettings by viewModel.lyricSettings.collectAsStateWithLifecycle(initialValue = LyricSettings())
     val vendorIslandSettings by viewModel.vendorIslandSettings.collectAsStateWithLifecycle(
         initialValue = com.ianmusica.android.domain.VendorIslandSettings(),
@@ -439,7 +442,9 @@ fun SettingsPage(
         val coverBlurLabel = stringResource(R.string.appearance_background_cover_blur)
         val auroraLabel = stringResource(R.string.appearance_background_aurora)
         val classicLabel = stringResource(R.string.appearance_background_classic)
+        val dynamicCoverLabel = stringResource(R.string.appearance_background_dynamic_cover)
         val backgroundOptions = listOf(
+            PlayerBackgroundStyle.DYNAMIC_COVER to dynamicCoverLabel,
             PlayerBackgroundStyle.MESH to meshLabel,
             PlayerBackgroundStyle.AMBIENT to ambientLabel,
             PlayerBackgroundStyle.COVER_BLUR to coverBlurLabel,
@@ -447,6 +452,7 @@ fun SettingsPage(
             PlayerBackgroundStyle.CLASSIC to classicLabel,
         )
         val currentBackgroundLabel = when (backgroundStyle) {
+            PlayerBackgroundStyle.DYNAMIC_COVER -> dynamicCoverLabel
             PlayerBackgroundStyle.MESH -> meshLabel
             PlayerBackgroundStyle.AMBIENT -> ambientLabel
             PlayerBackgroundStyle.COVER_BLUR -> coverBlurLabel
@@ -519,6 +525,21 @@ fun SettingsPage(
                     showTopSeparator = false,
                     onSelect = { viewModel.savePlayerBackgroundStyle(it) },
                 )
+                if (backgroundStyle == PlayerBackgroundStyle.DYNAMIC_COVER) {
+                    GlasmioListRow(
+                        title = stringResource(R.string.appearance_dynamic_cover_wifi_only),
+                        subtitle = stringResource(R.string.appearance_dynamic_cover_wifi_only_desc),
+                        systemName = "wifi",
+                        showTopSeparator = true,
+                        showDisclosure = false,
+                        trailing = {
+                            GlasmioSwitch(
+                                checked = dynamicCoverWifiOnly,
+                                onCheckedChange = { viewModel.saveDynamicCoverWifiOnly(it) },
+                            )
+                        },
+                    )
+                }
                 SettingsChoiceRow(
                     title = stringResource(R.string.settings_glass_effect_title),
                     description = stringResource(R.string.settings_glass_effect_desc),

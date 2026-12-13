@@ -158,6 +158,8 @@ data class PlaylistItem(
     val playCount: Int = 0,
     /** 歌手 mid（singermid）。用于相似歌曲电台及从播放页直接跳转歌手详情。 */
     val artistId: String = "",
+    /** 专辑 mid（albummid），用于动态封面解析与跳转专辑详情。 */
+    val albumId: String = "",
     /** 专辑名称，供播放器歌曲信息抽屉展示。 */
     val albumName: String = "",
 )

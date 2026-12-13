@@ -44,6 +44,7 @@ class AppPreferences @Inject constructor(
         val AUDIO_EFFECTS = stringPreferencesKey("audio_effects")
         val LYRIC_SETTINGS = stringPreferencesKey("lyric_settings")
         val PLAYER_BACKGROUND_STYLE = stringPreferencesKey("player_background_style")
+        val DYNAMIC_COVER_WIFI_ONLY = androidx.datastore.preferences.core.booleanPreferencesKey("dynamic_cover_wifi_only")
         val GLASS_EFFECT_MODE = stringPreferencesKey("glass_effect_mode")
         val SHOW_SETTINGS_TAB = androidx.datastore.preferences.core.booleanPreferencesKey("show_settings_tab")
         val VENDOR_ISLAND_SETTINGS = stringPreferencesKey("vendor_island_settings")
@@ -307,6 +308,20 @@ class AppPreferences @Inject constructor(
     ) {
         dataStore.edit { preferences ->
             preferences[PLAYER_BACKGROUND_STYLE] = style.key
+        }
+    }
+
+    // 动态封面是否仅在 Wi-Fi / 非计量网络下加载（默认开启，节省蜂窝流量）
+    val dynamicCoverWifiOnlyFlow: Flow<Boolean> = safeData.map { preferences ->
+        preferences[DYNAMIC_COVER_WIFI_ONLY] ?: true
+    }
+
+    val dynamicCoverWifiOnlyStateFlow: StateFlow<Boolean> =
+        dynamicCoverWifiOnlyFlow.stateIn(scope, SharingStarted.Eagerly, true)
+
+    suspend fun saveDynamicCoverWifiOnly(wifiOnly: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[DYNAMIC_COVER_WIFI_ONLY] = wifiOnly
         }
     }
 

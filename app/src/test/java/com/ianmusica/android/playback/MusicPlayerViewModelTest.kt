@@ -142,6 +142,10 @@ class MusicPlayerViewModelTest {
             mockk(relaxed = true),
             mockk(relaxed = true),
             PlaybackFailureTracker(),
+            mockk(relaxed = true),
+            mockk(relaxed = true),
+            com.ianmusica.android.network.LyricParser(),
+            mockk(relaxed = true),
         )
 
         // 反射注入 mediaController，使播放列表方法不再提前返回
@@ -370,6 +374,10 @@ class MusicPlayerViewModelTest {
             mockk(relaxed = true),
             mockk(relaxed = true),
             PlaybackFailureTracker(),
+            mockk(relaxed = true),
+            mockk(relaxed = true),
+            com.ianmusica.android.network.LyricParser(),
+            mockk(relaxed = true),
         )
         val uiStateField = MusicPlayerViewModel::class.java.getDeclaredField("_uiState").apply { isAccessible = true }
         @Suppress("UNCHECKED_CAST")

@@ -756,7 +756,24 @@
     <string name="mv_version_live">Live</string>
     <string name="mv_version_cover">Cover</string>
     <string name="mv_version_dance">Dance</string>
-    <string name="mv_version_film">Film &amp; TV</string>    <string name="quality_not_supported_for_song">%1$s (not available)</string>
+    <string name="mv_version_film">Film &amp; TV</string>
+    <string name="quality_not_supported_for_song">%1$s (not available)</string>
     <string name="sheet_music_detail_title">Sheet music</string>
     <string name="sheet_music_no_content">No score pages available for this sheet</string>
+    <string name="sheet_music_empty_title">No Sheet Music</string>
+    <string name="sheet_music_count_header">Available Scores · %1$d</string>
+    <string name="sheet_music_open_browser">Open in Browser</string>
+    <string name="sheet_music_tap_zoom_hint">Tap any score page to zoom in full screen or save to Photos</string>
+    <string name="mv_entry_subtitle">Official music videos, live performances &amp; stages</string>
+    <string name="mv_order_hot">Popular</string>
+    <string name="mv_order_latest">Latest</string>
+    <string name="mv_empty_title">No Music Videos</string>
+    <string name="mv_spotlight_badge">Featured</string>
+    <string name="mv_stream_failed">Unable to play this video right now</string>
+    <string name="mv_close">Close</string>
+    <string name="appearance_background_dynamic_cover">Dynamic Cover</string>
+    <string name="appearance_dynamic_cover_wifi_only">Wi-Fi Only for Dynamic Cover</string>
+    <string name="appearance_dynamic_cover_wifi_only_desc">Fall back to blurred cover art on cellular networks to save data</string>
+    <string name="player_translation_style">Translation Style</string>
+    <string name="player_translation_style_default">Default Translation</string>
 </resources>

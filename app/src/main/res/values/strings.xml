@@ -758,7 +758,24 @@
     <string name="mv_version_live">现场</string>
     <string name="mv_version_cover">翻唱</string>
     <string name="mv_version_dance">舞蹈</string>
-    <string name="mv_version_film">影视</string>    <string name="quality_not_supported_for_song">%1$s（本曲不支持）</string>
+    <string name="mv_version_film">影视</string>
+    <string name="quality_not_supported_for_song">%1$s（本曲不支持）</string>
     <string name="sheet_music_detail_title">曲谱</string>
     <string name="sheet_music_no_content">这份曲谱没有可显示的谱面</string>
+    <string name="sheet_music_empty_title">暂无曲谱</string>
+    <string name="sheet_music_count_header">可用曲谱 · %1$d 份</string>
+    <string name="sheet_music_open_browser">在浏览器中打开</string>
+    <string name="sheet_music_tap_zoom_hint">轻点任意谱面可全屏双指缩放或保存到相册</string>
+    <string name="mv_entry_subtitle">官方高清 MV、现场演出与舞台精选</string>
+    <string name="mv_order_hot">最热</string>
+    <string name="mv_order_latest">最新</string>
+    <string name="mv_empty_title">暂无 MV</string>
+    <string name="mv_spotlight_badge">精选推荐</string>
+    <string name="mv_stream_failed">暂时无法播放该视频</string>
+    <string name="mv_close">关闭</string>
+    <string name="appearance_background_dynamic_cover">动态封面</string>
+    <string name="appearance_dynamic_cover_wifi_only">仅 Wi-Fi 加载动态封面</string>
+    <string name="appearance_dynamic_cover_wifi_only_desc">在蜂窝网络下自动回退为封面虚化以节省流量</string>
+    <string name="player_translation_style">翻译风格</string>
+    <string name="player_translation_style_default">默认翻译</string>
 </resources>

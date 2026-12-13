@@ -55,6 +55,24 @@ class LyricParser @Inject constructor() {
         }
     }
 
+    /**
+     * 将多风格翻译原文（支持 QRC 加密/XML 包裹/普通 LRC）无感叠加到现有逐字歌词上，
+     * 保留原词时间戳与逐字结构，实现零重载瞬时切换翻译风格。
+     */
+    fun applyTranslationOverlay(
+        baseLines: List<LyricLine>,
+        transRaw: String?,
+    ): List<LyricLine> {
+        if (baseLines.isEmpty() || transRaw.isNullOrBlank()) return baseLines
+        val decrypted = tryDecrypt(transRaw)
+        val content = extractLyricContent(decrypted) ?: decrypted
+        val transMap = parseTranslations(content)
+        if (transMap.isEmpty()) return baseLines
+        return baseLines.map { line ->
+            line.copy(trans = getNearestTrans(line.timeMs, transMap) ?: line.trans)
+        }
+    }
+
     private fun tryDecrypt(raw: String): String {
         return try {
             QrcDecryptor.decrypt(raw)
