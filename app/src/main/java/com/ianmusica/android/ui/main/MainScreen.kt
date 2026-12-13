@@ -1572,6 +1572,7 @@ fun MainScreen(
                                         }
 
                                         is Screen.Settings -> {
+                                            val settingsSyncingCloud by libraryViewModel.isSyncingCloud.collectAsStateWithLifecycle()
                                             SettingsPage(
                                                 onBack = {
                                                     if (navBackStack.size > 1) {
@@ -1582,6 +1583,10 @@ fun MainScreen(
                                                     }
                                                 },
                                                 showBackButton = !showSettingsTab,
+                                                userProfile = userProfile,
+                                                isSyncingCloud = settingsSyncingCloud,
+                                                onOpenAccount = { navigateTo(Screen.Account) },
+                                                onOpenDownloads = { navigateTo(Screen.Downloads) },
                                                 bottomPadding = pageBottomPadding,
                                             )
                                         }

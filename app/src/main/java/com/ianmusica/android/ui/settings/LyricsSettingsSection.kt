@@ -1,16 +1,45 @@
 package com.ianmusica.android.ui.settings
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.LyricSettings
 import com.ianmusica.android.domain.LyricStyle
+import com.ianmusica.android.ui.components.homeArtworkBorder
+import com.kyant.capsule.ContinuousRoundedRectangle
+import com.kyant.shapes.Capsule
+import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.glass.render.Backdrop
 import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
@@ -32,6 +61,13 @@ internal fun LyricsSettingsSection(
     val jellyLabel = stringResource(R.string.lyrics_style_jelly)
 
     Column(modifier = Modifier.fillMaxWidth()) {
+        // ── 实时歌词排版预览卡（改字号、字重、行高、亮度、景深模糊与译文即时所见即所得）──
+        LyricsLivePreviewCard(
+            settings = settings,
+            weightLabel = weightLabel(settings.activeWeight),
+        )
+        Spacer(Modifier.height(14.dp))
+
         GlasmioGroupedList {
             SettingsChoiceRow(
                 title = stringResource(R.string.lyrics_style),
@@ -260,6 +296,165 @@ internal fun LyricsSettingsSection(
                 titleColor = colors.destructive,
                 showDisclosure = false,
                 onClick = { onSave(LyricSettings()) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun LyricsLivePreviewCard(
+    settings: LyricSettings,
+    weightLabel: String,
+) {
+    val colors = LocalGlassColors.current
+    val density = LocalDensity.current
+    val cardShape = remember { ContinuousRoundedRectangle(22.dp) }
+    // 预览卡按紧凑比例映射字号（0.76×），确保在设置页内完整呈现三行景深层次
+    val previewScale = 0.76f
+    val activePreviewSp = (settings.activeSp * previewScale).coerceIn(16f, 34f)
+    val inactivePreviewSp = (settings.inactiveSp * previewScale).coerceIn(14f, 30f)
+    val transPreviewSp = (settings.translationSp * previewScale).coerceIn(11f, 20f)
+    val blurPx = if (settings.blurEnabled) {
+        with(density) { (settings.blurDelta * 1.15f).dp.toPx() }.coerceIn(0f, 18f)
+    } else 0f
+    val blurEffect = remember(blurPx) {
+        if (blurPx > 0.5f) BlurEffect(blurPx, blurPx, TileMode.Clamp) else null
+    }
+    val glowShadow = remember(settings.glowEnabled) {
+        if (settings.glowEnabled) {
+            Shadow(color = Color.White.copy(alpha = 0.42f), offset = Offset.Zero, blurRadius = 10f)
+        } else Shadow.None
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(cardShape)
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(
+                        Color(0xFF14151B),
+                        Color(0xFF1C1F2B),
+                    ),
+                ),
+            )
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(
+                        colors.accent.copy(alpha = 0.24f),
+                        Color.Transparent,
+                    ),
+                ),
+            )
+            .homeArtworkBorder(cardShape)
+            .padding(horizontal = 20.dp, vertical = 18.dp),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = stringResource(R.string.lyrics_preview_title),
+                    style = IosTypography.caption1,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White.copy(alpha = 0.58f),
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(Capsule())
+                        .background(Color.White.copy(alpha = 0.12f))
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = "%.0fsp · %s · %.2f×".format(settings.activeSp, weightLabel, settings.lineHeightEm),
+                        style = TextStyle(
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            platformStyle = PlatformTextStyle(includeFontPadding = false),
+                            lineHeightStyle = LineHeightStyle(
+                                alignment = LineHeightStyle.Alignment.Center,
+                                trim = LineHeightStyle.Trim.Both,
+                            ),
+                        ),
+                        color = Color.White.copy(alpha = 0.84f),
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            // 上一句（非焦点行：景深模糊 + 缩放 + 亮度）
+            Text(
+                text = stringResource(R.string.lyrics_preview_line_prev),
+                style = TextStyle(
+                    fontSize = inactivePreviewSp.sp,
+                    fontWeight = settings.inactiveFontWeight,
+                    lineHeight = settings.lineHeightEm.em,
+                ),
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.graphicsLayer {
+                    alpha = settings.inactiveBrightness.coerceIn(0.15f, 1f)
+                    scaleX = settings.inactiveScale
+                    scaleY = settings.inactiveScale
+                    transformOrigin = TransformOrigin(0f, 1f)
+                    renderEffect = blurEffect
+                },
+            )
+
+            // 当前焦点行 + 可选译文
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = stringResource(R.string.lyrics_preview_line_active),
+                    style = TextStyle(
+                        fontSize = activePreviewSp.sp,
+                        fontWeight = settings.activeFontWeight,
+                        lineHeight = settings.lineHeightEm.em,
+                        letterSpacing = (-0.01).em,
+                        shadow = glowShadow,
+                    ),
+                    color = Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (settings.showTranslation) {
+                    Text(
+                        text = stringResource(R.string.lyrics_preview_line_translation),
+                        style = TextStyle(
+                            fontSize = transPreviewSp.sp,
+                            fontWeight = settings.translationFontWeight,
+                            lineHeight = 1.32.em,
+                        ),
+                        color = Color.White.copy(alpha = 0.72f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            // 下一句（非焦点行）
+            Text(
+                text = stringResource(R.string.lyrics_preview_line_next),
+                style = TextStyle(
+                    fontSize = inactivePreviewSp.sp,
+                    fontWeight = settings.inactiveFontWeight,
+                    lineHeight = settings.lineHeightEm.em,
+                ),
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.graphicsLayer {
+                    alpha = (settings.inactiveBrightness * 0.92f).coerceIn(0.15f, 1f)
+                    scaleX = settings.inactiveScale
+                    scaleY = settings.inactiveScale
+                    transformOrigin = TransformOrigin(0f, 1f)
+                    renderEffect = blurEffect
+                },
             )
         }
     }

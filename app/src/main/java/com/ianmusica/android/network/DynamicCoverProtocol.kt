@@ -387,6 +387,28 @@ class DynamicCoverProtocol @Inject constructor(
         return parseMvUrls(data, vids)
     }
 
+    /** 返回动态封面视频缓存目录当前占用的总字节数。 */
+    fun diskCacheSizeBytes(): Long {
+        val dir = File(context.cacheDir, "dynamic-cover")
+        if (!dir.exists() || !dir.isDirectory) return 0L
+        return dir.listFiles()?.sumOf { if (it.isFile) it.length() else 0L } ?: 0L
+    }
+
+    /** 清空所有动态封面缓存文件与内存缓存，返回释放字节数。 */
+    fun clearDiskCache(): Long {
+        synchronized(memoryCache) { memoryCache.clear() }
+        val dir = File(context.cacheDir, "dynamic-cover")
+        if (!dir.exists() || !dir.isDirectory) return 0L
+        var freed = 0L
+        dir.listFiles()?.forEach { file ->
+            if (file.isFile) {
+                val len = file.length()
+                if (file.delete()) freed += len
+            }
+        }
+        return freed
+    }
+
     private fun cacheDir(): File {
         return File(context.cacheDir, "dynamic-cover").apply { if (!exists()) mkdirs() }
     }

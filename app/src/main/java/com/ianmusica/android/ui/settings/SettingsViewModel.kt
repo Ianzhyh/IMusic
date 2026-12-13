@@ -1,20 +1,86 @@
 package com.ianmusica.android.ui.settings
 
+import android.content.Context
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import coil.imageLoader
 import com.ianmusica.android.data.AppPreferences
+import com.ianmusica.android.network.DynamicCoverProtocol
+import com.ianmusica.android.playback.SongDownloadManager
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import javax.inject.Inject
+
+/** 应用存储空间分类占用快照（供设置页 iOS 风格分段存储可视化与精准清理使用）。 */
+@Immutable
+data class AppStorageUsage(
+    val downloadedBytes: Long = 0L,
+    val downloadedCount: Int = 0,
+    val audioCacheBytes: Long = 0L,
+    val imageCacheBytes: Long = 0L,
+    val dynamicCoverBytes: Long = 0L,
+    val databaseBytes: Long = 0L,
+    val loaded: Boolean = false,
+) {
+    /** 图片 + 动态封面合集缓存（可视化缓存层）。 */
+    val visualCacheBytes: Long get() = imageCacheBytes + dynamicCoverBytes
+
+    /** 可安全一键释放的全部缓存（不含用户主动下载的离线歌曲与核心数据库）。 */
+    val reclaimableBytes: Long get() = audioCacheBytes + visualCacheBytes
+
+    /** 应用托管总空间。 */
+    val totalManagedBytes: Long get() = downloadedBytes + audioCacheBytes + visualCacheBytes + databaseBytes
+}
+
+/** 纯函数格式化字节大小（B / KB / MB / GB），JVM 单元测试友好。 */
+internal fun formatStorageSize(bytes: Long): String {
+    val safe = bytes.coerceAtLeast(0L)
+    if (safe == 0L) return "0 B"
+    val kb = 1024.0
+    val mb = kb * 1024.0
+    val gb = mb * 1024.0
+    return when {
+        safe >= gb -> String.format(java.util.Locale.US, "%.2f GB", safe / gb)
+        safe >= mb -> String.format(java.util.Locale.US, "%.1f MB", safe / mb)
+        safe >= kb -> String.format(java.util.Locale.US, "%.0f KB", safe / kb)
+        else -> "$safe B"
+    }
+}
+
+/** 计算分段存储条的 4 段占比（离线歌曲 / 音频缓存 / 视觉缓存 / 数据库），自动保底可见度并归一化至 1f。 */
+internal fun computeStorageSegmentFractions(usage: AppStorageUsage): List<Float> {
+    val raw = listOf(
+        usage.downloadedBytes.coerceAtLeast(0L).toFloat(),
+        usage.audioCacheBytes.coerceAtLeast(0L).toFloat(),
+        usage.visualCacheBytes.coerceAtLeast(0L).toFloat(),
+        usage.databaseBytes.coerceAtLeast(0L).toFloat(),
+    )
+    val total = raw.sum()
+    if (total <= 0f) return listOf(0f, 0f, 0f, 0f)
+    val minVisible = 0.045f
+    val adjusted = raw.map { v -> if (v > 0f) maxOf(v / total, minVisible) else 0f }
+    val adjTotal = adjusted.sum()
+    return if (adjTotal > 0f) adjusted.map { it / adjTotal } else listOf(0f, 0f, 0f, 0f)
+}
 
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val appPreferences: AppPreferences,
     private val audioEffectsController: com.ianmusica.android.playback.AudioEffectsController,
-    private val mediaDownloadCache: com.ianmusica.android.playback.MediaDownloadCache
+    private val mediaDownloadCache: com.ianmusica.android.playback.MediaDownloadCache,
+    private val dynamicCoverProtocol: DynamicCoverProtocol,
+    private val songDownloadManager: SongDownloadManager,
 ) : ViewModel() {
 
     val savedCookie: StateFlow<String> = appPreferences.cookieFlow
@@ -115,20 +181,111 @@ class SettingsViewModel @Inject constructor(
         audioEffectsController.update(settings)
     }
 
+    private val _storageUsage = MutableStateFlow(AppStorageUsage())
+    val storageUsage: StateFlow<AppStorageUsage> = _storageUsage.asStateFlow()
+
+    private val _isCleaningStorage = MutableStateFlow(false)
+    val isCleaningStorage: StateFlow<Boolean> = _isCleaningStorage.asStateFlow()
+
+    init {
+        refreshStorageUsage()
+    }
+
+    /** 异步测量离线歌曲、音频流缓存、封面/动态视频缓存与数据库占用。 */
+    fun refreshStorageUsage() {
+        viewModelScope.launch {
+            val usage = withContext(Dispatchers.IO) { measureStorageUsage() }
+            _storageUsage.value = usage
+        }
+    }
+
     /** 缓存占用（含媒体缓存），字节。 */
     fun cacheSizeBytes(): Long = mediaDownloadCache.sizeBytes()
 
     /**
-     * 清缓存。
+     * 清音频播放缓存。
      *
      * 走 [com.ianmusica.android.playback.MediaDownloadCache.clearAll]（Cache API）。
      * **不能**直接删 `cacheDir`：那会把正在使用的 SimpleCache 目录连同它的
      * SQLite 索引一起删掉，之后播放读缓存就会出错。
      */
-    fun clearCache() {
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            mediaDownloadCache.clearAll()
+    fun clearCache(onDone: (() -> Unit)? = null) {
+        viewModelScope.launch {
+            _isCleaningStorage.value = true
+            try {
+                withContext(Dispatchers.IO) { mediaDownloadCache.clearAll() }
+                _storageUsage.value = withContext(Dispatchers.IO) { measureStorageUsage() }
+            } finally {
+                _isCleaningStorage.value = false
+                onDone?.invoke()
+            }
         }
+    }
+
+    /** 清空图片磁盘/内存缓存与动态封面循环视频缓存。 */
+    @OptIn(coil.annotation.ExperimentalCoilApi::class)
+    fun clearVisualCaches(onDone: (() -> Unit)? = null) {
+        viewModelScope.launch {
+            _isCleaningStorage.value = true
+            try {
+                withContext(Dispatchers.IO) {
+                    runCatching { context.imageLoader.diskCache?.clear() }
+                    runCatching { context.imageLoader.memoryCache?.clear() }
+                    dynamicCoverProtocol.clearDiskCache()
+                }
+                _storageUsage.value = withContext(Dispatchers.IO) { measureStorageUsage() }
+            } finally {
+                _isCleaningStorage.value = false
+                onDone?.invoke()
+            }
+        }
+    }
+
+    /** 一键释放全部可再生缓存（音频流缓存 + 图片与动态封面缓存，保留离线下载与账号数据）。 */
+    @OptIn(coil.annotation.ExperimentalCoilApi::class)
+    fun clearAllReclaimableCaches(onDone: (() -> Unit)? = null) {
+        viewModelScope.launch {
+            _isCleaningStorage.value = true
+            try {
+                withContext(Dispatchers.IO) {
+                    mediaDownloadCache.clearAll()
+                    runCatching { context.imageLoader.diskCache?.clear() }
+                    runCatching { context.imageLoader.memoryCache?.clear() }
+                    dynamicCoverProtocol.clearDiskCache()
+                }
+                _storageUsage.value = withContext(Dispatchers.IO) { measureStorageUsage() }
+            } finally {
+                _isCleaningStorage.value = false
+                onDone?.invoke()
+            }
+        }
+    }
+
+    private fun measureStorageUsage(): AppStorageUsage {
+        val downloadPaths = songDownloadManager.downloadedPaths.value
+        val downloadsDir = File(context.filesDir, "downloads")
+        val downloadedBytes = dirSizeBytes(downloadsDir)
+        val audioCacheBytes = mediaDownloadCache.sizeBytes()
+        val imageCacheBytes = dirSizeBytes(File(context.cacheDir, "image_cache"))
+        val dynamicCoverBytes = dynamicCoverProtocol.diskCacheSizeBytes()
+        val dbFile = context.getDatabasePath("ianmusic_database")
+        val dbBytes = listOf(dbFile, File("${dbFile.path}-wal"), File("${dbFile.path}-shm"))
+            .sumOf { if (it.exists() && it.isFile) it.length() else 0L }
+        return AppStorageUsage(
+            downloadedBytes = downloadedBytes,
+            downloadedCount = downloadPaths.size,
+            audioCacheBytes = audioCacheBytes,
+            imageCacheBytes = imageCacheBytes,
+            dynamicCoverBytes = dynamicCoverBytes,
+            databaseBytes = dbBytes,
+            loaded = true,
+        )
+    }
+
+    private fun dirSizeBytes(file: File?): Long {
+        if (file == null || !file.exists()) return 0L
+        if (file.isFile) return file.length()
+        return file.listFiles()?.sumOf { dirSizeBytes(it) } ?: 0L
     }
 
     fun saveShowTranslation(enabled: Boolean) {

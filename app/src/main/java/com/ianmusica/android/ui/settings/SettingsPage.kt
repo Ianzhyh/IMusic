@@ -4,9 +4,13 @@ import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,9 +28,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
-import androidx.compose.ui.window.Dialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
@@ -39,35 +42,49 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.ImageLoader
 import coil.compose.rememberAsyncImagePainter
 import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
-import coil.imageLoader
 import coil.request.ImageRequest
 import com.ianmusica.android.BuildConfig
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.AudioQuality
 import com.ianmusica.android.domain.GlassEffectMode
 import com.ianmusica.android.domain.LyricSettings
+import com.ianmusica.android.domain.LyricStyle
 import com.ianmusica.android.domain.PlayerBackgroundStyle
+import com.ianmusica.android.domain.QQUserProfile
 import com.ianmusica.android.ui.components.AppToastManager
+import com.ianmusica.android.ui.components.IanAsyncImage
 import com.ianmusica.android.ui.components.IanPinnedListPage
+import com.ianmusica.android.ui.components.IanProgressIndicator
 import com.ianmusica.android.ui.components.IanRouteTransitionKind
 import com.ianmusica.android.ui.components.IanSettingsSectionTitle
 import com.ianmusica.android.ui.components.IosPushAnimatedContent
+import com.ianmusica.android.ui.components.SpringPresets
 import com.ianmusica.android.ui.components.homeArtworkBorder
 import com.ianmusica.android.ui.components.ianRouteTransform
 import com.ianmusica.android.ui.components.iosSwipeBack
@@ -84,12 +101,14 @@ import io.github.neoruaa.glasmio.scaffold.GlasmioNavigationLayout
 import io.github.neoruaa.glasmio.scaffold.GlasmioPinnedPage
 import io.github.neoruaa.glasmio.scaffold.LocalGlasmioNavigationLayout
 import io.github.neoruaa.glasmio.scaffold.LocalGlasmioSidebarExpanded
+import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonRole
+import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonSpec
+import io.github.neoruaa.glasmio.ui.GlasmioAlertDialog
 import io.github.neoruaa.glasmio.ui.GlasmioButton
 import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
 import io.github.neoruaa.glasmio.ui.GlasmioGroupedTableFooter
 import io.github.neoruaa.glasmio.ui.GlasmioListRow
 import io.github.neoruaa.glasmio.ui.GlasmioSectionTitle
-import io.github.neoruaa.glasmio.ui.GlasmioSegmentedControl
 import io.github.neoruaa.glasmio.ui.GlasmioSwitch
 import io.github.neoruaa.glasmio.ui.GlasmioTextField
 
@@ -99,34 +118,15 @@ internal val LocalHideSectionTitle = compositionLocalOf { false }
 private class OpenSourceCredit(
     val name: String,
     @StringRes val roleRes: Int,
-    /** 项目主页；null 表示该条目不可点开。 */
     val url: String? = null,
 )
 
-/** 本项目仓库地址（关于页「源代码」行）。 */
 private const val OPEN_SOURCE_REPO_URL = "https://github.com/Ianzhyh/IMusic"
 
-/**
- * 关于页展示的开源致谢清单，与 README 的「开源致谢」保持一致。
- *
- * 名称是专有名词不翻译；用途说明走 `strings.xml`（中英各一份）。
- */
 private val OpenSourceCredits = listOf(
-    OpenSourceCredit(
-        "Glasmio",
-        R.string.credit_glasmio,
-        "https://github.com/NEORUAA/Glasmio",
-    ),
-    OpenSourceCredit(
-        "MeiloX",
-        R.string.credit_meilox,
-        "https://github.com/NEORUAA/MeiloX",
-    ),
-    OpenSourceCredit(
-        "QQMusicApi",
-        R.string.credit_qqmusicapi,
-        "https://github.com/L-1124/QQMusicApi",
-    ),
+    OpenSourceCredit("Glasmio", R.string.credit_glasmio, "https://github.com/NEORUAA/Glasmio"),
+    OpenSourceCredit("MeiloX", R.string.credit_meilox, "https://github.com/NEORUAA/MeiloX"),
+    OpenSourceCredit("QQMusicApi", R.string.credit_qqmusicapi, "https://github.com/L-1124/QQMusicApi"),
     OpenSourceCredit("AndroidX / Media3", R.string.credit_androidx),
     OpenSourceCredit("Jetpack Compose", R.string.credit_compose),
     OpenSourceCredit("Hilt / Room", R.string.credit_hilt_room),
@@ -138,27 +138,50 @@ private class SettingsNavEntry(
     val key: String,
     val title: String,
     val sfSymbol: String,
+    val summary: String? = null,
     val content: @Composable () -> Unit,
 )
 
+private class SettingsNavGroup(
+    val id: String,
+    val title: String,
+    val keys: List<String>,
+)
+
+private val SettingsVipBadgeStyle = TextStyle(
+    fontSize = 10.sp,
+    fontWeight = FontWeight.SemiBold,
+    platformStyle = PlatformTextStyle(includeFontPadding = false),
+    lineHeightStyle = LineHeightStyle(
+        alignment = LineHeightStyle.Alignment.Center,
+        trim = LineHeightStyle.Trim.Both,
+    ),
+)
+
 /**
- * 设置页 —— 完整对齐 MeiloX `SettingScreen` + Glasmio 原生 iOS 27 列表体系：
- * - 一级页：`IanPinnedListPage` 可折叠大标题「设置」+ 渐进顶栏模糊 + 底部导航滚动收折；
- * - 二级页：点击返回箭头先回到一级页（修复旧版直接退出设置页的 bug），并且不再被列表遮挡；
- * - 所有控件均采用 Glasmio 原生 `GlasmioGroupedList` / `GlasmioListRow` / `GlasmioSwitch` /
- *   `GlasmioSlider` / `GlasmioSegmentedControl` / `GlasmioTextField` / `GlasmioButton`。
+ * iOS 26 风格设置页：
+ * - 顶置 Apple ID 风格个人账号名片（头像 + 昵称 + VIP/同步状态，点开直达账号主页）；
+ * - 4 大逻辑清晰、零标题重复的分组（音乐与听感 / 外观与交互 / 数据与安全 / 应用信息），
+ *   每一行右侧均带实时状态摘要，手机单栏与平板双栏左栏保持完全一致的编排；
+ * - 视觉化三连主题外观选择器、所见即所得歌词实时预览卡、以及接入真实磁盘统计的分段式「存储与缓存」管理页。
  */
 @Composable
 fun SettingsPage(
     onBack: () -> Unit,
     showBackButton: Boolean = false,
     bottomPadding: Dp = 0.dp,
+    userProfile: QQUserProfile? = null,
+    isSyncingCloud: Boolean = false,
+    onOpenAccount: (() -> Unit)? = null,
+    onOpenDownloads: (() -> Unit)? = null,
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
     val colors = LocalGlassColors.current
     val cookieSavedToast = stringResource(R.string.toast_cookie_saved)
     val cacheClearedToast = stringResource(R.string.toast_cache_cleared)
+    val audioCacheClearedToast = stringResource(R.string.settings_storage_audio_cleared_toast)
+    val allCacheClearedToast = stringResource(R.string.settings_storage_all_cleared_toast)
     val searchHistoryClearedToast = stringResource(R.string.toast_search_history_cleared)
     val easterEggNoUpdateClicked = stringResource(R.string.easter_egg_no_update_clicked)
     val easterEggNoUpdateRemaining = stringResource(R.string.easter_egg_no_update_remaining)
@@ -166,9 +189,6 @@ fun SettingsPage(
     val settingsTitle = stringResource(R.string.settings_title)
     val sectionPlaybackQuality = stringResource(R.string.settings_section_playback_quality)
     val qualitySelection = stringResource(R.string.settings_quality_selection)
-    val qualityStandard = stringResource(R.string.settings_quality_standard)
-    val qualityHigh = stringResource(R.string.settings_quality_high)
-    val qualityLossless = stringResource(R.string.settings_quality_lossless)
     val gaplessPlaybackTitle = stringResource(R.string.settings_gapless_playback)
     val gaplessPlaybackDesc = stringResource(R.string.settings_gapless_playback_desc)
     val lyricsTranslationTitle = stringResource(R.string.settings_lyrics_translation)
@@ -186,19 +206,16 @@ fun SettingsPage(
     val keepBarExpandedDesc = stringResource(R.string.settings_floating_orb_mode_desc)
     val showSettingsTabTitle = stringResource(R.string.settings_show_settings_tab)
     val showSettingsTabDesc = stringResource(R.string.settings_show_settings_tab_desc)
-    val sectionStorage = stringResource(R.string.settings_section_storage)
-    val clearImageCacheTitle = stringResource(R.string.settings_clear_image_cache)
-    val clearImageCacheDesc = stringResource(R.string.settings_clear_image_cache_desc)
+    val sectionStorage = stringResource(R.string.settings_storage_management)
     val clearSearchHistoryTitle = stringResource(R.string.settings_clear_search_history)
     val clearSearchHistoryDesc = stringResource(R.string.settings_clear_search_history_desc)
-    val sectionAccount = stringResource(R.string.settings_section_account)
+    val sectionCredentials = stringResource(R.string.settings_advanced_credentials)
     val qqCookieTitle = stringResource(R.string.settings_qq_cookie)
     val qqCookieHint = stringResource(R.string.settings_qq_cookie_hint)
     val qqLoginButton = stringResource(R.string.settings_qq_login)
     val saveButton = stringResource(R.string.action_save)
     val sectionAbout = stringResource(R.string.settings_section_about)
     val checkUpdate = stringResource(R.string.settings_check_update)
-    val aboutDescription = stringResource(R.string.settings_about_description)
     val sectionDiagnostics = stringResource(R.string.settings_section_diagnostics)
     val sectionEffects = stringResource(R.string.settings_section_effects)
     val lyricsSettingsTitle = stringResource(R.string.lyrics_settings_title)
@@ -236,9 +253,12 @@ fun SettingsPage(
     val vendorIslandSettings by viewModel.vendorIslandSettings.collectAsStateWithLifecycle(
         initialValue = com.ianmusica.android.domain.VendorIslandSettings(),
     )
+    val storageUsage by viewModel.storageUsage.collectAsStateWithLifecycle()
+    val isCleaningStorage by viewModel.isCleaningStorage.collectAsStateWithLifecycle()
 
     var cookieInput by remember { mutableStateOf("") }
     var showQQLogin by rememberSaveable { mutableStateOf(false) }
+    var showClearAllCacheConfirm by remember { mutableStateOf(false) }
     var updateClickCount by remember { mutableIntStateOf(0) }
     var currentUpdateToast by remember { mutableStateOf<android.widget.Toast?>(null) }
     var showUpdateEasterEgg by remember { mutableStateOf(false) }
@@ -246,22 +266,18 @@ fun SettingsPage(
     var selectedSectionIndex by rememberSaveable { mutableIntStateOf(0) }
     var openedSectionIndex by rememberSaveable { mutableStateOf<Int?>(null) }
 
-    // 应用内更新：与 MainScreen 同一实例（同一 Activity 作用域），
-    // 这里只负责触发检查；弹窗由 MainScreen 统一渲染，避免双弹窗
     val updateViewModel: AppUpdateViewModel = hiltViewModel()
     val updateState by updateViewModel.state.collectAsStateWithLifecycle()
     val alreadyLatestToast = stringResource(
         R.string.toast_already_latest,
         updateViewModel.currentVersionName,
     )
-    // 检查到「已是最新」时用 Toast 提示（弹窗只留给有新版 / 失败）
     LaunchedEffect(updateState) {
         if (updateState is com.ianmusica.android.update.UpdateUiState.UpToDate) {
             AppToastManager.show(alreadyLatestToast)
             updateViewModel.dismiss()
         }
     }
-    // 更新弹窗显示期间返回键归 Dialog，否则会把设置页弹出栈（表现为「点检查更新后跳回首页」）
     val updateDialogShowing = updateState !is com.ianmusica.android.update.UpdateUiState.Idle &&
         updateState !is com.ianmusica.android.update.UpdateUiState.Checking &&
         updateState !is com.ianmusica.android.update.UpdateUiState.UpToDate
@@ -278,6 +294,7 @@ fun SettingsPage(
     }
     LaunchedEffect(Unit) {
         hasCrashLogs = CrashLogger.hasCrashLogs(context)
+        viewModel.refreshStorageUsage()
     }
 
     if (showQQLogin) {
@@ -293,9 +310,34 @@ fun SettingsPage(
         return
     }
 
+    val currentQuality = AudioQuality.fromPrefKey(audioQuality)
+    val themeModeSummary = when (themeMode) {
+        "light" -> themeLight
+        "dark" -> themeDark
+        else -> themeSystem
+    }
+    val lyricsSummary = if (lyricSettings.style == LyricStyle.KARAOKE) {
+        stringResource(R.string.lyrics_style_karaoke)
+    } else {
+        stringResource(R.string.lyrics_style_jelly)
+    }
+    val effectsSummary = stringResource(
+        if (audioEffectSettings.enabled || audioEffectSettings.bassBoostPercent > 0 || audioEffectSettings.virtualizerPercent > 0 || audioEffectSettings.loudnessEnabled) {
+            R.string.settings_theme_on
+        } else {
+            R.string.settings_theme_off
+        },
+    )
+    val islandSummary = stringResource(
+        if (vendorIslandSettings.enabled) R.string.settings_theme_on else R.string.settings_theme_off,
+    )
+    val storageSummary = if (storageUsage.loaded) formatStorageSize(storageUsage.totalManagedBytes) else null
+    val credentialSummary = stringResource(
+        if (savedCookie.isNotBlank()) R.string.settings_credential_configured else R.string.settings_credential_unconfigured,
+    )
+
     // ── 各二级分节内容 ──
     val playbackQualitySection: @Composable () -> Unit = {
-        val currentQuality = AudioQuality.fromPrefKey(audioQuality)
         val qualityOptions = remember {
             AudioQuality.SELECTABLE_TIERS.map { it.prefKey to it.label }
         }
@@ -487,45 +529,22 @@ fun SettingsPage(
             GlassEffectMode.GAUSSIAN_BLUR -> glassGaussianLabel
             GlassEffectMode.SOLID -> glassSolidLabel
         }
-        Column(modifier = Modifier.fillMaxWidth()) {
-            GlasmioGroupedList {
-                GlasmioListRow(
-                    title = themeSystem,
-                    systemName = "circle.lefthalf.filled",
-                    showTopSeparator = false,
-                    showDisclosure = false,
-                    onClick = { viewModel.saveThemeMode("system") },
-                    trailing = {
-                        if (themeMode == "system") {
-                            SfIcon("checkmark", null, tint = colors.accent, size = 18.dp, weight = FontWeight.SemiBold)
-                        }
-                    },
-                )
-                GlasmioListRow(
-                    title = themeLight,
-                    systemName = "sun.max",
-                    showDisclosure = false,
-                    onClick = { viewModel.saveThemeMode("light") },
-                    trailing = {
-                        if (themeMode == "light") {
-                            SfIcon("checkmark", null, tint = colors.accent, size = 18.dp, weight = FontWeight.SemiBold)
-                        }
-                    },
-                )
-                GlasmioListRow(
-                    title = themeDark,
-                    systemName = "moon",
-                    showDisclosure = false,
-                    onClick = { viewModel.saveThemeMode("dark") },
-                    trailing = {
-                        if (themeMode == "dark") {
-                            SfIcon("checkmark", null, tint = colors.accent, size = 18.dp, weight = FontWeight.SemiBold)
-                        }
-                    },
-                )
-            }
+        val showFluidTuning = backgroundStyle != PlayerBackgroundStyle.CLASSIC &&
+            backgroundStyle != PlayerBackgroundStyle.DYNAMIC_COVER
 
-            Spacer(Modifier.height(14.dp))
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // ── 1. iOS 三连可视化主题外观卡片 ──
+            IanSettingsSectionTitle(stringResource(R.string.settings_appearance_theme_group))
+            ThemeAppearanceSelectorCard(
+                selectedMode = themeMode,
+                systemLabel = themeSystem,
+                lightLabel = themeLight,
+                darkLabel = themeDark,
+                onSelect = { viewModel.saveThemeMode(it) },
+            )
+
+            // ── 2. 播放器背景与视效 ──
+            IanSettingsSectionTitle(stringResource(R.string.settings_appearance_player_group))
             GlasmioGroupedList {
                 SettingsChoiceRow(
                     title = stringResource(R.string.appearance_player_background),
@@ -552,6 +571,31 @@ fun SettingsPage(
                         },
                     )
                 }
+                if (showFluidTuning) {
+                    GlasmioSettingsSliderRow(
+                        title = bgFlowSpeedTitle,
+                        description = bgFlowSpeedDesc,
+                        systemName = "wind",
+                        value = bgDriftSpeed,
+                        valueRange = 0f..2f,
+                        valueLabel = { "%.1f×".format(it) },
+                        onValueChange = { viewModel.saveBgDriftSpeed(it) },
+                    )
+                    GlasmioSettingsSliderRow(
+                        title = bgColorIntensityTitle,
+                        description = bgColorIntensityDesc,
+                        systemName = "drop.halffull",
+                        value = bgColorIntensity,
+                        valueRange = 0f..1.5f,
+                        valueLabel = { "%.0f%%".format(it * 100) },
+                        onValueChange = { viewModel.saveBgColorIntensity(it) },
+                    )
+                }
+            }
+
+            // ── 3. 玻璃材质与导航 ──
+            IanSettingsSectionTitle(stringResource(R.string.settings_appearance_glass_nav_group))
+            GlasmioGroupedList {
                 SettingsChoiceRow(
                     title = stringResource(R.string.settings_glass_effect_title),
                     description = stringResource(R.string.settings_glass_effect_desc),
@@ -559,36 +603,13 @@ fun SettingsPage(
                     options = glassOptions,
                     current = glassEffectMode,
                     sfSymbol = "sparkles.rectangle.stack",
-                    showTopSeparator = true,
+                    showTopSeparator = false,
                     onSelect = { viewModel.saveGlassEffectMode(it) },
                 )
-                GlasmioSettingsSliderRow(
-                    title = bgFlowSpeedTitle,
-                    description = bgFlowSpeedDesc,
-                    systemName = "wind",
-                    value = bgDriftSpeed,
-                    valueRange = 0f..2f,
-                    valueLabel = { "%.1f×".format(it) },
-                    onValueChange = { viewModel.saveBgDriftSpeed(it) },
-                )
-                GlasmioSettingsSliderRow(
-                    title = bgColorIntensityTitle,
-                    description = bgColorIntensityDesc,
-                    systemName = "drop.halffull",
-                    value = bgColorIntensity,
-                    valueRange = 0f..1.5f,
-                    valueLabel = { "%.0f%%".format(it * 100) },
-                    onValueChange = { viewModel.saveBgColorIntensity(it) },
-                )
-            }
-
-            Spacer(Modifier.height(14.dp))
-            GlasmioGroupedList {
                 GlasmioListRow(
                     title = showSettingsTabTitle,
                     subtitle = showSettingsTabDesc,
                     systemName = "rectangle.bottomthird.inset.filled",
-                    showTopSeparator = false,
                     trailing = {
                         GlasmioSwitch(
                             checked = showSettingsTab,
@@ -612,32 +633,109 @@ fun SettingsPage(
     }
 
     val storageSection: @Composable () -> Unit = {
-        GlasmioGroupedList {
-            GlasmioListRow(
-                title = clearImageCacheTitle,
-                subtitle = clearImageCacheDesc,
-                systemName = "photo.stack",
-                showTopSeparator = false,
-                onClick = {
-                    @OptIn(coil.annotation.ExperimentalCoilApi::class)
-                    context.imageLoader.diskCache?.clear()
-                    context.imageLoader.memoryCache?.clear()
-                    AppToastManager.show(cacheClearedToast)
-                },
+        LaunchedEffect(Unit) {
+            viewModel.refreshStorageUsage()
+        }
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // ── 1. iOS 风格可视化分段存储空间概览卡 ──
+            StorageOverviewCard(
+                usage = storageUsage,
+                isBusy = isCleaningStorage,
             )
-            GlasmioListRow(
-                title = clearSearchHistoryTitle,
-                subtitle = clearSearchHistoryDesc,
-                systemName = "clock.arrow.circlepath",
-                onClick = {
-                    viewModel.clearSearchHistory()
-                    AppToastManager.show(searchHistoryClearedToast)
-                },
-            )
+
+            // ── 2. 分类明细与按项清理 ──
+            IanSettingsSectionTitle(stringResource(R.string.settings_storage_breakdown_title))
+            GlasmioGroupedList {
+                GlasmioListRow(
+                    title = stringResource(R.string.settings_storage_downloads),
+                    subtitle = stringResource(R.string.settings_storage_downloads_desc, storageUsage.downloadedCount),
+                    systemName = "arrow.down.circle",
+                    showTopSeparator = false,
+                    showDisclosure = onOpenDownloads != null,
+                    onClick = onOpenDownloads,
+                    trailing = {
+                        Text(
+                            text = formatStorageSize(storageUsage.downloadedBytes),
+                            style = IosTypography.subheadline,
+                            color = colors.secondaryContent,
+                        )
+                    },
+                )
+                GlasmioListRow(
+                    title = stringResource(R.string.settings_storage_audio_cache),
+                    subtitle = stringResource(R.string.settings_storage_audio_cache_desc),
+                    systemName = "waveform",
+                    enabled = !isCleaningStorage,
+                    showDisclosure = false,
+                    onClick = {
+                        viewModel.clearCache { AppToastManager.show(audioCacheClearedToast) }
+                    },
+                    trailing = {
+                        Text(
+                            text = formatStorageSize(storageUsage.audioCacheBytes),
+                            style = IosTypography.subheadline,
+                            color = colors.secondaryContent,
+                        )
+                    },
+                )
+                GlasmioListRow(
+                    title = stringResource(R.string.settings_storage_visual_cache),
+                    subtitle = stringResource(R.string.settings_storage_visual_cache_desc),
+                    systemName = "photo.stack",
+                    enabled = !isCleaningStorage,
+                    showDisclosure = false,
+                    onClick = {
+                        viewModel.clearVisualCaches { AppToastManager.show(cacheClearedToast) }
+                    },
+                    trailing = {
+                        Text(
+                            text = formatStorageSize(storageUsage.visualCacheBytes),
+                            style = IosTypography.subheadline,
+                            color = colors.secondaryContent,
+                        )
+                    },
+                )
+                GlasmioListRow(
+                    title = clearSearchHistoryTitle,
+                    subtitle = clearSearchHistoryDesc,
+                    systemName = "clock.arrow.circlepath",
+                    showDisclosure = false,
+                    onClick = {
+                        viewModel.clearSearchHistory()
+                        AppToastManager.show(searchHistoryClearedToast)
+                    },
+                )
+            }
+
+            // ── 3. 一键清理全部可释放缓存（安全保留离线下载歌曲）──
+            Spacer(Modifier.height(16.dp))
+            GlasmioGroupedList {
+                GlasmioListRow(
+                    title = stringResource(R.string.settings_storage_clear_all),
+                    systemName = "trash",
+                    titleColor = if (storageUsage.reclaimableBytes > 0L) colors.destructive else colors.secondaryContent,
+                    enabled = !isCleaningStorage && storageUsage.reclaimableBytes > 0L,
+                    showTopSeparator = false,
+                    showDisclosure = false,
+                    trailing = {
+                        if (isCleaningStorage) {
+                            IanProgressIndicator(color = colors.accent, size = 16.dp)
+                        } else {
+                            Text(
+                                text = formatStorageSize(storageUsage.reclaimableBytes),
+                                style = IosTypography.subheadline,
+                                color = colors.secondaryContent,
+                            )
+                        }
+                    },
+                    onClick = { showClearAllCacheConfirm = true },
+                )
+            }
+            GlasmioGroupedTableFooter(stringResource(R.string.settings_storage_footer_safe))
         }
     }
 
-    val accountSection: @Composable () -> Unit = {
+    val credentialsSection: @Composable () -> Unit = {
         Column(modifier = Modifier.fillMaxWidth()) {
             GlasmioSectionTitle(qqCookieTitle)
             GlasmioGroupedList {
@@ -675,7 +773,6 @@ fun SettingsPage(
 
     val aboutSection: @Composable () -> Unit = {
         val iconShape = remember { ContinuousRoundedRectangle(18.dp) }
-        // ── 头部：图标 + 名称（主题色）+ 版本号，仿 MeiloX 关于页 ──
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -699,15 +796,12 @@ fun SettingsPage(
             }
             Spacer(Modifier.height(12.dp))
             Text(
-                // 展示名统一走 strings.xml 的 app_name（IMusic），不再硬编码旧品牌名
                 text = stringResource(R.string.app_name),
                 style = IosTypography.title2,
                 fontWeight = FontWeight.Bold,
-                // 名称跟随全局主题色，与启动图标主色呼应
                 color = colors.accent,
             )
             Spacer(Modifier.height(4.dp))
-            // 版本号来自 BuildConfig，永远与实际安装包一致
             Text(
                 text = stringResource(R.string.about_version_format, BuildConfig.VERSION_NAME),
                 style = IosTypography.subheadline,
@@ -715,7 +809,6 @@ fun SettingsPage(
             )
         }
 
-        // ── 「开发」分组：检查更新 / 诊断日志 ──
         IanSettingsSectionTitle(stringResource(R.string.about_section_develop))
         GlasmioGroupedList {
             GlasmioListRow(
@@ -723,7 +816,6 @@ fun SettingsPage(
                 systemName = "arrow.clockwise",
                 showTopSeparator = false,
                 onClick = {
-                    // 真实检查更新：拉清单比对 versionCode；连点 7 下保留彩蛋
                     updateClickCount++
                     currentUpdateToast?.cancel()
                     if (updateClickCount >= 7) {
@@ -762,7 +854,6 @@ fun SettingsPage(
             )
         }
 
-        // ── 「开源致谢」分组：每项名称 + 用途副标题，可点开项目主页 ──
         IanSettingsSectionTitle(stringResource(R.string.about_open_source_title))
         GlasmioGroupedList {
             OpenSourceCredits.forEachIndexed { index, credit ->
@@ -818,30 +909,42 @@ fun SettingsPage(
     }
 
     val sections: List<SettingsNavEntry> = listOf(
-        SettingsNavEntry("playback", sectionPlaybackQuality, "waveform", playbackQualitySection),
-        SettingsNavEntry("effects", sectionEffects, "slider.horizontal.3", effectsSection),
-        SettingsNavEntry("lyrics", lyricsSettingsTitle, "quote.bubble", lyricsSection),
-        SettingsNavEntry("appearance", sectionAppearance, "paintbrush", appearanceSection),
-        SettingsNavEntry("island", sectionIsland, "sparkles", islandSection),
-        SettingsNavEntry("storage", sectionStorage, "internaldrive.fill", storageSection),
-        SettingsNavEntry("account", sectionAccount, "person.crop.circle", accountSection),
-        SettingsNavEntry("about", sectionAbout, "info.circle", aboutSection),
+        SettingsNavEntry("playback", sectionPlaybackQuality, "waveform", currentQuality.label, playbackQualitySection),
+        SettingsNavEntry("effects", sectionEffects, "slider.horizontal.3", effectsSummary, effectsSection),
+        SettingsNavEntry("lyrics", lyricsSettingsTitle, "quote.bubble", lyricsSummary, lyricsSection),
+        SettingsNavEntry("appearance", sectionAppearance, "paintbrush", themeModeSummary, appearanceSection),
+        SettingsNavEntry("island", sectionIsland, "sparkles", islandSummary, islandSection),
+        SettingsNavEntry("storage", sectionStorage, "internaldrive.fill", storageSummary, storageSection),
+        SettingsNavEntry("credentials", sectionCredentials, "key.horizontal", credentialSummary, credentialsSection),
+        SettingsNavEntry("about", sectionAbout, "info.circle", "v${BuildConfig.VERSION_NAME}", aboutSection),
     ) + if (hasCrashLogs) {
-        listOf(SettingsNavEntry("diagnostics", sectionDiagnostics, "exclamationmark.triangle", diagnosticsSection))
+        listOf(SettingsNavEntry("diagnostics", sectionDiagnostics, "exclamationmark.triangle", null, diagnosticsSection))
     } else emptyList()
 
-    // 手机单栏一级页的分组行必须按 key 取下标：写死数字会在插入新分区后整体错位
-    // （之前新增「灵动岛」后，点「存储」打开的是灵动岛页）。
-    fun sectionIndex(key: String): Int = sections.indexOfFirst { it.key == key }
+    val groups: List<SettingsNavGroup> = listOf(
+        SettingsNavGroup("music_audio", stringResource(R.string.settings_group_music_audio), listOf("playback", "effects", "lyrics")),
+        SettingsNavGroup("appearance_ux", stringResource(R.string.settings_group_appearance_interaction), listOf("appearance", "island")),
+        SettingsNavGroup("data_security", stringResource(R.string.settings_group_data_security), listOf("storage", "credentials")),
+        SettingsNavGroup(
+            "app_info",
+            stringResource(R.string.settings_group_app_info),
+            listOf("about") + if (hasCrashLogs) listOf("diagnostics") else emptyList(),
+        ),
+    )
 
+    fun sectionIndex(key: String): Int = sections.indexOfFirst { it.key == key }
     val safeSelectedIndex = selectedSectionIndex.coerceIn(0, sections.lastIndex)
 
+    val handleAccountCardClick: () -> Unit = {
+        if (onOpenAccount != null) {
+            onOpenAccount()
+        } else {
+            val credIdx = sectionIndex("credentials")
+            if (useDualPane) selectedSectionIndex = credIdx else openedSectionIndex = credIdx
+        }
+    }
+
     if (useDualPane) {
-        // 平板双栏必须走 GlasmioPinnedPage：其内部 GlasmioPageBody 用
-        // windowInsetsPadding(glasmioPageHorizontalInsets(includeSidebar = true)) 消费侧栏宽度，
-        // 并以 statusBars + 62dp 工具条高度为顶部 TabBar 让位。
-        // 裸 Row / LazyColumn 会让侧栏与顶部 TabBar 直接盖住设置内容（已实测）。
-        // 标题隐藏规则与 IanPinnedListPage 保持一致：TopTabs 根页且侧栏收起时让位给 TabBar。
         val isTopTabsRoot = LocalGlasmioNavigationLayout.current == GlasmioNavigationLayout.TopTabs &&
             !showBackButton
         val sidebarExpanded = LocalGlasmioSidebarExpanded.current
@@ -861,38 +964,63 @@ fun SettingsPage(
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 LazyColumn(
-                    modifier = Modifier.weight(0.34f).fillMaxHeight(),
+                    modifier = Modifier.weight(0.36f).fillMaxHeight(),
                     contentPadding = PaddingValues(start = 16.dp, top = 16.dp, bottom = 32.dp + bottomPadding),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    item(key = "exp_list") {
-                        GlasmioGroupedList {
-                            sections.forEachIndexed { index, entry ->
-                                GlasmioListRow(
-                                    title = entry.title,
-                                    systemName = entry.sfSymbol,
-                                    showTopSeparator = index > 0,
-                                    showDisclosure = false,
-                                    titleColor = if (index == safeSelectedIndex) colors.accent else Color.Unspecified,
-                                    onClick = { selectedSectionIndex = index },
-                                )
+                    item(key = "exp_account_banner") {
+                        SettingsAccountBannerCard(
+                            userProfile = userProfile,
+                            isSyncingCloud = isSyncingCloud,
+                            onClick = handleAccountCardClick,
+                        )
+                    }
+                    groups.forEach { group ->
+                        item(key = "exp_title_${group.id}") {
+                            IanSettingsSectionTitle(group.title)
+                        }
+                        item(key = "exp_group_${group.id}") {
+                            GlasmioGroupedList {
+                                group.keys.forEachIndexed { idxInGroup, key ->
+                                    val entryIdx = sectionIndex(key)
+                                    val entry = sections.getOrNull(entryIdx) ?: return@forEachIndexed
+                                    val selected = entryIdx == safeSelectedIndex
+                                    GlasmioListRow(
+                                        title = entry.title,
+                                        systemName = entry.sfSymbol,
+                                        showTopSeparator = idxInGroup > 0,
+                                        showDisclosure = false,
+                                        titleColor = if (selected) colors.accent else Color.Unspecified,
+                                        trailing = entry.summary?.let { value ->
+                                            {
+                                                Text(
+                                                    text = value,
+                                                    style = IosTypography.footnote,
+                                                    color = if (selected) colors.accent else colors.tertiaryContent,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        },
+                                        onClick = { selectedSectionIndex = entryIdx },
+                                    )
+                                }
                             }
                         }
                     }
                 }
-                // 右栏内容切换：与全应用转场同源（IanRouteTransitionDefaults），
-                // 之前是 item key 变化直接硬切 —— 平板下表现为"跳来跳去"。
                 AnimatedContent(
                     targetState = safeSelectedIndex,
-                    modifier = Modifier.weight(0.66f).fillMaxHeight(),
+                    modifier = Modifier.weight(0.64f).fillMaxHeight(),
                     transitionSpec = { ianRouteTransform(IanRouteTransitionKind.SEARCH) },
                     label = "SettingsDualPaneDetailTransition",
-                ) { sectionIndex ->
+                ) { sectionIdx ->
                     LazyColumn(
                         modifier = Modifier.fillMaxSize().widthIn(max = 720.dp),
                         contentPadding = PaddingValues(end = 20.dp, top = 16.dp, bottom = 32.dp + bottomPadding),
                     ) {
-                        item(key = "exp_detail_$sectionIndex") {
-                            sections[sectionIndex].content()
+                        item(key = "exp_detail_$sectionIdx") {
+                            sections[sectionIdx].content()
                         }
                     }
                 }
@@ -916,85 +1044,42 @@ fun SettingsPage(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = if (showBackButton) Modifier.iosSwipeBack(enabled = true, onBack = onBack) else Modifier,
                 ) {
-                    item(key = "sec-playback-title") {
-                        IanSettingsSectionTitle(sectionPlaybackQuality)
-                    }
-                    item(key = "sec-playback-group") {
-                        GlasmioGroupedList {
-                            GlasmioListRow(
-                                title = sectionPlaybackQuality,
-                                systemName = "waveform",
-                                showTopSeparator = false,
-                                onClick = { openedSectionIndex = sectionIndex("playback") },
-                            )
-                            GlasmioListRow(
-                                title = sectionEffects,
-                                systemName = "slider.horizontal.3",
-                                onClick = { openedSectionIndex = sectionIndex("effects") },
-                            )
-                            GlasmioListRow(
-                                title = lyricsSettingsTitle,
-                                systemName = "quote.bubble",
-                                onClick = { openedSectionIndex = sectionIndex("lyrics") },
-                            )
-                        }
+                    // ── 顶部 Apple ID 风格个人账号名片 ──
+                    item(key = "sec-account-banner") {
+                        SettingsAccountBannerCard(
+                            userProfile = userProfile,
+                            isSyncingCloud = isSyncingCloud,
+                            onClick = handleAccountCardClick,
+                        )
                     }
 
-                    item(key = "sec-appearance-title") {
-                        IanSettingsSectionTitle(sectionAppearance)
-                    }
-                    item(key = "sec-appearance-group") {
-                        GlasmioGroupedList {
-                            GlasmioListRow(
-                                title = sectionAppearance,
-                                systemName = "paintbrush",
-                                showTopSeparator = false,
-                                onClick = { openedSectionIndex = sectionIndex("appearance") },
-                            )
-                            GlasmioListRow(
-                                title = sectionIsland,
-                                systemName = "sparkles",
-                                onClick = { openedSectionIndex = sectionIndex("island") },
-                            )
+                    groups.forEach { group ->
+                        item(key = "sec-title-${group.id}") {
+                            IanSettingsSectionTitle(group.title)
                         }
-                    }
-
-                    item(key = "sec-storage-title") {
-                        IanSettingsSectionTitle(sectionStorage)
-                    }
-                    item(key = "sec-storage-group") {
-                        GlasmioGroupedList {
-                            GlasmioListRow(
-                                title = sectionStorage,
-                                systemName = "internaldrive.fill",
-                                showTopSeparator = false,
-                                onClick = { openedSectionIndex = sectionIndex("storage") },
-                            )
-                            GlasmioListRow(
-                                title = sectionAccount,
-                                systemName = "person.crop.circle",
-                                onClick = { openedSectionIndex = sectionIndex("account") },
-                            )
-                        }
-                    }
-
-                    item(key = "sec-about-title") {
-                        IanSettingsSectionTitle(sectionAbout)
-                    }
-                    item(key = "sec-about-group") {
-                        GlasmioGroupedList {
-                            GlasmioListRow(
-                                title = sectionAbout,
-                                systemName = "info.circle",
-                                showTopSeparator = false,
-                                onClick = { openedSectionIndex = sectionIndex("about") },
-                            )
-                            if (hasCrashLogs) {
-                                GlasmioListRow(
-                                    title = sectionDiagnostics,
-                                    systemName = "exclamationmark.triangle",
-                                    onClick = { openedSectionIndex = sectionIndex("diagnostics") },
-                                )
+                        item(key = "sec-group-${group.id}") {
+                            GlasmioGroupedList {
+                                group.keys.forEachIndexed { idxInGroup, key ->
+                                    val entryIdx = sectionIndex(key)
+                                    val entry = sections.getOrNull(entryIdx) ?: return@forEachIndexed
+                                    GlasmioListRow(
+                                        title = entry.title,
+                                        systemName = entry.sfSymbol,
+                                        showTopSeparator = idxInGroup > 0,
+                                        trailing = entry.summary?.let { value ->
+                                            {
+                                                Text(
+                                                    text = value,
+                                                    style = IosTypography.subheadline,
+                                                    color = colors.secondaryContent,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        },
+                                        onClick = { openedSectionIndex = entryIdx },
+                                    )
+                                }
                             }
                         }
                     }
@@ -1021,6 +1106,35 @@ fun SettingsPage(
         }
     }
 
+    if (showClearAllCacheConfirm) {
+        GlasmioAlertDialog(
+            onDismissRequest = { showClearAllCacheConfirm = false },
+            title = stringResource(R.string.settings_storage_clear_all_confirm_title),
+            message = stringResource(
+                R.string.settings_storage_clear_all_confirm_msg,
+                formatStorageSize(storageUsage.reclaimableBytes),
+            ),
+            visible = true,
+            buttons = listOf(
+                GlasmioAlertButtonSpec(
+                    label = stringResource(R.string.action_cancel),
+                    onClick = { showClearAllCacheConfirm = false },
+                    role = GlasmioAlertButtonRole.Cancel,
+                ),
+                GlasmioAlertButtonSpec(
+                    label = stringResource(R.string.settings_storage_clear_confirm_action),
+                    onClick = {
+                        showClearAllCacheConfirm = false
+                        viewModel.clearAllReclaimableCaches {
+                            AppToastManager.show(allCacheClearedToast)
+                        }
+                    },
+                    role = GlasmioAlertButtonRole.Destructive,
+                ),
+            ),
+        )
+    }
+
     if (showUpdateEasterEgg) {
         Dialog(onDismissRequest = { showUpdateEasterEgg = false }) {
             val imageLoader = ImageLoader.Builder(context)
@@ -1035,7 +1149,7 @@ fun SettingsPage(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(com.kyant.capsule.ContinuousRoundedRectangle(24.dp)),
+                    .clip(ContinuousRoundedRectangle(24.dp)),
                 contentAlignment = Alignment.Center,
             ) {
                 Image(
@@ -1050,5 +1164,476 @@ fun SettingsPage(
                 )
             }
         }
+    }
+}
+
+/**
+ * Apple ID 风格设置页顶部个人账号名片（点击直达账号主页）。
+ */
+@Composable
+private fun SettingsAccountBannerCard(
+    userProfile: QQUserProfile?,
+    isSyncingCloud: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = LocalGlassColors.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scaleState = animateFloatAsState(
+        targetValue = if (pressed) 0.98f else 1f,
+        animationSpec = SpringPresets.liquidDroplet(),
+        label = "SettingsAccountCardScale",
+    )
+
+    GlasmioGroupedList(
+        modifier = Modifier.graphicsLayer {
+            val s = scaleState.value
+            scaleX = s
+            scaleY = s
+        },
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = onClick,
+                )
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(54.dp)
+                    .clip(CircleShape)
+                    .background(colors.content.copy(alpha = if (colors.isDark) 0.08f else 0.05f))
+                    .homeArtworkBorder(CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                val avatarUrl = userProfile?.avatarUrl
+                if (!avatarUrl.isNullOrBlank()) {
+                    IanAsyncImage(
+                        model = avatarUrl,
+                        contentDescription = userProfile.nickname,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    SfIcon(
+                        systemName = "person.crop.circle.fill",
+                        contentDescription = null,
+                        tint = colors.accent,
+                        size = 32.dp,
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = userProfile?.nickname?.ifBlank { stringResource(R.string.account_profile_title) }
+                            ?: stringResource(R.string.settings_account_banner_login_title),
+                        style = IosTypography.headline,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.content,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (userProfile != null && userProfile.vipLabel.isNotBlank()) {
+                        val badgeTint = if (userProfile.isVip) colors.accent else colors.secondaryContent
+                        Box(
+                            modifier = Modifier
+                                .clip(Capsule())
+                                .background(badgeTint.copy(alpha = if (colors.isDark) 0.18f else 0.11f))
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = userProfile.vipLabel,
+                                style = SettingsVipBadgeStyle,
+                                color = badgeTint,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = when {
+                        userProfile == null -> stringResource(R.string.settings_account_banner_login_desc)
+                        isSyncingCloud -> stringResource(R.string.account_syncing)
+                        else -> stringResource(R.string.settings_account_banner_connected_desc)
+                    },
+                    style = IosTypography.footnote,
+                    color = colors.secondaryContent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            SfIcon(
+                systemName = "chevron.right",
+                contentDescription = null,
+                tint = colors.tertiaryContent,
+                size = 13.dp,
+                weight = FontWeight.SemiBold,
+            )
+        }
+    }
+}
+
+/**
+ * iOS 风格三连可视化主题外观卡片（跟随系统 / 浅色 / 深色）：
+ * 微缩界面预览 + 绘制期按压弹簧，摒弃呆板三行打勾列表。
+ */
+@Composable
+private fun ThemeAppearanceSelectorCard(
+    selectedMode: String,
+    systemLabel: String,
+    lightLabel: String,
+    darkLabel: String,
+    onSelect: (String) -> Unit,
+) {
+    GlasmioGroupedList {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            ThemePreviewOption(
+                mode = "system",
+                label = systemLabel,
+                selected = selectedMode == "system",
+                onClick = { onSelect("system") },
+                modifier = Modifier.weight(1f),
+            )
+            ThemePreviewOption(
+                mode = "light",
+                label = lightLabel,
+                selected = selectedMode == "light",
+                onClick = { onSelect("light") },
+                modifier = Modifier.weight(1f),
+            )
+            ThemePreviewOption(
+                mode = "dark",
+                label = darkLabel,
+                selected = selectedMode == "dark",
+                onClick = { onSelect("dark") },
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ThemePreviewOption(
+    mode: String,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalGlassColors.current
+    val previewShape = remember { ContinuousRoundedRectangle(14.dp) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scaleState = animateFloatAsState(
+        targetValue = if (pressed) 0.96f else 1f,
+        animationSpec = SpringPresets.liquidDroplet(),
+        label = "ThemePreviewScale",
+    )
+
+    Column(
+        modifier = modifier
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.RadioButton,
+                onClick = onClick,
+            ),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(68.dp)
+                .clip(previewShape)
+                .then(
+                    if (selected) Modifier.border(2.dp, colors.accent, previewShape)
+                    else Modifier.homeArtworkBorder(previewShape),
+                ),
+        ) {
+            when (mode) {
+                "light" -> {
+                    ThemeMiniCanvas(isDarkCanvas = false, accent = colors.accent, modifier = Modifier.fillMaxSize())
+                }
+                "dark" -> {
+                    ThemeMiniCanvas(isDarkCanvas = true, accent = colors.accent, modifier = Modifier.fillMaxSize())
+                }
+                else -> {
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        ThemeMiniCanvas(
+                            isDarkCanvas = false,
+                            accent = colors.accent,
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                        )
+                        ThemeMiniCanvas(
+                            isDarkCanvas = true,
+                            accent = colors.accent,
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                        )
+                    }
+                }
+            }
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (selected) {
+                SfIcon(
+                    systemName = "checkmark.circle.fill",
+                    contentDescription = null,
+                    tint = colors.accent,
+                    size = 13.dp,
+                )
+            }
+            Text(
+                text = label,
+                style = IosTypography.footnote,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (selected) colors.content else colors.secondaryContent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ThemeMiniCanvas(
+    isDarkCanvas: Boolean,
+    accent: Color,
+    modifier: Modifier = Modifier,
+) {
+    val bg = if (isDarkCanvas) Color(0xFF141417) else Color(0xFFF3F4F8)
+    val card = if (isDarkCanvas) Color(0xFF26262B) else Color.White
+    val line = if (isDarkCanvas) Color.White.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.14f)
+    Column(
+        modifier = modifier
+            .background(bg)
+            .padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(0.55f)
+                .height(6.dp)
+                .clip(Capsule())
+                .background(accent.copy(alpha = 0.85f)),
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .clip(ContinuousRoundedRectangle(6.dp))
+                .background(card)
+                .padding(6.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Box(Modifier.fillMaxWidth(0.75f).height(4.dp).clip(Capsule()).background(line))
+                Box(Modifier.fillMaxWidth(0.48f).height(4.dp).clip(Capsule()).background(line.copy(alpha = line.alpha * 0.65f)))
+            }
+        }
+    }
+}
+
+/**
+ * iOS「存储空间」风格可视化分段条卡片：
+ * 展示应用总占用与可释放缓存，4 段彩色比例条由 `drawBehind` 弹簧动画绘制（0 重组）。
+ */
+@Composable
+private fun StorageOverviewCard(
+    usage: AppStorageUsage,
+    isBusy: Boolean,
+) {
+    val colors = LocalGlassColors.current
+    val fractions = remember(usage) { computeStorageSegmentFractions(usage) }
+    val f0 = animateFloatAsState(fractions[0], SpringPresets.liquidSheet(), label = "StorageSeg0")
+    val f1 = animateFloatAsState(fractions[1], SpringPresets.liquidSheet(), label = "StorageSeg1")
+    val f2 = animateFloatAsState(fractions[2], SpringPresets.liquidSheet(), label = "StorageSeg2")
+    val f3 = animateFloatAsState(fractions[3], SpringPresets.liquidSheet(), label = "StorageSeg3")
+
+    val colorDownloads = colors.accent
+    val colorAudio = Color(0xFF34C759)
+    val colorVisual = Color(0xFF5AC8FA)
+    val colorDb = colors.tertiaryContent
+    val emptyTrackColor = colors.content.copy(alpha = if (colors.isDark) 0.10f else 0.06f)
+
+    GlasmioGroupedList {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = stringResource(R.string.settings_storage_total_title),
+                        style = IosTypography.footnote,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.secondaryContent,
+                    )
+                    Text(
+                        text = if (usage.loaded) formatStorageSize(usage.totalManagedBytes) else "…",
+                        style = IosTypography.title1,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.content,
+                    )
+                }
+                if (isBusy) {
+                    IanProgressIndicator(color = colors.accent, size = 18.dp)
+                } else if (usage.loaded) {
+                    Text(
+                        text = stringResource(
+                            R.string.settings_storage_reclaimable_summary,
+                            formatStorageSize(usage.reclaimableBytes),
+                        ),
+                        style = IosTypography.footnote,
+                        color = colors.secondaryContent,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            // 10dp 苹果风格 4 段圆角胶囊存储条（绘制期读取，0 重组）
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(10.dp)
+                    .clip(Capsule())
+                    .drawBehind {
+                        drawRect(emptyTrackColor)
+                        val segs = listOf(
+                            f0.value to colorDownloads,
+                            f1.value to colorAudio,
+                            f2.value to colorVisual,
+                            f3.value to colorDb,
+                        )
+                        val gapPx = 2.dp.toPx()
+                        val activeCount = segs.count { it.first > 0.002f }
+                        val usableWidth = (size.width - gapPx * (activeCount - 1).coerceAtLeast(0)).coerceAtLeast(0f)
+                        var cursorX = 0f
+                        segs.forEach { (frac, color) ->
+                            if (frac <= 0.002f) return@forEach
+                            val w = usableWidth * frac
+                            drawRect(
+                                color = color,
+                                topLeft = Offset(cursorX, 0f),
+                                size = Size(w, size.height),
+                            )
+                            cursorX += w + gapPx
+                        }
+                    },
+            )
+
+            // 2×2 克制图例
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    StorageLegendDot(
+                        color = colorDownloads,
+                        label = stringResource(R.string.settings_storage_legend_downloads),
+                        sizeText = formatStorageSize(usage.downloadedBytes),
+                        modifier = Modifier.weight(1f),
+                    )
+                    StorageLegendDot(
+                        color = colorAudio,
+                        label = stringResource(R.string.settings_storage_legend_audio),
+                        sizeText = formatStorageSize(usage.audioCacheBytes),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    StorageLegendDot(
+                        color = colorVisual,
+                        label = stringResource(R.string.settings_storage_legend_visual),
+                        sizeText = formatStorageSize(usage.visualCacheBytes),
+                        modifier = Modifier.weight(1f),
+                    )
+                    StorageLegendDot(
+                        color = colorDb,
+                        label = stringResource(R.string.settings_storage_legend_db),
+                        sizeText = formatStorageSize(usage.databaseBytes),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StorageLegendDot(
+    color: Color,
+    label: String,
+    sizeText: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalGlassColors.current
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(color),
+        )
+        Text(
+            text = label,
+            style = IosTypography.caption1,
+            color = colors.secondaryContent,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        Text(
+            text = sizeText,
+            style = IosTypography.caption1,
+            fontWeight = FontWeight.Medium,
+            color = colors.tertiaryContent,
+            maxLines = 1,
+        )
     }
 }
