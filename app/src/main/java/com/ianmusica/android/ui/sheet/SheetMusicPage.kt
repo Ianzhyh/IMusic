@@ -1,7 +1,9 @@
 package com.ianmusica.android.ui.sheet
 
-import androidx.compose.foundation.clickable
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -11,30 +13,45 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.SheetMusic
+import com.ianmusica.android.ui.components.IanAsyncImage
+import com.ianmusica.android.ui.components.IanHomeRowHorizontalPadding
 import com.ianmusica.android.ui.components.IanPinnedListPage
 import com.ianmusica.android.ui.components.IanProgressIndicator
+import com.ianmusica.android.ui.components.homeArtworkBorder
+import com.ianmusica.android.ui.components.iosSwipeBack
+import com.kyant.capsule.ContinuousRoundedRectangle
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassColors
-import io.github.neoruaa.glasmio.ui.GlasmioIconButton
 import io.github.neoruaa.glasmio.icons.SfIcon
+import io.github.neoruaa.glasmio.ui.GlasmioButton
+import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
+import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
+import io.github.neoruaa.glasmio.ui.GlasmioIconButton
+import io.github.neoruaa.glasmio.ui.GlasmioListRow
+import io.github.neoruaa.glasmio.ui.GlasmioSectionTitle
 
 /**
- * 曲谱页。
+ * 曲谱列表页（iOS 26 Liquid Glass / Apple Music 风格）。
  *
- * 复用 [IanPinnedListPage] 外壳以保持与下载/歌单等二级页一致的顶栏、
- * 大标题折叠与返回手势行为。
- *
- * 曲谱详情（乐谱图片/PDF）交给系统浏览器打开：站内渲染需要自行解码图片或
- * 内嵌 PDF 查看器，超出本轮「打通协议」的范围。
+ * - 采用 [IanPinnedListPage] + [GlasmioGroupedList] + [GlasmioListRow] 对称分隔线；
+ * - 封面使用 `ContinuousRoundedRectangle(10.dp)` + `.homeArtworkBorder()`；
+ * - 空态与失败态采用纯正 iOS 26 无圆底 `ContentUnavailableView`；
+ * - 完整支持 `<` 返回、物理返回键与左边缘 `iosSwipeBack`。
  */
 @Composable
 fun SheetMusicPage(
@@ -42,22 +59,28 @@ fun SheetMusicPage(
     songTitle: String,
     onBack: () -> Unit,
     onOpenSheet: (SheetMusic) -> Unit,
+    bottomPadding: Dp = 0.dp,
     modifier: Modifier = Modifier,
     viewModel: SheetMusicViewModel = hiltViewModel(),
 ) {
     LaunchedEffect(songMid) { viewModel.load(songMid) }
+    BackHandler(onBack = onBack)
+
     val state by viewModel.state.collectAsStateWithLifecycle()
     val colors = LocalGlassColors.current
     val listState = rememberLazyListState()
+    val thumbShape = remember { ContinuousRoundedRectangle(10.dp) }
 
     IanPinnedListPage(
         title = stringResource(R.string.sheet_music_title),
         subtitle = songTitle.takeIf { it.isNotBlank() },
         listState = listState,
         onNavigateBack = onBack,
-        modifier = modifier,
-        // 空/加载/失败三态都不需要下拉刷新（有专门的「重试」按钮），
-        // 只在成功态允许下拉重新拉取。
+        bottomPadding = bottomPadding,
+        horizontalContentPadding = 0.dp,
+        largeTitleHorizontalPadding = IanHomeRowHorizontalPadding,
+        backgroundColor = if (colors.isDark) colors.groupedBackground else Color.White,
+        modifier = modifier.iosSwipeBack(enabled = true, onBack = onBack),
         isRefreshing = false,
         onRefresh = if (state is SheetMusicUiState.Success) {
             { viewModel.retry() }
@@ -70,104 +93,150 @@ fun SheetMusicPage(
                     onClick = { viewModel.retry() },
                     nativeNavigationFlex = true,
                 ) {
-                    SfIcon(systemName = "arrow.clockwise", contentDescription = stringResource(R.string.sheet_music_retry))
+                    SfIcon(
+                        systemName = "arrow.clockwise",
+                        contentDescription = stringResource(R.string.sheet_music_retry),
+                    )
                 }
             }
         },
     ) {
         when (val s = state) {
-            is SheetMusicUiState.Loading -> item(key = "loading") {
-                CenteredStatus {
-                    IanProgressIndicator(color = colors.content, size = 24.dp)
+            is SheetMusicUiState.Loading -> item(key = "sheet-loading") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 80.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    IanProgressIndicator(color = colors.content, size = 26.dp)
                 }
             }
 
-            is SheetMusicUiState.Empty -> item(key = "empty") {
-                CenteredStatus {
-                    Text(
-                        text = stringResource(R.string.sheet_music_empty),
-                        style = IosTypography.footnote,
-                        color = colors.secondaryContent,
+            is SheetMusicUiState.Empty -> item(key = "sheet-empty") {
+                SheetContentUnavailable(
+                    systemName = "music.note.list",
+                    title = stringResource(R.string.sheet_music_empty_title),
+                    subtitle = stringResource(R.string.sheet_music_empty),
+                )
+            }
+
+            is SheetMusicUiState.Failed -> item(key = "sheet-failed") {
+                SheetContentUnavailable(
+                    systemName = "wifi.exclamationmark",
+                    title = stringResource(R.string.sheet_music_empty_title),
+                    subtitle = s.message.ifBlank { stringResource(R.string.sheet_music_empty) },
+                    actionLabel = stringResource(R.string.sheet_music_retry),
+                    onAction = { viewModel.retry() },
+                )
+            }
+
+            is SheetMusicUiState.Success -> {
+                item(key = "sheet-section-header") {
+                    GlasmioSectionTitle(
+                        title = stringResource(R.string.sheet_music_count_header, s.sheets.size),
+                        modifier = Modifier.padding(horizontal = IanHomeRowHorizontalPadding),
                     )
                 }
-            }
-
-            is SheetMusicUiState.Failed -> item(key = "failed") {
-                CenteredStatus {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                item(key = "sheet-grouped-list") {
+                    GlasmioGroupedList(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = IanHomeRowHorizontalPadding),
                     ) {
-                        Text(
-                            text = s.message.ifBlank { stringResource(R.string.sheet_music_empty) },
-                            style = IosTypography.footnote,
-                            color = colors.secondaryContent,
-                        )
-                        GlasmioIconButton(
-                            onClick = { viewModel.retry() },
-                        ) {
-                            SfIcon(
-                                systemName = "arrow.clockwise",
-                                contentDescription = stringResource(R.string.sheet_music_retry),
+                        s.sheets.forEachIndexed { index, sheet ->
+                            val meta = buildList {
+                                sheet.instrumentType.trim().takeIf { it.isNotEmpty() }?.let(::add)
+                                sheet.scoreType.trim().takeIf { it.isNotEmpty() }?.let(::add)
+                                val pages = sheet.pageCount.takeIf { it > 0 } ?: sheet.pictureUrls.size
+                                if (pages > 0) add(stringResource(R.string.sheet_music_page_count, pages))
+                            }.joinToString(" · ")
+
+                            GlasmioListRow(
+                                title = sheet.scoreName.ifBlank { sheet.scoreMid },
+                                subtitle = meta.takeIf { it.isNotBlank() },
+                                showTopSeparator = index > 0,
+                                onClick = { onOpenSheet(sheet) },
+                                leading = {
+                                    val thumbUrl = sheet.thumbnailUrl
+                                    Box(
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(thumbShape)
+                                            .background(colors.content.copy(alpha = 0.06f))
+                                            .homeArtworkBorder(thumbShape),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (thumbUrl.isNotBlank()) {
+                                            IanAsyncImage(
+                                                model = thumbUrl,
+                                                contentDescription = sheet.scoreName,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.matchParentSize(),
+                                            )
+                                        } else {
+                                            SfIcon(
+                                                systemName = "music.note.list",
+                                                contentDescription = null,
+                                                tint = colors.accent,
+                                                size = 20.dp,
+                                            )
+                                        }
+                                    }
+                                },
                             )
                         }
                     }
                 }
             }
-
-            is SheetMusicUiState.Success -> {
-                s.sheets.forEach { sheet ->
-                    item(key = sheet.scoreMid.ifEmpty { sheet.scoreName }) {
-                        SheetRow(sheet, onClick = { onOpenSheet(sheet) })
-                    }
-                }
-            }
         }
     }
 }
 
+/** 纯正 iOS 26 无圆底 ContentUnavailableView。 */
 @Composable
-private fun SheetRow(sheet: SheetMusic, onClick: () -> Unit) {
+internal fun SheetContentUnavailable(
+    systemName: String,
+    title: String,
+    subtitle: String,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
     val colors = LocalGlassColors.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+            .padding(top = 68.dp, start = 36.dp, end = 36.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(
-            text = sheet.scoreName.ifBlank { sheet.scoreMid },
-            style = IosTypography.body,
-            color = colors.content,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
+        SfIcon(
+            systemName = systemName,
+            contentDescription = null,
+            tint = colors.tertiaryContent,
+            size = 46.dp,
         )
-        // 元信息行：乐器 / 来源 / 页数。三者为空时不渲染整行。
-        val metaParts = buildList {
-            sheet.instrumentType.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
-            sheet.scoreType.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
-            if (sheet.pageCount > 0) add(stringResource(R.string.sheet_music_page_count, sheet.pageCount))
-        }
-        val meta = metaParts.joinToString(" · ")
-        if (meta.isNotBlank()) {
-            Text(
-                text = meta,
-                style = IosTypography.footnote,
-                color = colors.secondaryContent,
-            )
+        Text(
+            text = title,
+            style = IosTypography.title3,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.content,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            text = subtitle,
+            style = IosTypography.subheadline,
+            color = colors.secondaryContent,
+            textAlign = TextAlign.Center,
+        )
+        if (!actionLabel.isNullOrBlank() && onAction != null) {
+            GlasmioButton(
+                onClick = onAction,
+                size = GlasmioButtonSize.Small,
+                modifier = Modifier.padding(top = 6.dp),
+            ) {
+                Text(text = actionLabel, maxLines = 1, softWrap = false)
+            }
         }
     }
-}
-
-/** 空/加载/失败三态的统一占位：撑满一屏并居中。 */
-@Composable
-private fun CenteredStatus(content: @Composable () -> Unit) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 48.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) { content() }
 }
