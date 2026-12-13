@@ -57,6 +57,7 @@ fun LyricsSurface(
             positionMs = positionProvider,
             onSeekTo = onSeekTo,
             showTranslation = settings.showTranslation,
+            settings = settings,
             bottomPadding = bottomPadding,
             modifier = modifier.graphicsLayer { alpha = entryAlphaProvider().coerceIn(0f, 1f) },
         )

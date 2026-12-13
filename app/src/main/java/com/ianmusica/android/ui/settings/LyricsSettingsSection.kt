@@ -137,6 +137,17 @@ internal fun LyricsSettingsSection(
                 },
             )
             GlasmioListRow(
+                title = stringResource(R.string.lyrics_long_tone),
+                subtitle = stringResource(R.string.lyrics_long_tone_desc),
+                systemName = "waveform.path.ecg",
+                trailing = {
+                    GlasmioSwitch(
+                        checked = settings.longToneEnabled,
+                        onCheckedChange = { onSave(settings.copy(longToneEnabled = it)) },
+                    )
+                },
+            )
+            GlasmioListRow(
                 title = stringResource(R.string.lyrics_blur),
                 subtitle = stringResource(R.string.lyrics_blur_desc),
                 systemName = "drop",
@@ -157,6 +168,22 @@ internal fun LyricsSettingsSection(
                     onValueChange = { onSave(settings.copy(blurDelta = it)) },
                 )
             }
+            GlasmioSettingsSliderRow(
+                title = stringResource(R.string.lyrics_inactive_brightness),
+                description = stringResource(R.string.lyrics_inactive_brightness_desc),
+                value = settings.inactiveBrightness,
+                valueRange = LyricSettings.MIN_INACTIVE_BRIGHTNESS..LyricSettings.MAX_INACTIVE_BRIGHTNESS,
+                valueLabel = { "%.0f%%".format(it * 100) },
+                onValueChange = { onSave(settings.copy(inactiveBrightness = it)) },
+            )
+            GlasmioSettingsSliderRow(
+                title = stringResource(R.string.lyrics_inactive_scale),
+                description = stringResource(R.string.lyrics_inactive_scale_desc),
+                value = settings.inactiveScale,
+                valueRange = LyricSettings.MIN_INACTIVE_SCALE..LyricSettings.MAX_INACTIVE_SCALE,
+                valueLabel = { "%.0f%%".format(it * 100) },
+                onValueChange = { onSave(settings.copy(inactiveScale = it)) },
+            )
         }
 
         GlasmioSectionTitle(stringResource(R.string.lyrics_content))

@@ -3,6 +3,7 @@ package com.ianmusica.android.ui.downloads
 import com.ianmusica.android.domain.DownloadedSong
 import com.ianmusica.android.domain.Song
 import com.ianmusica.android.ui.lyrics.InactiveLyricAlpha
+import com.ianmusica.android.ui.lyrics.continuousUnstartedAlpha
 import com.ianmusica.android.ui.lyrics.formatCopyableLyricText
 import com.ianmusica.android.ui.lyrics.isLyricLineVisible
 import com.ianmusica.android.ui.lyrics.karaokeLiftOffset
@@ -11,6 +12,7 @@ import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeAlignment
 import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeLine
 import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeSyllable
 import com.mocharealm.accompanist.lyrics.core.model.synced.SyncedLine
+import com.mocharealm.accompanist.lyrics.ui.composable.lyrics.groupIntoWords
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -103,8 +105,33 @@ class OfflineMergeAndLyricMotionTest {
         assertEquals(-8f, karaokeLiftOffset(1f, liftPx = 8f), 0.0001f)
         val mid = karaokeLiftOffset(0.5f, liftPx = 8f)
         assertTrue("Mid lift should rise smoothly between 0 and -8px, got $mid", mid < -4f && mid > -8f)
-        // 验证连续亮度无 1 帧暗闪：0.90 × 0.40 = 0.36 == InactiveLyricAlpha
+        // 验证连续亮度无 1 帧暗闪：0.90 × inactiveBrightness 与焦点行未唱字透明度完全一致
         assertEquals(0.36f, InactiveLyricAlpha, 0.0001f)
+        assertEquals(0.378f, continuousUnstartedAlpha(0.42f), 0.0001f)
+        assertEquals(0.20f, continuousUnstartedAlpha(0.15f), 0.0001f)
+    }
+
+    @Test
+    fun groupIntoWords_splitsCjkSyllablesForBalancedWrapAndKeepsPunctuationAttached() {
+        val cjkSyllables = listOf(
+            KaraokeSyllable("风", 0, 200),
+            KaraokeSyllable("吹", 200, 400),
+            KaraokeSyllable("过", 400, 600),
+            KaraokeSyllable("，", 600, 650),
+            KaraokeSyllable("海", 650, 1600),
+        )
+        val cjkWords = groupIntoWords(cjkSyllables).map { word -> word.joinToString("") { it.content } }
+        assertEquals(listOf("风", "吹", "过，", "海"), cjkWords)
+
+        val englishSyllables = listOf(
+            KaraokeSyllable("be", 0, 200),
+            KaraokeSyllable("au", 200, 400),
+            KaraokeSyllable("ti", 400, 600),
+            KaraokeSyllable("ful ", 600, 900),
+            KaraokeSyllable("day", 900, 1200),
+        )
+        val enWords = groupIntoWords(englishSyllables).map { word -> word.joinToString("") { it.content } }
+        assertEquals(listOf("beautiful ", "day"), enWords)
     }
 
     @Test

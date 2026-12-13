@@ -102,13 +102,53 @@ fun String.shouldUseSimpleAnimation(): Boolean {
     return cleanedStr.isPureCjk() || cleanedStr.any { it.isArabic() || it.isDevanagari() }
 }
 
+private const val TRAILING_NO_BREAK_PUNCT = "，。、！？；：”’）》】」』,.!?;:)]}\"…—～~"
+private const val LEADING_NO_BREAK_PUNCT = "“‘（《【「『([{"
+
+private fun String.isTrailingPunctOnly(): Boolean {
+    val trimmed = trim()
+    return trimmed.isNotEmpty() && trimmed.all { it in TRAILING_NO_BREAK_PUNCT }
+}
+
+private fun String.isLeadingPunctOnly(): Boolean {
+    val trimmed = trim()
+    return trimmed.isNotEmpty() && trimmed.all { it in LEADING_NO_BREAK_PUNCT }
+}
+
+private fun String.containsCjkChar(): Boolean =
+    any { ch -> ch.toString().isPureCjk() }
+
 fun groupIntoWords(syllables: List<KaraokeSyllable>): List<List<KaraokeSyllable>> {
     if (syllables.isEmpty()) return emptyList()
     val words = mutableListOf<List<KaraokeSyllable>>()
     var currentWord = mutableListOf<KaraokeSyllable>()
-    syllables.forEach { syllable ->
+    syllables.forEachIndexed { index, syllable ->
+        val content = syllable.content
+        val nextContent = syllables.getOrNull(index + 1)?.content
+        val prevContent = currentWord.lastOrNull()?.content
+
+        // 当非 CJK 词遇到紧随其后的 CJK 音节（无空格中英混排）时，在边界处断词，确保平衡换行生效
+        if (currentWord.isNotEmpty() &&
+            !prevContent.orEmpty().isLeadingPunctOnly() &&
+            content.containsCjkChar() &&
+            !prevContent.orEmpty().containsCjkChar() &&
+            !content.isTrailingPunctOnly()
+        ) {
+            words.add(currentWord.toList())
+            currentWord = mutableListOf()
+        }
+
         currentWord.add(syllable)
-        if (syllable.content.trimEnd().length < syllable.content.length) {
+
+        val endsWithSpace = content.trimEnd().length < content.length
+        val isCjkBreakable = content.containsCjkChar() &&
+            !content.isLeadingPunctOnly() &&
+            nextContent?.isTrailingPunctOnly() != true
+        val isTrailingPunctDone = content.isTrailingPunctOnly() &&
+            nextContent?.isTrailingPunctOnly() != true &&
+            prevContent?.containsCjkChar() == true
+
+        if (endsWithSpace || isCjkBreakable || isTrailingPunctDone) {
             words.add(currentWord.toList())
             currentWord = mutableListOf()
         }
@@ -129,26 +169,32 @@ fun measureSyllablesAndDetermineAnimation(
 ): List<SyllableLayout> {
     val words = groupIntoWords(syllables)
     val fastCharAnimationThresholdMs = 200f
+    val cjkLongToneThresholdMs = 850L
 
     return words.flatMapIndexed { wordIndex, word ->
         val wordContent = word.joinToString("") { it.content }
         val wordDuration = if (word.isNotEmpty()) word.last().end - word.first().start else 0
+        val cleanedWordContent = wordContent.filter { !it.isWhitespace() && !it.toString().isPunctuation() }
         val perCharDuration = if (wordContent.isNotEmpty() && wordDuration > 0) {
             wordDuration.toFloat() / wordContent.length
         } else {
             0f
         }
 
-        val useAwesomeAnimation =
-            perCharDuration > fastCharAnimationThresholdMs && wordDuration >= 1000
-                    && !wordContent.shouldUseSimpleAnimation()
-                    && !isAccompanimentLine
+        val isLatinLongTone =
+            perCharDuration > fastCharAnimationThresholdMs && wordDuration >= 1000 &&
+                !wordContent.shouldUseSimpleAnimation()
+        // 中文/日韩单字拖长音（>= 850ms）：解锁温和呼吸膨胀与柔光，不拆字形不重叠
+        val isCjkLongTone =
+            word.size == 1 && cleanedWordContent.length == 1 &&
+                cleanedWordContent.isPureCjk() && wordDuration >= cjkLongToneThresholdMs
+        val useAwesomeAnimation = (isLatinLongTone || isCjkLongTone) && !isAccompanimentLine
 
         word.map { syllable ->
             val layoutResult = textMeasurer.measure(syllable.content, style)
-            val phoneticLayout = if (!syllable.phonetic.isNullOrBlank()) {
-                textMeasurer.measure(syllable.phonetic!!, phoneticStyle)
-            } else null
+            val phoneticLayout = syllable.phonetic?.takeIf { it.isNotBlank() }?.let { phoneticText ->
+                textMeasurer.measure(phoneticText, phoneticStyle)
+            }
 
             // --- Fix: 修正尾部空格宽度丢失 ---
             var layoutWidth = layoutResult.size.width.toFloat()

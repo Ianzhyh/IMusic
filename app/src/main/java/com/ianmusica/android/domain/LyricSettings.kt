@@ -6,10 +6,8 @@ import org.json.JSONObject
 /**
  * 歌词排版样式。
  *
- * 两个字号的取舍：
- * - [KARAOKE] 走 vendored accompanist-lyrics 的逐字渲染（卡拉 OK 擦亮 + 逐字抬升 + 光晕 + 平衡换行），
- *   排版参数全部来自本文件，默认值对齐 MeiloX，但**字重更粗**（我们的偏好）。
- * - [JELLY] 保留本项目原有的「果冻波浪」逐行位移，作为差异点保留可选。
+ * - [KARAOKE] 走逐字卡拉 OK 渲染（丝滑流光擦亮 + 逐字抬升 + 长音呼吸光晕 + 平衡换行）；
+ * - [JELLY] 保留本项目原有的「果冻波浪」逐行位移，作为差异化样式保留可选。
  */
 enum class LyricStyle(val key: String) {
     KARAOKE("karaoke"),
@@ -59,49 +57,48 @@ data class LyricSettings(
     /** 全局字号缩放，作用于当前行 / 非当前行 / 翻译三档。 */
     val fontScale: Float = 1f,
 
-    /** 当前行字号（sp，缩放前）。默认 30sp 粗体，与宽行距搭配呈现醒目视觉重心。 */
-    val activeSizeSp: Float = 30f,
+    /** 当前行字号（sp，缩放前）。默认 28sp 中等字重，搭配宽行距呈现清透舒展的视觉重心。 */
+    val activeSizeSp: Float = 28f,
 
     /**
      * 非当前行字号（sp，缩放前）。
      *
-     * 默认与 [activeSizeSp] 同为 30sp：
-     * 非当前行不缩字号，靠缩放、亮度与距离模糊自然退后，避免切句重新换行引起画面跳动。
+     * 默认与 [activeSizeSp] 同为 28sp：
+     * 非当前行不缩字号，靠弹性缩放、亮度与景深模糊自然退后，避免切句重新换行引起画面跳动。
      */
-    val inactiveSizeSp: Float = 30f,
+    val inactiveSizeSp: Float = 28f,
 
     /** 翻译字号（sp，缩放前）。 */
-    val translationSizeSp: Float = 18f,
+    val translationSizeSp: Float = 17f,
 
-    /** 当前行字重（默认 700 / Bold）。 */
-    val activeWeight: Int = 700,
+    /** 当前行字重（默认 500 / Medium，精致清透，不再默认粗体）。 */
+    val activeWeight: Int = 500,
 
-    /** 非当前行字重（默认 700 / Bold，靠亮度与景深模糊区分层次）。 */
-    val inactiveWeight: Int = 700,
+    /** 非当前行字重（默认 400 / Regular，轻盈克制，靠亮度与景深模糊拉出层次）。 */
+    val inactiveWeight: Int = 400,
 
-    /** 翻译歌词字重（默认 700 / Bold）。 */
-    val translationWeight: Int = 700,
+    /** 翻译歌词字重（默认 400 / Regular，清晰柔和不抢主歌词重心）。 */
+    val translationWeight: Int = 400,
 
-    /** 行高倍数（em），默认 1.24×，让双行歌词呼吸更舒展。 */
-    val lineHeightEm: Float = 1.24f,
+    /** 行高倍数（em），默认 1.28×，让中英文多行歌词呼吸感更舒展。 */
+    val lineHeightEm: Float = 1.28f,
 
     /**
      * 非当前行亮度（0..1）。
      *
-     * 用 96 级 `ColorFilter.colorMatrix(setToScale)` 实现，**不是 alpha**：
-     * alpha 会让背景透上来（发灰、发脏），ColorMatrix 只压 RGB、coverage 保持，
-     * 所以暗色背景上仍然是"字变暗"而不是"字变半透明"。
+     * 在单一 `BlendMode.Plus` 离屏合成层内以纯净 Alpha 表达景深明暗，
+     * 默认 0.42 让中等字重骨架在彩色流光与动态封面上都保持通透清晰。
      */
-    val inactiveBrightness: Float = 0.38f,
+    val inactiveBrightness: Float = 0.42f,
 
-    /** 非当前行缩放比例（默认 0.96，600ms 进 / 300ms 出）。 */
-    val inactiveScale: Float = 0.96f,
+    /** 非当前行缩放比例（默认 0.95，切行由苹果阻尼弹簧平滑呼吸缩放）。 */
+    val inactiveScale: Float = 0.95f,
 
     /** 非当前行模糊开关。 */
     val blurEnabled: Boolean = true,
 
     /** 每远一行的模糊增量（dp，按屏幕密度自适应换算为像素）。 */
-    val blurDelta: Float = 1.8f,
+    val blurDelta: Float = 1.6f,
 
     /** 逐字光晕。 */
     val glowEnabled: Boolean = true,
@@ -109,7 +106,7 @@ data class LyricSettings(
     /** 逐字抬升。 */
     val liftEnabled: Boolean = true,
 
-    /** 长音延音（拖长音的字有额外起伏）。 */
+    /** 长音延音（拖长音的字有额外起伏与柔光呼吸）。 */
     val longToneEnabled: Boolean = true,
 
     /** 自动跟随当前行。 */
@@ -125,7 +122,7 @@ data class LyricSettings(
     val offsetDp: Float = 32f,
 
     /** 当前行在视口中的垂直位置（0..1，越小越靠上）。 */
-    val readingPosition: Float = 0.19f
+    val readingPosition: Float = 0.20f
 ) {
 
     /** 实际渲染用的当前行字号。 */
@@ -212,7 +209,7 @@ data class LyricSettings(
     }.toString()
 
     companion object {
-        private const val CURRENT_SCHEMA_VERSION = 4
+        private const val CURRENT_SCHEMA_VERSION = 5
         const val MIN_FONT_SCALE = 0.8f
         const val MAX_FONT_SCALE = 1.6f
 
@@ -252,19 +249,19 @@ data class LyricSettings(
             return runCatching {
                 val o = JSONObject(raw)
                 val schemaVersion = o.optInt("schemaVersion", 1)
-                var activeSizeSp = o.optDouble("activeSizeSp", 30.0).toFloat()
-                var inactiveSizeSp = o.optDouble("inactiveSizeSp", 30.0).toFloat()
-                var translationSizeSp = o.optDouble("translationSizeSp", 18.0).toFloat()
-                var activeWeight = o.optInt("activeWeight", 700)
-                var inactiveWeight = o.optInt("inactiveWeight", 700)
-                var translationWeight = o.optInt("translationWeight", 700)
-                var lineHeightEm = o.optDouble("lineHeightEm", 1.24).toFloat()
-                var inactiveBrightness = o.optDouble("inactiveBrightness", 0.38).toFloat()
-                var inactiveScale = o.optDouble("inactiveScale", 0.96).toFloat()
-                var blurDelta = o.optDouble("blurDelta", 1.8).toFloat()
-                var readingPosition = o.optDouble("readingPosition", 0.19).toFloat()
+                var activeSizeSp = o.optDouble("activeSizeSp", 28.0).toFloat()
+                var inactiveSizeSp = o.optDouble("inactiveSizeSp", 28.0).toFloat()
+                var translationSizeSp = o.optDouble("translationSizeSp", 17.0).toFloat()
+                var activeWeight = o.optInt("activeWeight", 500)
+                var inactiveWeight = o.optInt("inactiveWeight", 400)
+                var translationWeight = o.optInt("translationWeight", 400)
+                var lineHeightEm = o.optDouble("lineHeightEm", 1.28).toFloat()
+                var inactiveBrightness = o.optDouble("inactiveBrightness", 0.42).toFloat()
+                var inactiveScale = o.optDouble("inactiveScale", 0.95).toFloat()
+                var blurDelta = o.optDouble("blurDelta", 1.6).toFloat()
+                var readingPosition = o.optDouble("readingPosition", 0.20).toFloat()
 
-                // 自动迁移旧版未手动调整的默认参数至新版宽行距与密度自适应景深模糊
+                // 自动迁移旧版未手动调整的粗体默认参数至 v5 清透非粗体宽行距与柔焦景深标准
                 if (schemaVersion < CURRENT_SCHEMA_VERSION) {
                     val isLegacyExtraBoldDefault =
                         activeWeight == 800 && inactiveWeight == 800 &&
@@ -272,25 +269,31 @@ data class LyricSettings(
                     val isLegacyV3Default =
                         activeSizeSp in 27.9f..28.1f && inactiveSizeSp in 27.9f..28.1f &&
                             activeWeight == 700 && inactiveWeight == 700
+                    val isLegacyV4Default =
+                        activeSizeSp in 29.9f..30.1f && inactiveSizeSp in 29.9f..30.1f &&
+                            activeWeight == 700 && inactiveWeight == 700 &&
+                            (!o.has("translationWeight") || translationWeight == 700)
                     val isLegacyOversizedDefault =
-                        activeSizeSp >= 33.9f && inactiveSizeSp >= 33.9f
-                    if (isLegacyExtraBoldDefault || isLegacyOversizedDefault || isLegacyV3Default) {
-                        activeSizeSp = 30f
-                        inactiveSizeSp = 30f
+                        activeSizeSp >= 33.9f && inactiveSizeSp >= 33.9f &&
+                            activeWeight >= 700 && inactiveWeight >= 700
+                    if (isLegacyExtraBoldDefault || isLegacyOversizedDefault || isLegacyV3Default || isLegacyV4Default) {
+                        activeSizeSp = 28f
+                        inactiveSizeSp = 28f
                         if (translationSizeSp >= 19.5f || translationSizeSp in 16.9f..18.1f) {
-                            translationSizeSp = 18f
+                            translationSizeSp = 17f
                         }
-                        activeWeight = 700
-                        inactiveWeight = 700
-                        translationWeight = 700
-                        if (lineHeightEm in 1.19f..1.26f) lineHeightEm = 1.24f
-                        if (inactiveBrightness in 0.39f..0.41f) inactiveBrightness = 0.38f
-                        if (inactiveScale in 0.97f..0.99f) inactiveScale = 0.96f
-                        if (readingPosition in 0.14f..0.16f) readingPosition = 0.19f
+                        activeWeight = 500
+                        inactiveWeight = 400
+                        translationWeight = 400
+                        if (lineHeightEm in 1.19f..1.26f) lineHeightEm = 1.28f
+                        if (inactiveBrightness in 0.37f..0.41f) inactiveBrightness = 0.42f
+                        if (inactiveScale in 0.955f..0.99f) inactiveScale = 0.95f
+                        if (blurDelta in 1.75f..1.85f) blurDelta = 1.6f
+                        if (readingPosition in 0.14f..0.20f) readingPosition = 0.20f
                     }
-                    // 旧版 blurDelta 单位是 px（默认 3.0），仅在明确写入旧字段时转换为 dp（1.8dp 约等于 3× 屏 5.4px）
+                    // 旧版 blurDelta 单位是 px（默认 3.0），仅在明确写入旧字段时转换为 dp
                     if (schemaVersion <= 3 && o.has("blurDelta")) {
-                        blurDelta = if (blurDelta in 2.9f..3.1f) 1.8f else (blurDelta * 0.6f).coerceIn(MIN_BLUR_DELTA, MAX_BLUR_DELTA)
+                        blurDelta = if (blurDelta in 2.9f..3.1f) 1.6f else (blurDelta * 0.6f).coerceIn(MIN_BLUR_DELTA, MAX_BLUR_DELTA)
                     }
                 }
 

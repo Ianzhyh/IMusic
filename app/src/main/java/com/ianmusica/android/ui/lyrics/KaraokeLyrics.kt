@@ -5,9 +5,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.EaseInOut
-import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -125,14 +124,17 @@ import kotlin.math.roundToInt
  * - 首像素 `NestedScrollConnection` 即时进入浏览态（瞬清模糊提亮非焦点行 + 联动控制区自动收显）；
  * - 底部基线 `TransformOrigin(x, 1f)` 焦点呼吸缩放 + 长按复制单句歌词（含译文）+ 顶部/底部丝滑渐变淡出。
  */
-private const val BROWSING_LYRIC_BRIGHTNESS = 0.72f
+private const val BROWSING_LYRIC_BRIGHTNESS = 0.74f
 private const val MANUAL_SCROLL_RETURN_DELAY_MS = 4_500L
 private const val MIN_QUIET_INTERVAL_MS = 4_000L
 private const val MAX_LYRIC_BLUR_DISTANCE = 4
 private const val LYRIC_BLUR_STEPS_PER_PX = 2
 private const val MAX_CACHED_LYRIC_BLUR_PX = 40
-private const val RENDER_FRAME_INTERVAL_NANOS = 16_666_667L
-private val LyricFocusTransition = tween<Float>(300)
+// 120Hz 高刷逐字时钟（仅在可见逐字或呼吸等待球活动时运行，空闲期自动 42ms 休眠省电）
+private const val RENDER_FRAME_INTERVAL_NANOS = 8_000_000L
+private val LyricFocusTransition = tween<Float>(320)
+private val LyricFocusScaleInSpring = spring<Float>(dampingRatio = 0.80f, stiffness = 210f)
+private val LyricFocusScaleOutSpring = spring<Float>(dampingRatio = 0.92f, stiffness = 320f)
 private val LyricRowShape = ContinuousRoundedRectangle(8.dp)
 
 private val lyricBlurEffects: Array<BlurEffect> by lazy {
@@ -326,13 +328,14 @@ fun KaraokeLyrics(
                 fontSize = settings.activeSp.sp,
                 fontWeight = settings.activeFontWeight,
                 lineHeight = settings.lineHeightEm.em,
+                letterSpacing = (-0.01).em,
                 textMotion = TextMotion.Animated,
             )
         }
         val accompanimentStyle = remember(settings) {
             TextStyle(
-                fontSize = settings.translationSp.coerceAtLeast(16f).sp,
-                fontWeight = settings.activeFontWeight,
+                fontSize = settings.translationSp.coerceAtLeast(15f).sp,
+                fontWeight = settings.inactiveFontWeight,
                 lineHeight = settings.lineHeightEm.em,
                 textMotion = TextMotion.Animated,
             )
@@ -341,7 +344,7 @@ fun KaraokeLyrics(
             TextStyle(
                 fontSize = settings.translationSp.sp,
                 fontWeight = settings.translationFontWeight,
-                lineHeight = 1.2.em,
+                lineHeight = 1.32.em,
                 textMotion = TextMotion.Animated,
             )
         }
@@ -679,7 +682,7 @@ fun KaraokeLyrics(
                         }
                         val dynamicStiffness by remember(distanceWeightState) {
                             derivedStateOf {
-                                (240f - (distanceWeightState.value * 26f)).coerceAtLeast(65f)
+                                (255f - (distanceWeightState.value * 24f)).coerceAtLeast(75f)
                             }
                         }
                         val blurDistance by remember(distanceWeightState) {
@@ -787,6 +790,7 @@ fun KaraokeLyrics(
                                                 line = line,
                                                 currentTimeProvider = lineTimeProvider,
                                                 isFocused = isCurrentFocusLine,
+                                                inactiveBrightness = rowInactiveBrightness,
                                                 normalLineTextStyle = activeStyle,
                                                 accompanimentLineTextStyle = accompanimentStyle,
                                                 phoneticTextStyle = phoneticStyle,
@@ -822,15 +826,15 @@ fun KaraokeLyrics(
                                         blendMode = BlendMode.SrcOver,
                                     ) {
                                         val syncedTransAlphaState = animateFloatAsState(
-                                            targetValue = if (isCurrentFocusLine) 0.72f else 0.44f,
-                                            animationSpec = tween(320),
+                                            targetValue = if (isCurrentFocusLine) 0.74f else 0.46f,
+                                            animationSpec = tween(340),
                                             label = "SyncedTransAlpha",
                                         )
                                         Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(vertical = 14.dp, horizontal = 8.dp),
-                                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                                                .padding(vertical = 15.dp, horizontal = 8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
                                             horizontalAlignment = if (isLineRtl) Alignment.End else Alignment.Start,
                                         ) {
                                             Text(
@@ -886,11 +890,7 @@ private fun PlayerLyricsLineItem(
     val pressed by interactionSource.collectIsPressedAsState()
     val scaleState = animateFloatAsState(
         targetValue = if (isFocused) 1f else inactiveScale,
-        animationSpec = if (isFocused) {
-            tween(560, easing = LinearOutSlowInEasing)
-        } else {
-            tween(280, easing = EaseInOut)
-        },
+        animationSpec = if (isFocused) LyricFocusScaleInSpring else LyricFocusScaleOutSpring,
         label = "LyricRowScale",
     )
     val pressScaleState = animateFloatAsState(

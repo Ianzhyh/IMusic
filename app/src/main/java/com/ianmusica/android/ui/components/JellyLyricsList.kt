@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.LyricChar
 import com.ianmusica.android.domain.LyricLine
+import com.ianmusica.android.domain.LyricSettings
 import com.ianmusica.android.theme.IanMusicTheme
 import com.ianmusica.android.theme.IanMusicTypography
 import kotlinx.coroutines.launch
@@ -154,6 +155,7 @@ fun JellyLyricsList(
     positionMs: () -> Long,
     onSeekTo: (Long) -> Unit,
     showTranslation: Boolean = true,
+    settings: LyricSettings = LyricSettings(),
     bottomPadding: androidx.compose.ui.unit.Dp = 200.dp,
     modifier: Modifier = Modifier
 ) {
@@ -257,6 +259,7 @@ fun JellyLyricsList(
                 accentColor = accentColor,
                 normalColor = normalColor,
                 showTranslation = showTranslation,
+                settings = settings,
                 onSeekTo = onSeekTo,
                 nextLineTimeMs = lyrics.getOrNull(index + 1)?.timeMs
                     ?: (line.timeMs + LAST_LINE_DISPLAY_DURATION_MS)
@@ -335,6 +338,7 @@ private fun LyricItem(
     accentColor: Color,
     normalColor: Color,
     showTranslation: Boolean,
+    settings: LyricSettings,
     onSeekTo: (Long) -> Unit,
     nextLineTimeMs: Long
 ) {
@@ -404,13 +408,14 @@ private fun LyricItem(
                     accentColor    = accentColor,
                     normalColor    = normalColor,
                     fontSize       = fontSize,
+                    fontWeight     = settings.activeFontWeight,
                     onSeekTo       = onSeekTo
                 )
             } else {
                 Text(
                     text  = line.text,
                     style = IanMusicTypography.Title2.copy(
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = settings.inactiveFontWeight,
                         fontSize   = fontSize,
                         textMotion = TextMotion.Animated
                     ),
@@ -423,10 +428,10 @@ private fun LyricItem(
                 Text(
                     text  = line.trans,
                     style = IanMusicTypography.Subheadline.copy(
-                        fontWeight = FontWeight.Medium,
+                        fontWeight = settings.translationFontWeight,
                         fontSize   = translationFontSize
                     ),
-                    color     = Color.White.copy(alpha = if (isCurrentLine) 0.7f else 0.35f),
+                    color     = Color.White.copy(alpha = if (isCurrentLine) 0.72f else 0.38f),
                     textAlign = TextAlign.Start
                 )
             }
@@ -448,11 +453,12 @@ fun CurrentLyricLine(
     accentColor: Color,
     normalColor: Color,
     fontSize: androidx.compose.ui.unit.TextUnit,
+    fontWeight: FontWeight = FontWeight.Medium,
     onSeekTo: (Long) -> Unit
 ) {
     val chars = line.chars
     val textStyle = IanMusicTypography.Title1.copy(
-        fontWeight = FontWeight.ExtraBold,
+        fontWeight = fontWeight,
         fontSize   = fontSize,
         textMotion = TextMotion.Animated
     )
