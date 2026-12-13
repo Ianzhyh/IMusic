@@ -28,5 +28,7 @@ data class PlaybackUiState(
     /** 当前选中的翻译风格 ID；null 表示使用默认官方翻译。 */
     val selectedTranslationStyleId: String? = null,
     val isFavorite: Boolean = false,
-    val audioQualityLabel: String = ""
+    val audioQualityLabel: String = "",
+    /** 自动电台是否正在后台匹配下一批相似歌曲（用于队列底部轻提示）。 */
+    val isRadioPrefetching: Boolean = false,
 )

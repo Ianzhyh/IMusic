@@ -214,6 +214,7 @@ fun SettingsPage(
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle(initialValue = "system")
     val audioQuality by viewModel.audioQuality.collectAsStateWithLifecycle(initialValue = "high")
     val gaplessPlayback by viewModel.gaplessPlayback.collectAsStateWithLifecycle(initialValue = true)
+    val radioMode by viewModel.radioMode.collectAsStateWithLifecycle(initialValue = true)
     val showTranslation by viewModel.showTranslation.collectAsStateWithLifecycle(initialValue = true)
     val bgDriftSpeed by viewModel.bgDriftSpeed.collectAsStateWithLifecycle(initialValue = 1f)
     val bgColorIntensity by viewModel.bgColorIntensity.collectAsStateWithLifecycle(initialValue = 1f)
@@ -317,6 +318,17 @@ fun SettingsPage(
                         GlasmioSwitch(
                             checked = gaplessPlayback,
                             onCheckedChange = { viewModel.saveGaplessPlayback(it) },
+                        )
+                    },
+                )
+                GlasmioListRow(
+                    title = stringResource(R.string.player_radio_mode),
+                    subtitle = stringResource(R.string.player_radio_mode_desc),
+                    systemName = "infinity",
+                    trailing = {
+                        GlasmioSwitch(
+                            checked = radioMode,
+                            onCheckedChange = { viewModel.saveRadioMode(it) },
                         )
                     },
                 )

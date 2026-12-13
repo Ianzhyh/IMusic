@@ -41,6 +41,7 @@ class AppPreferences @Inject constructor(
         val FLOATING_ORB_ENABLED = androidx.datastore.preferences.core.booleanPreferencesKey("floating_orb_enabled")
         val HOME_LAYOUT = stringPreferencesKey("home_layout")
         val RADIO_MODE = androidx.datastore.preferences.core.booleanPreferencesKey("radio_mode")
+        const val DEFAULT_RADIO_MODE = true
         val AUDIO_EFFECTS = stringPreferencesKey("audio_effects")
         val LYRIC_SETTINGS = stringPreferencesKey("lyric_settings")
         val PLAYER_BACKGROUND_STYLE = stringPreferencesKey("player_background_style")
@@ -222,13 +223,13 @@ class AppPreferences @Inject constructor(
         }
     }
 
-    // 相似歌曲电台（对齐桌面端 melodix-radio-mode）
+    // 自动电台 / 相似歌曲无限续播（默认开启：队列即将播完时后台静默预加载相似曲目）
     val radioModeFlow: Flow<Boolean> = safeData.map { preferences ->
-        preferences[RADIO_MODE] ?: false
+        preferences[RADIO_MODE] ?: DEFAULT_RADIO_MODE
     }
 
     val radioModeStateFlow: StateFlow<Boolean> =
-        radioModeFlow.stateIn(scope, SharingStarted.Eagerly, false)
+        radioModeFlow.stateIn(scope, SharingStarted.Eagerly, DEFAULT_RADIO_MODE)
 
     suspend fun saveRadioMode(enabled: Boolean) {
         dataStore.edit { preferences -> preferences[RADIO_MODE] = enabled }

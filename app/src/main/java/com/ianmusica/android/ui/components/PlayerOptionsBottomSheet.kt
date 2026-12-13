@@ -72,7 +72,7 @@ fun PlayerOptionsBottomSheet(
     onCommentsClick: () -> Unit = {},
     onSongInfoClick: () -> Unit = {},
     onRelationsClick: () -> Unit = {},
-    radioMode: Boolean = false,
+    radioMode: Boolean = true,
     onToggleRadioMode: () -> Unit = {},
     onDownloadClick: () -> Unit = {},
 ) {
@@ -280,8 +280,9 @@ fun PlayerOptionsBottomSheet(
             GlasmioGroupedList {
                 GlasmioListRow(
                     title = stringResource(R.string.player_radio_mode),
+                    subtitle = stringResource(R.string.player_radio_mode_desc),
                     leading = {
-                        SfIcon("dot.radiowaves.left.and.right", null, tint = colors.accent, size = 19.dp)
+                        SfIcon("infinity", null, tint = colors.accent, size = 19.dp)
                     },
                     trailing = {
                         GlasmioSwitch(

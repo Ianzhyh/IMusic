@@ -25,9 +25,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -41,7 +39,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -49,12 +49,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
-import com.ianmusica.android.ui.components.IanAsyncImage
-import com.ianmusica.android.ui.components.IanSmallArtworkLoadingSize
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.PlaylistItem
 import com.kyant.capsule.ContinuousRoundedRectangle
+import com.kyant.shapes.Capsule
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.icons.SfIcon
@@ -77,6 +75,9 @@ fun QueueBottomSheet(
     onRemove: (Int) -> Unit = {},
     onMove: (Int, Int) -> Unit = { _, _ -> },
     onClear: () -> Unit = {},
+    radioMode: Boolean = true,
+    isRadioLoading: Boolean = false,
+    onToggleRadioMode: () -> Unit = {},
 ) {
     val sheetState = rememberGlasmioSheetState(skipPartiallyExpanded = false)
     val listState = rememberLazyListState()
@@ -112,6 +113,11 @@ fun QueueBottomSheet(
                     modifier = Modifier.weight(1f),
                 )
                 if (queue.isNotEmpty()) {
+                    QueueAutoRadioTogglePill(
+                        enabled = radioMode,
+                        onClick = onToggleRadioMode,
+                    )
+                    Spacer(Modifier.width(6.dp))
                     QueueHeaderAction(
                         text = stringResource(
                             if (editMode) R.string.player_queue_edit_done
@@ -120,7 +126,7 @@ fun QueueBottomSheet(
                         active = editMode,
                         onClick = { editMode = !editMode },
                     )
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(4.dp))
                     QueueHeaderAction(
                         text = stringResource(R.string.player_queue_clear),
                         active = false,
@@ -191,7 +197,122 @@ fun QueueBottomSheet(
                         onRemove = { onRemove(index) },
                     )
                 }
+                item(key = "AutoRadioFooter") {
+                    QueueAutoRadioFooter(
+                        enabled = radioMode,
+                        isLoading = isRadioLoading,
+                        onToggle = onToggleRadioMode,
+                    )
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun QueueAutoRadioTogglePill(
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = LocalGlassColors.current
+    val haptics = LocalHapticFeedback.current
+    val pillShape = remember { Capsule() }
+    val bgState = animateColorAsState(
+        targetValue = if (enabled) colors.accent else colors.secondaryContent.copy(alpha = 0.14f),
+        animationSpec = tween(220),
+        label = "QueueRadioPillBg",
+    )
+    Box(
+        modifier = Modifier
+            .height(30.dp)
+            .clip(pillShape)
+            .drawBehind { drawRect(bgState.value) }
+            .clickable(role = Role.Switch) {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .padding(horizontal = 11.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        SfIcon(
+            systemName = "infinity",
+            contentDescription = stringResource(R.string.player_radio_mode),
+            tint = if (enabled) Color.White else colors.secondaryContent,
+            size = 15.dp,
+            weight = FontWeight.SemiBold,
+        )
+    }
+}
+
+@Composable
+private fun QueueAutoRadioFooter(
+    enabled: Boolean,
+    isLoading: Boolean,
+    onToggle: () -> Unit,
+) {
+    val colors = LocalGlassColors.current
+    val cardShape = remember { ContinuousRoundedRectangle(14.dp) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 14.dp)
+            .clip(cardShape)
+            .background(
+                if (enabled) colors.accent.copy(alpha = 0.08f)
+                else colors.secondaryContent.copy(alpha = 0.06f),
+            )
+            .clickable(role = Role.Switch, onClick = onToggle)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .background(
+                    if (enabled) colors.accent.copy(alpha = 0.16f)
+                    else colors.secondaryContent.copy(alpha = 0.12f),
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (isLoading) {
+                IanProgressIndicator(color = colors.accent, size = 16.dp)
+            } else {
+                SfIcon(
+                    systemName = "infinity",
+                    contentDescription = null,
+                    tint = if (enabled) colors.accent else colors.secondaryContent,
+                    size = 15.dp,
+                    weight = FontWeight.SemiBold,
+                )
+            }
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = stringResource(
+                    when {
+                        isLoading -> R.string.player_queue_radio_loading
+                        enabled -> R.string.player_queue_radio_footer_on
+                        else -> R.string.player_queue_radio_footer_off
+                    },
+                ),
+                style = IosTypography.subheadline,
+                fontWeight = FontWeight.SemiBold,
+                color = if (enabled) colors.content else colors.secondaryContent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = stringResource(
+                    if (enabled) R.string.player_queue_radio_footer_desc_on
+                    else R.string.player_queue_radio_footer_desc_off,
+                ),
+                style = IosTypography.caption1,
+                color = colors.secondaryContent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -260,7 +381,7 @@ private fun QueueRow(
                 modifier = Modifier
                     .size(48.dp)
                     .clip(coverShape)
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .background(colors.secondaryContent.copy(alpha = 0.12f))
                     .homeArtworkBorder(coverShape),
                 contentAlignment = Alignment.Center,
             ) {

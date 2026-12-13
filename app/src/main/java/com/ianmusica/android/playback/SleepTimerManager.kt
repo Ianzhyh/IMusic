@@ -89,6 +89,9 @@ class SleepTimerManager @Inject constructor(
         _playUntilEndFlow.value = false
     }
 
+    /** 当前是否已武装「播完本曲后停止」，供自动电台预加载前判断是否应避让。 */
+    fun isPlayUntilEndArmed(): Boolean = _playUntilEndFlow.value
+
     /**
      * 曲目自然播放结束时调用。
      *

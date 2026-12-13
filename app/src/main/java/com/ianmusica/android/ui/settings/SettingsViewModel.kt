@@ -33,6 +33,9 @@ class SettingsViewModel @Inject constructor(
     val gaplessPlayback: StateFlow<Boolean> = appPreferences.gaplessPlaybackFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
+    /** 自动电台 / 相似歌曲无限续播，默认开启 */
+    val radioMode: StateFlow<Boolean> = appPreferences.radioModeStateFlow
+
     /** 背景流动速度倍率（0=静止, 1=默认, 2=两倍速） */
     val bgDriftSpeed: StateFlow<Float> = appPreferences.bgDriftSpeedFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 1f)
@@ -83,6 +86,10 @@ class SettingsViewModel @Inject constructor(
 
     fun saveDynamicCoverWifiOnly(wifiOnly: Boolean) {
         viewModelScope.launch { appPreferences.saveDynamicCoverWifiOnly(wifiOnly) }
+    }
+
+    fun saveRadioMode(enabled: Boolean) {
+        viewModelScope.launch { appPreferences.saveRadioMode(enabled) }
     }
 
     fun saveGlassEffectMode(mode: com.ianmusica.android.domain.GlassEffectMode) {

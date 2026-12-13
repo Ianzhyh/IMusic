@@ -1,5 +1,6 @@
 package com.ianmusica.android.playback
 
+import com.ianmusica.android.domain.PlaylistItem
 import com.ianmusica.android.domain.Song
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -98,5 +99,42 @@ class RadioPickerTest {
         )
 
         assertNull(picked)
+    }
+
+    @Test
+    fun `pickBatch 按 songmid 与标准化歌名歌手双重去重并尊重数量上限`() {
+        val pool = listOf(
+            Song(id = "s1", title = "晴天", artist = "周杰伦", albumUrl = ""),
+            Song(id = "s2", title = " 晴天 ", artist = "周杰伦 / 伴唱", albumUrl = ""),
+            Song(id = "s3", title = "七里香", artist = "周杰伦", albumUrl = ""),
+            Song(id = "s4", title = "稻香", artist = "周杰伦", albumUrl = ""),
+            Song(id = "s5", title = "夜曲", artist = "周杰伦", albumUrl = ""),
+            Song(id = "s6", title = "青花瓷", artist = "周杰伦", albumUrl = ""),
+        )
+        val picked = RadioPicker.pickBatch(
+            pool = pool,
+            excludedSongmids = setOf("s1"),
+            excludedTrackKeys = setOf(RadioPicker.normalizeTrackKey("晴天", "周杰伦")),
+            count = 3,
+            random = Random(42),
+        )
+        assertEquals(3, picked.size)
+        assertTrue(picked.none { it.id == "s1" || it.id == "s2" })
+        assertEquals(3, picked.map { it.id }.toSet().size)
+    }
+
+    @Test
+    fun `selectSeedTrack 当前为本地曲目时自动回溯队列中最近的在线曲目`() {
+        val queue = listOf(
+            PlaylistItem(songmid = "online_1", title = "A", artist = "X", albumUrl = ""),
+            PlaylistItem(songmid = "local_9", title = "Local", artist = "Y", albumUrl = ""),
+        )
+        val seed = RadioPicker.selectSeedTrack(queue, currentIndex = 1)
+        assertEquals("online_1", seed?.songmid)
+
+        val localOnly = listOf(
+            PlaylistItem(songmid = "local_1", title = "Local1", artist = "Y", albumUrl = ""),
+        )
+        assertNull(RadioPicker.selectSeedTrack(localOnly, currentIndex = 0))
     }
 }

@@ -160,15 +160,15 @@
     <string name="lyrics_font_scale">字号缩放</string>
     <string name="lyrics_font_scale_desc">统一缩放当前行、非当前行与翻译</string>
     <string name="lyrics_active_size">当前行字号</string>
-    <string name="lyrics_active_size_desc">单位 sp，默认 30</string>
+    <string name="lyrics_active_size_desc">单位 sp，默认 28</string>
     <string name="lyrics_inactive_size">非当前行字号</string>
-    <string name="lyrics_inactive_size_desc">单位 sp，默认与当前行同为 30，靠亮度与景深模糊自然区分</string>
+    <string name="lyrics_inactive_size_desc">单位 sp，默认与当前行同为 28，靠亮度与景深模糊自然区分</string>
     <string name="lyrics_inactive_brightness">非当前行亮度</string>
-    <string name="lyrics_inactive_brightness_desc">0–100%。用色彩矩阵压暗而非半透明，深色与彩色背景上均保持通透</string>
+    <string name="lyrics_inactive_brightness_desc">15–100%，默认 42%，在流光与动态封面上保持清透层次</string>
     <string name="lyrics_inactive_scale">非当前行缩放</string>
-    <string name="lyrics_inactive_scale_desc" formatted="false">90–100%，默认 96%，配合景深模糊营造层次感；设为 100% 即关闭缩放</string>
+    <string name="lyrics_inactive_scale_desc" formatted="false">90–100%，默认 95%，配合景深模糊营造呼吸层次；设为 100% 即关闭缩放</string>
     <string name="lyrics_translation_size">翻译字号</string>
-    <string name="lyrics_translation_size_desc">单位 sp，默认 18</string>
+    <string name="lyrics_translation_size_desc">单位 sp，默认 17</string>
     <string name="lyrics_weight">字重</string>
     <string name="lyrics_weight_active">当前行字重</string>
     <string name="lyrics_weight_inactive">非当前行字重</string>
@@ -180,7 +180,7 @@
     <string name="lyrics_weight_extrabold">特粗</string>
     <string name="lyrics_weight_black">极粗</string>
     <string name="lyrics_line_height">行高</string>
-    <string name="lyrics_line_height_desc">相对字号的倍数，默认 1.24</string>
+    <string name="lyrics_line_height_desc">相对字号的倍数，默认 1.28</string>
     <string name="lyrics_animation">歌词动画</string>
     <string name="lyrics_glow">逐字光晕</string>
     <string name="lyrics_glow_desc">唱到的字带柔和白光</string>
@@ -191,7 +191,7 @@
     <string name="lyrics_blur">非当前行模糊</string>
     <string name="lyrics_blur_desc">焦点行清晰，上下行按距离虚化</string>
     <string name="lyrics_blur_delta">模糊强度</string>
-    <string name="lyrics_blur_delta_desc">每远一行递增的虚化半径（dp），默认 1.8</string>
+    <string name="lyrics_blur_delta_desc">每远一行递增的虚化半径（dp），默认 1.6</string>
     <string name="lyrics_content">歌词内容</string>
     <string name="lyrics_show_translation">显示翻译</string>
     <string name="lyrics_show_phonetic">显示罗马音</string>
@@ -407,7 +407,13 @@
     <string name="comments_verify_title">评论安全验证</string>
     <string name="comments_verify_desc">QQ 音乐要求完成一次安全验证后才能发布该条评论</string>
     <string name="comments_verify_done">已完成，重新发送</string>
-    <string name="player_radio_mode">相似歌曲电台</string>
+    <string name="player_radio_mode">自动电台</string>
+    <string name="player_radio_mode_desc">队列即将播完时自动无缝续播相似歌曲</string>
+    <string name="player_queue_radio_footer_on">自动电台已开启</string>
+    <string name="player_queue_radio_footer_off">自动电台已关闭</string>
+    <string name="player_queue_radio_loading">正在匹配下一批相似歌曲…</string>
+    <string name="player_queue_radio_footer_desc_on">接近队尾时将自动预加载并无缝续播相似歌曲</string>
+    <string name="player_queue_radio_footer_desc_off">轻点开启，播完待播清单后继续为你推荐好歌</string>
     <!-- Audio effects (equalizer) -->
     <string name="settings_section_effects">音效</string>
     <string name="effects_enable">启用音效</string>
@@ -564,7 +570,7 @@
     <string name="browse_category_playlists">%1$s精选歌单</string>
     <string name="track_similar_radio">相似歌曲电台</string>
     <string name="lyrics_apply_recommended_preset">应用推荐排版</string>
-    <string name="lyrics_apply_recommended_preset_desc">30sp 粗体 · 1.24× 行高 · 渐进景深模糊</string>
+    <string name="lyrics_apply_recommended_preset_desc">28sp 中等 · 1.28× 行高 · 柔和景深与长音光晕</string>
     <!-- Comment Sort & Favorites Sort -->
     <string name="comment_sort_recommended">推荐</string>
     <string name="comment_sort_hot">最热</string>

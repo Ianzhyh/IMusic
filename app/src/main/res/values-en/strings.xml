@@ -354,7 +354,13 @@
     <string name="comments_verify_title">Comment Verification</string>
     <string name="comments_verify_desc">Complete QQ Music security verification to publish your comment</string>
     <string name="comments_verify_done">Done, Resend</string>
-    <string name="player_radio_mode">Similar songs radio</string>
+    <string name="player_radio_mode">Autoplay Radio</string>
+    <string name="player_radio_mode_desc">Seamlessly queue similar songs as your playlist nears the end</string>
+    <string name="player_queue_radio_footer_on">Autoplay Radio On</string>
+    <string name="player_queue_radio_footer_off">Autoplay Radio Off</string>
+    <string name="player_queue_radio_loading">Finding similar songs for you…</string>
+    <string name="player_queue_radio_footer_desc_on">Similar songs are queued automatically before the list ends</string>
+    <string name="player_queue_radio_footer_desc_off">Tap to keep playing similar music after this queue ends</string>
     <!-- Audio effects (equalizer) -->
     <string name="settings_section_effects">Audio effects</string>
     <string name="effects_enable">Enable effects</string>
@@ -510,7 +516,7 @@
     <string name="browse_category_playlists">%1$s Playlists</string>
     <string name="track_similar_radio">Similar Songs Radio</string>
     <string name="lyrics_apply_recommended_preset">Apply Recommended Layout</string>
-    <string name="lyrics_apply_recommended_preset_desc">30sp Bold · 1.24× line height · progressive depth blur</string>
+    <string name="lyrics_apply_recommended_preset_desc">28sp Medium · 1.28× line height · soft depth blur &amp; glow</string>
     <!-- Comment Sort & Favorites Sort -->
     <string name="comment_sort_recommended">Recommended</string>
     <string name="comment_sort_hot">Top</string>
@@ -697,15 +703,15 @@
     <string name="lyrics_font_scale">Font scale</string>
     <string name="lyrics_font_scale_desc">Scales the active line, inactive lines and translation together</string>
     <string name="lyrics_active_size">Active line size</string>
-    <string name="lyrics_active_size_desc">In sp, default 30</string>
+    <string name="lyrics_active_size_desc">In sp, default 28</string>
     <string name="lyrics_inactive_size">Inactive line size</string>
-    <string name="lyrics_inactive_size_desc">In sp, default 30 like the active line; depth is conveyed by brightness and blur instead</string>
+    <string name="lyrics_inactive_size_desc">In sp, default 28 like the active line; depth is conveyed by brightness and blur instead</string>
     <string name="lyrics_inactive_brightness">Inactive line brightness</string>
-    <string name="lyrics_inactive_brightness_desc">0–100%. Uses a color matrix to darken rather than alpha, staying crisp on dark and colorful backgrounds</string>
+    <string name="lyrics_inactive_brightness_desc">15–100%, default 42%, staying clear and airy over dynamic backgrounds</string>
     <string name="lyrics_inactive_scale">Inactive line scale</string>
-    <string name="lyrics_inactive_scale_desc" formatted="false">90–100%, default 96%, paired with depth blur for hierarchy; set 100% to disable scaling</string>
+    <string name="lyrics_inactive_scale_desc" formatted="false">90–100%, default 95%, paired with depth blur for breathing hierarchy; set 100% to disable scaling</string>
     <string name="lyrics_translation_size">Translation size</string>
-    <string name="lyrics_translation_size_desc">In sp, default 18</string>
+    <string name="lyrics_translation_size_desc">In sp, default 17</string>
     <string name="lyrics_weight">Font weight</string>
     <string name="lyrics_weight_active">Active line weight</string>
     <string name="lyrics_weight_inactive">Inactive line weight</string>
@@ -716,7 +722,7 @@
     <string name="lyrics_weight_extrabold">Extra bold</string>
     <string name="lyrics_weight_black">Black</string>
     <string name="lyrics_line_height">Line height</string>
-    <string name="lyrics_line_height_desc">Multiple of the font size, default 1.24</string>
+    <string name="lyrics_line_height_desc">Multiple of the font size, default 1.28</string>
     <string name="lyrics_animation">Lyrics animation</string>
     <string name="lyrics_glow">Per-syllable glow</string>
     <string name="lyrics_glow_desc">Syllables already sung get a soft white glow</string>
@@ -727,7 +733,7 @@
     <string name="lyrics_blur">Blur inactive lines</string>
     <string name="lyrics_blur_desc">The focused line stays sharp; lines above and below blur by distance</string>
     <string name="lyrics_blur_delta">Blur strength</string>
-    <string name="lyrics_blur_delta_desc">Blur radius added per line of distance (dp), default 1.8</string>
+    <string name="lyrics_blur_delta_desc">Blur radius added per line of distance (dp), default 1.6</string>
     <string name="lyrics_content">Lyrics content</string>
     <string name="lyrics_show_translation">Show translation</string>
     <string name="lyrics_show_phonetic">Show romanization</string>

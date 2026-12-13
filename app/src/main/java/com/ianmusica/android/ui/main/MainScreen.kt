@@ -2181,6 +2181,9 @@ fun MainScreen(
                         onRemove = { index -> musicPlayerViewModel.removeFromPlaylist(index) },
                         onMove = { from, to -> musicPlayerViewModel.moveInPlaylist(from, to) },
                         onClear = { musicPlayerViewModel.clearQueue() },
+                        radioMode = radioMode,
+                        isRadioLoading = playbackState.isRadioPrefetching,
+                        onToggleRadioMode = { musicPlayerViewModel.toggleRadioMode() },
                     )
                 }
 

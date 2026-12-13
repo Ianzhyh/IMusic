@@ -103,6 +103,7 @@ import com.ianmusica.android.playback.MusicPlayerViewModel
 import com.ianmusica.android.playback.PlaybackUiState
 import com.ianmusica.android.theme.MelodixColors
 import com.ianmusica.android.ui.components.IanAsyncImage
+import com.ianmusica.android.ui.components.IanProgressIndicator
 import com.ianmusica.android.ui.components.FullscreenMediaViewerDialog
 import com.ianmusica.android.ui.components.GlasmioGlassBackdropHost
 import com.ianmusica.android.ui.components.MeshGradientBackground
@@ -118,6 +119,7 @@ import com.ianmusica.android.ui.lyrics.LyricsSurface
 import com.kyant.capsule.ContinuousRoundedRectangle
 import com.kyant.shapes.Capsule
 import io.github.neoruaa.glasmio.core.IosTypography
+import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.icons.SfSymbol
@@ -1456,9 +1458,13 @@ private fun TabletFullScreenPlayerContent(
                         }
 
                         PlayerTabletRightPanel.QUEUE -> {
+                            val tabletRadioMode by viewModel.radioModeFlow.collectAsStateWithLifecycle()
                             TabletPlayerQueuePanel(
                                 queue = uiState.playlist,
                                 currentIndex = uiState.currentIndex,
+                                radioMode = tabletRadioMode,
+                                isRadioLoading = uiState.isRadioPrefetching,
+                                onToggleRadioMode = { viewModel.toggleRadioMode() },
                                 onPlayIndex = { index -> viewModel.playFromPlaylist(index) },
                                 onRemoveIndex = { index -> viewModel.removeFromPlaylist(index) },
                                 onClosePanel = { onRightPanelChange(PlayerTabletRightPanel.NONE) },
@@ -1522,6 +1528,9 @@ private fun TabletFullScreenPlayerContent(
 private fun TabletPlayerQueuePanel(
     queue: List<PlaylistItem>,
     currentIndex: Int,
+    radioMode: Boolean,
+    isRadioLoading: Boolean,
+    onToggleRadioMode: () -> Unit,
     onPlayIndex: (Int) -> Unit,
     onRemoveIndex: (Int) -> Unit,
     onClosePanel: () -> Unit,
@@ -1530,6 +1539,7 @@ private fun TabletPlayerQueuePanel(
     val listState = rememberLazyListState()
     val itemShape = remember { ContinuousRoundedRectangle(12.dp) }
     val coverShape = remember { ContinuousRoundedRectangle(8.dp) }
+    val colors = LocalGlassColors.current
 
     LaunchedEffect(currentIndex, queue.size) {
         if (currentIndex in queue.indices) {
@@ -1559,6 +1569,24 @@ private fun TabletPlayerQueuePanel(
                     )
                 }
             }
+            Box(
+                modifier = Modifier
+                    .height(34.dp)
+                    .clip(Capsule())
+                    .background(if (radioMode) colors.accent else Color.White.copy(alpha = 0.14f))
+                    .clickable(role = Role.Switch, onClick = onToggleRadioMode)
+                    .padding(horizontal = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                SfIcon(
+                    systemName = "infinity",
+                    contentDescription = stringResource(R.string.player_radio_mode),
+                    tint = Color.White.copy(alpha = if (radioMode) 1f else 0.72f),
+                    size = 15.dp,
+                    weight = FontWeight.SemiBold,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
             Box(
                 modifier = Modifier
                     .size(34.dp)
@@ -1675,6 +1703,57 @@ private fun TabletPlayerQueuePanel(
                                 contentDescription = stringResource(R.string.player_queue_remove),
                                 tint = Color.White.copy(alpha = 0.56f),
                                 size = 16.dp,
+                            )
+                        }
+                    }
+                }
+                item(key = "TabletAutoRadioFooter") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp, bottom = 16.dp)
+                            .clip(itemShape)
+                            .background(Color.White.copy(alpha = if (radioMode) 0.12f else 0.06f))
+                            .clickable(role = Role.Switch, onClick = onToggleRadioMode)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (isRadioLoading) {
+                            IanProgressIndicator(color = Color.White.copy(alpha = 0.85f), size = 16.dp)
+                        } else {
+                            SfIcon(
+                                systemName = "infinity",
+                                contentDescription = null,
+                                tint = if (radioMode) colors.accent else Color.White.copy(alpha = 0.56f),
+                                size = 15.dp,
+                                weight = FontWeight.SemiBold,
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(
+                                    when {
+                                        isRadioLoading -> R.string.player_queue_radio_loading
+                                        radioMode -> R.string.player_queue_radio_footer_on
+                                        else -> R.string.player_queue_radio_footer_off
+                                    },
+                                ),
+                                style = IosTypography.subheadline,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White.copy(alpha = if (radioMode) 0.94f else 0.62f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = stringResource(
+                                    if (radioMode) R.string.player_queue_radio_footer_desc_on
+                                    else R.string.player_queue_radio_footer_desc_off,
+                                ),
+                                style = IosTypography.caption1,
+                                color = Color.White.copy(alpha = 0.56f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }

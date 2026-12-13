@@ -413,4 +413,70 @@ class MusicPlayerViewModelTest {
         assertEquals(4, queueManager.playlist.value.size)
         assertEquals("sim1", queueManager.playlist.value.last().songmid)
     }
+
+    @Test
+    fun `自动电台默认偏好为开启`() {
+        assertEquals(true, AppPreferences.DEFAULT_RADIO_MODE)
+    }
+
+    @Test
+    fun `接近队尾时后台静默预加载 3 首去重相似歌曲且不打断当前播放`() = runTest(testDispatcher) {
+        radioModeState.value = true
+        every { mediaController.repeatMode } returns androidx.media3.common.Player.REPEAT_MODE_OFF
+        coEvery { playlistRepository.getSimilarSongs("s3") } returns listOf(
+            com.ianmusica.android.domain.Song(id = "s2", title = "Song 2", artist = "A2", albumUrl = ""),
+            com.ianmusica.android.domain.Song(id = "sim1", title = "New 1", artist = "B1", albumUrl = ""),
+            com.ianmusica.android.domain.Song(id = "sim2", title = "New 2", artist = "B2", albumUrl = ""),
+            com.ianmusica.android.domain.Song(id = "sim3", title = "New 3", artist = "B3", albumUrl = ""),
+        )
+        setPlaylist(testItems(), 2)
+
+        viewModel.maybePrefetchRadioAhead()
+        advanceUntilIdle()
+
+        // 队内已有的 s2 应被过滤，仅追加 3 首新曲且不触发 seekToDefaultPosition 打断当前曲目
+        assertEquals(6, queueManager.playlist.value.size)
+        val appendedIds = queueManager.playlist.value.takeLast(3).map { it.songmid }.toSet()
+        assertEquals(setOf("sim1", "sim2", "sim3"), appendedIds)
+        verify(exactly = 0) { mediaController.seekToDefaultPosition(any()) }
+    }
+
+    @Test
+    fun `单曲循环或播完本曲停止期间自动电台预加载自动避让`() = runTest(testDispatcher) {
+        radioModeState.value = true
+        setPlaylist(testItems(), 2)
+
+        every { mediaController.repeatMode } returns androidx.media3.common.Player.REPEAT_MODE_ONE
+        viewModel.maybePrefetchRadioAhead()
+        advanceUntilIdle()
+        assertEquals(3, queueManager.playlist.value.size)
+
+        every { mediaController.repeatMode } returns androidx.media3.common.Player.REPEAT_MODE_OFF
+        every { sleepTimerManager.isPlayUntilEndArmed() } returns true
+        viewModel.maybePrefetchRadioAhead()
+        advanceUntilIdle()
+        assertEquals(3, queueManager.playlist.value.size)
+    }
+
+    @Test
+    fun `相似歌曲为空时自动降级到猜你喜欢与私人雷达兜底不中断`() = runTest(testDispatcher) {
+        radioModeState.value = true
+        every { mediaController.repeatMode } returns androidx.media3.common.Player.REPEAT_MODE_OFF
+        coEvery { playlistRepository.getSimilarSongs(any()) } returns emptyList()
+        coEvery { playlistRepository.getGuessYouLikeSongs(any()) } returns listOf(
+            com.ianmusica.android.domain.Song(id = "fm1", title = "FM Track 1", artist = "FM", albumUrl = ""),
+        )
+        coEvery { playlistRepository.getRadarSongs(any()) } returns listOf(
+            com.ianmusica.android.domain.Song(id = "rad1", title = "Radar 1", artist = "R", albumUrl = ""),
+            com.ianmusica.android.domain.Song(id = "rad2", title = "Radar 2", artist = "R", albumUrl = ""),
+        )
+        setPlaylist(testItems(), 2)
+
+        viewModel.maybePrefetchRadioAhead()
+        advanceUntilIdle()
+
+        assertEquals(6, queueManager.playlist.value.size)
+        val appendedIds = queueManager.playlist.value.takeLast(3).map { it.songmid }.toSet()
+        assertEquals(setOf("fm1", "rad1", "rad2"), appendedIds)
+    }
 }

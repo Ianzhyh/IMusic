@@ -178,17 +178,21 @@ class MusicPlayerViewModel @Inject constructor(
         }
     }
 
-    // ---- 相似歌曲电台（对齐桌面端 radioMode）----
+    // ---- 自动电台 / 相似歌曲无限续播 ----
 
-    /** 电台模式开关（持久化）。 */
+    /** 自动电台开关（默认开启，持久化）。 */
     val radioModeFlow: StateFlow<Boolean> = appPreferences.radioModeStateFlow
 
-    /** 电台最近选过的歌，避免连续重复（对齐桌面端 RADIO_RECENT_MAX = 10）。 */
+    /** 电台最近选过的歌，避免连续重复（窗口扩大至 50 首）。 */
     private val recentRadioPicks = ArrayDeque<String>()
     @Volatile
     private var radioContinueInFlight = false
+    private var radioContinueJob: Job? = null
+    private var lastRadioFailureKey: String? = null
+    private var lastRadioFailureAtMs: Long = 0L
 
     private fun rememberRadioPick(songmid: String) {
+        if (songmid.isBlank()) return
         recentRadioPicks.remove(songmid)
         recentRadioPicks.addLast(songmid)
         while (recentRadioPicks.size > RADIO_RECENT_MAX) {
@@ -528,6 +532,8 @@ class MusicPlayerViewModel @Inject constructor(
             updateState()
             // Prefetch next song's lyrics into Room cache
             prefetchNextLyrics()
+            // 接近队列末尾时后台静默预加载下一批相似歌曲，实现 0ms 无缝电台续播
+            maybePrefetchRadioAhead()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -762,10 +768,15 @@ class MusicPlayerViewModel @Inject constructor(
     private fun prefetchNextLyrics() {
         val player = mediaController ?: return
         val nextIndex = player.nextMediaItemIndex
-        if (nextIndex < 0 || nextIndex >= player.mediaItemCount) return
+        val playlist = queueManager.playlist.value
+        val maxSize = maxOf(player.mediaItemCount, playlist.size)
+        if (nextIndex < 0 || nextIndex >= maxSize) return
 
-        val nextSongmid = player.getMediaItemAt(nextIndex).mediaId
-        if (nextSongmid.isEmpty()) return
+        val nextSongmid = (if (nextIndex < player.mediaItemCount) {
+            runCatching { player.getMediaItemAt(nextIndex)?.mediaId }.getOrNull()
+        } else null)?.takeIf { it.isNotBlank() }
+            ?: playlist.getOrNull(nextIndex)?.songmid.orEmpty()
+        if (nextSongmid.isEmpty() || nextSongmid.startsWith("local_")) return
 
         viewModelScope.launch {
             try {
@@ -875,6 +886,7 @@ class MusicPlayerViewModel @Inject constructor(
         }
 
         // 已下载的曲目直接放本地文件：不必解析在线地址，也不受签名过期影响
+        cancelRadioPrefetch()
         val downloadedPath = songDownloadManager.downloadedPaths.value[songmid]
         if (!downloadedPath.isNullOrBlank()) {
             val localItem = PlaylistItem(
@@ -930,6 +942,7 @@ class MusicPlayerViewModel @Inject constructor(
             musicRepository.addRecentSong(playlistItem)
             musicRepository.incrementPlayCount(playlistItem.songmid)
             qqAccountRepository.reportRecentPlay(playlistItem.songmid)
+            maybePrefetchRadioAhead()
         }
     }
 
@@ -956,6 +969,7 @@ class MusicPlayerViewModel @Inject constructor(
         val requestKey = "playlist:${items.size}:$startIndex:${items.getOrNull(startIndex)?.songmid.orEmpty()}"
         if (isDuplicatePlayRequest(requestKey)) return
         qualityFallbackFloorBySongmid.clear()
+        cancelRadioPrefetch()
         val player = mediaController
         if (player == null) {
             withController { playPlaylist(items, startIndex) }
@@ -1009,6 +1023,7 @@ class MusicPlayerViewModel @Inject constructor(
                 musicRepository.incrementPlayCount(currentItem.songmid)
                 qqAccountRepository.reportRecentPlay(currentItem.songmid)
             }
+            maybePrefetchRadioAhead()
         }
     }
 
@@ -1091,6 +1106,9 @@ class MusicPlayerViewModel @Inject constructor(
             RepeatMode.ALL -> Player.REPEAT_MODE_ALL
         }
         _uiState.update { it.copy(repeatMode = next) }
+        if (next == RepeatMode.OFF) {
+            maybePrefetchRadioAhead()
+        }
     }
 
     fun setLyrics(newLyrics: List<com.ianmusica.android.domain.LyricLine>) {
@@ -1161,6 +1179,7 @@ class MusicPlayerViewModel @Inject constructor(
      */
     fun clearQueue() {
         val player = mediaController ?: return
+        cancelRadioPrefetch()
         player.stop()
         player.clearMediaItems()
         queueManager.setPlaylist(emptyList())
@@ -1214,11 +1233,18 @@ class MusicPlayerViewModel @Inject constructor(
         }
     }
 
-    // ---- 相似歌曲电台 ----
+    // ---- 自动电台 / 相似歌曲电台 ----
 
     fun setRadioMode(enabled: Boolean) {
         viewModelScope.launch {
             appPreferences.saveRadioMode(enabled)
+        }
+        if (enabled) {
+            lastRadioFailureKey = null
+            lastRadioFailureAtMs = 0L
+            maybePrefetchRadioAhead(forceEnabled = true)
+        } else {
+            cancelRadioPrefetch()
         }
     }
 
@@ -1239,7 +1265,11 @@ class MusicPlayerViewModel @Inject constructor(
         return (exact?.id.orEmpty()) to (exact?.name?.ifBlank { primaryName } ?: primaryName)
     }
 
-    fun toggleRadioMode() = setRadioMode(!radioModeFlow.value)
+    fun toggleRadioMode() {
+        val next = !radioModeFlow.value
+        setRadioMode(next)
+        AppToastManager.show(if (next) "已开启自动电台" else "已关闭自动电台")
+    }
     // ---- 离线下载 ----
 
     /** 下载当前播放曲目。 */
@@ -1302,57 +1332,237 @@ class MusicPlayerViewModel @Inject constructor(
         }
     }
 
+    private fun cancelRadioPrefetch() {
+        radioContinueJob?.cancel()
+        radioContinueJob = null
+        radioContinueInFlight = false
+        _uiState.update { if (it.isRadioPrefetching) it.copy(isRadioPrefetching = false) else it }
+    }
+
     /**
-     * 队列播完或开启电台模式后手动切到下一首无曲目时，
-     * 按真实 QQ 音乐「相似歌曲 -> 猜你喜欢 FM -> 同歌手热门」瀑布流续播一首并直接播放。
-     * 排除当前曲与最近 [RADIO_RECENT_MAX] 首；[silent] 为 true 时静默续播不弹窗提示。
+     * 后台静默预加载自动电台曲目：
+     * 当队列剩余 <= [RADIO_PREFETCH_THRESHOLD] 首（倒数第 1–2 首）、且未开启单曲/列表循环与「播完本曲停止」时，
+     * 提前在后台按 4 级推荐瀑布流追加 [RADIO_PREFETCH_BATCH_SIZE] 首去重相似歌曲，实现 0ms 无缝续播并让「待播清单」提前可见。
+     */
+    internal fun maybePrefetchRadioAhead(forceEnabled: Boolean = false) {
+        if ((!forceEnabled && !radioModeFlow.value) || radioContinueInFlight) return
+        val controller = mediaController ?: return
+        if (controller.repeatMode != Player.REPEAT_MODE_OFF) return
+        if (sleepTimerManager.isPlayUntilEndArmed()) return
+        val playlist = queueManager.playlist.value
+        if (playlist.isEmpty()) return
+        val currentIndex = controller.currentMediaItemIndex
+        if (currentIndex !in playlist.indices) return
+        val remainingAfterCurrent = playlist.lastIndex - currentIndex
+        if (remainingAfterCurrent > RADIO_PREFETCH_THRESHOLD) return
+
+        val current = playlist[currentIndex]
+        val nowMs = System.currentTimeMillis()
+        if (lastRadioFailureKey == current.songmid &&
+            nowMs - lastRadioFailureAtMs < RADIO_FAILURE_COOLDOWN_MS
+        ) {
+            return
+        }
+
+        val seed = RadioPicker.selectSeedTrack(playlist, currentIndex)
+        val excludedIds = buildSet {
+            addAll(recentRadioPicks)
+            playlist.forEach { if (it.songmid.isNotBlank()) add(it.songmid) }
+        }
+        val excludedTrackKeys = buildSet {
+            playlist.forEach {
+                val key = RadioPicker.normalizeTrackKey(it.title, it.artist)
+                if (key.isNotEmpty()) add(key)
+            }
+        }
+        val anchorSongmid = current.songmid
+
+        radioContinueInFlight = true
+        _uiState.update { it.copy(isRadioPrefetching = true) }
+        radioContinueJob = viewModelScope.launch {
+            try {
+                val picks = fetchRadioRecommendations(
+                    seedTrack = seed,
+                    fallbackArtistId = current.artistId,
+                    fallbackArtistName = current.artist,
+                    excludedIds = excludedIds,
+                    excludedTrackKeys = excludedTrackKeys,
+                    targetCount = RADIO_PREFETCH_BATCH_SIZE,
+                    stopOnFirstNonEmptyStage = false,
+                )
+                if (picks.isEmpty()) {
+                    lastRadioFailureKey = anchorSongmid
+                    lastRadioFailureAtMs = System.currentTimeMillis()
+                    return@launch
+                }
+                // 追加前二次校验：用户期间未关电台、未切循环、未清空队列或换新队列
+                val activePlaylist = queueManager.playlist.value
+                val activeIndex = controller.currentMediaItemIndex
+                val activeCurrent = activePlaylist.getOrNull(activeIndex)
+                if ((!forceEnabled && !radioModeFlow.value) ||
+                    controller.repeatMode != Player.REPEAT_MODE_OFF ||
+                    sleepTimerManager.isPlayUntilEndArmed() ||
+                    activeCurrent?.songmid != anchorSongmid
+                ) {
+                    return@launch
+                }
+                val latestQueueIds = activePlaylist.mapTo(HashSet()) { it.songmid }
+                val latestQueueKeys = activePlaylist.mapNotNullTo(HashSet()) {
+                    RadioPicker.normalizeTrackKey(it.title, it.artist).ifEmpty { null }
+                }
+                val downloaded = songDownloadManager.downloadedPaths.value
+                val freshItems = picks.filter { song ->
+                    song.id !in latestQueueIds &&
+                        RadioPicker.normalizeTrackKey(song.title, song.artist).let { it.isEmpty() || it !in latestQueueKeys }
+                }.map { song ->
+                    rememberRadioPick(song.id)
+                    song.toPlaylistItem().withLocalFileIfDownloaded(downloaded[song.id])
+                }
+                if (freshItems.isEmpty()) return@launch
+
+                val insertAt = activePlaylist.size
+                queueManager.addToPlaylist(controller, freshItems, insertAt)
+                lastRadioFailureKey = null
+                updateState()
+                prefetchNextLyrics()
+                coverPrefetcher.prefetch(queueManager.playlist.value, activeIndex)
+            } finally {
+                radioContinueInFlight = false
+                _uiState.update { if (it.isRadioPrefetching) it.copy(isRadioPrefetching = false) else it }
+            }
+        }
+    }
+
+    /**
+     * 队列播完兜底或手动切到最后一首的下一首时即时续播：
+     * 按 4 级瀑布流（相似歌曲 -> 猜你喜欢 FM -> 同歌手曲库 -> 私人雷达）拉取首批相似歌曲并立即切入第一首，
+     * 同时把同批其余曲目追加在后面供后续无缝播放。
      */
     internal fun maybeRadioContinue(silent: Boolean = true) {
         if (!radioModeFlow.value || radioContinueInFlight) return
         val controller = mediaController ?: return
+        if (controller.repeatMode != Player.REPEAT_MODE_OFF) return
+        if (sleepTimerManager.isPlayUntilEndArmed()) return
         val playlist = queueManager.playlist.value
-        val current = playlist.getOrNull(controller.currentMediaItemIndex) ?: return
-        val primaryArtist = current.artist.substringBefore(" / ").trim()
-        radioContinueInFlight = true
+        val currentIndex = controller.currentMediaItemIndex
+        val current = playlist.getOrNull(currentIndex) ?: return
 
-        viewModelScope.launch {
+        val seed = RadioPicker.selectSeedTrack(playlist, currentIndex)
+        val excludedIds = buildSet {
+            addAll(recentRadioPicks)
+            playlist.forEach { if (it.songmid.isNotBlank()) add(it.songmid) }
+        }
+        val excludedTrackKeys = buildSet {
+            playlist.forEach {
+                val key = RadioPicker.normalizeTrackKey(it.title, it.artist)
+                if (key.isNotEmpty()) add(key)
+            }
+        }
+
+        lastRadioFailureKey = null
+        radioContinueInFlight = true
+        _uiState.update { it.copy(isRadioPrefetching = true) }
+
+        radioContinueJob = viewModelScope.launch {
             try {
-                val pool = buildList {
-                    if (current.songmid.isNotBlank() && !current.songmid.startsWith("local_")) {
-                        runCatching { playlistRepository.getSimilarSongs(current.songmid) }
-                            .getOrNull()?.let { addAll(it) }
-                        if (isEmpty()) {
-                            runCatching { playlistRepository.getGuessYouLikeSongs() }
-                                .getOrNull()?.let { addAll(it) }
-                        }
-                    }
-                    if (isEmpty() && primaryArtist.isNotEmpty()) {
-                        addAll(radioPoolFor(current.artistId, primaryArtist))
-                    }
-                }
-                val pick = RadioPicker.pick(
-                    pool = pool,
-                    currentSongmid = current.songmid,
-                    recent = recentRadioPicks
+                val picks = fetchRadioRecommendations(
+                    seedTrack = seed,
+                    fallbackArtistId = current.artistId,
+                    fallbackArtistName = current.artist,
+                    excludedIds = excludedIds,
+                    excludedTrackKeys = excludedTrackKeys,
+                    targetCount = RADIO_PREFETCH_BATCH_SIZE,
+                    stopOnFirstNonEmptyStage = true,
                 )
-                if (pick == null) {
+                if (picks.isEmpty()) {
                     if (!silent) AppToastManager.show("没有找到可续播的相似歌曲")
                     return@launch
                 }
-                rememberRadioPick(pick.id)
-                val item = pick.toPlaylistItem()
-                queueManager.addToPlaylist(controller, listOf(item), controller.mediaItemCount)
+                val downloaded = songDownloadManager.downloadedPaths.value
+                val items = picks.map { song ->
+                    rememberRadioPick(song.id)
+                    song.toPlaylistItem().withLocalFileIfDownloaded(downloaded[song.id])
+                }
+                val insertAt = queueManager.playlist.value.size
+                queueManager.addToPlaylist(controller, items, insertAt)
                 controller.prepare()
-                controller.seekToDefaultPosition(controller.mediaItemCount - 1)
+                controller.seekToDefaultPosition(insertAt)
                 controller.playWhenReady = true
                 updateState()
+                prefetchNextLyrics()
                 if (!silent) {
-                    AppToastManager.show("电台续播：${pick.title}")
+                    AppToastManager.show("电台续播：${picks.first().title}")
                 }
             } finally {
                 radioContinueInFlight = false
+                _uiState.update { if (it.isRadioPrefetching) it.copy(isRadioPrefetching = false) else it }
             }
         }
+    }
+
+    /**
+     * 4 级防枯竭电台推荐瀑布流：
+     * 1) `GetSimilarSongs`（基于种子单曲的真实相似曲目）
+     * 2) `MbTrackRadioSvr`（真实猜你喜欢私人漫游 FM）
+     * 3) 同歌手热门曲库 / 歌手搜索
+     * 4) `GetRadarSong`（私人雷达精选兜底）
+     */
+    private suspend fun fetchRadioRecommendations(
+        seedTrack: PlaylistItem?,
+        fallbackArtistId: String,
+        fallbackArtistName: String,
+        excludedIds: Set<String>,
+        excludedTrackKeys: Set<String>,
+        targetCount: Int,
+        stopOnFirstNonEmptyStage: Boolean,
+    ): List<com.ianmusica.android.domain.Song> {
+        val chosen = ArrayList<com.ianmusica.android.domain.Song>(targetCount)
+        val seenIds = HashSet<String>(excludedIds)
+        val seenKeys = HashSet<String>(excludedTrackKeys)
+
+        fun collectFrom(pool: List<com.ianmusica.android.domain.Song>) {
+            val remaining = targetCount - chosen.size
+            if (remaining <= 0 || pool.isEmpty()) return
+            val picked = RadioPicker.pickBatch(
+                pool = pool,
+                excludedSongmids = seenIds,
+                excludedTrackKeys = seenKeys,
+                count = remaining,
+            )
+            for (song in picked) {
+                chosen.add(song)
+                seenIds.add(song.id)
+                val key = RadioPicker.normalizeTrackKey(song.title, song.artist)
+                if (key.isNotEmpty()) seenKeys.add(key)
+            }
+        }
+
+        fun enough(): Boolean = chosen.size >= targetCount || (stopOnFirstNonEmptyStage && chosen.isNotEmpty())
+
+        if (seedTrack != null) {
+            runCatching { playlistRepository.getSimilarSongs(seedTrack.songmid) }
+                .getOrNull()?.let(::collectFrom)
+            if (enough()) return chosen
+        }
+
+        runCatching { playlistRepository.getGuessYouLikeSongs(20) }
+            .getOrNull()?.let(::collectFrom)
+        if (enough()) return chosen
+
+        val artistId = seedTrack?.artistId?.ifBlank { fallbackArtistId } ?: fallbackArtistId
+        val primaryArtist = (seedTrack?.artist?.ifBlank { fallbackArtistName } ?: fallbackArtistName)
+            .substringBefore(" / ")
+            .substringBefore("、")
+            .trim()
+        if (primaryArtist.isNotEmpty()) {
+            radioPoolFor(artistId, primaryArtist).let(::collectFrom)
+            if (enough()) return chosen
+        }
+
+        runCatching { playlistRepository.getRadarSongs(page = 1) }
+            .getOrNull()?.let(::collectFrom)
+
+        return chosen
     }
 
     private suspend fun radioPoolFor(
@@ -1385,8 +1595,14 @@ class MusicPlayerViewModel @Inject constructor(
     companion object {
         /** 首帧渲染完成后，等这么久再建立 MediaController（这段时间留给首屏布局与图片解码）。 */
         private const val CONNECT_DELAY_AFTER_FIRST_FRAME_MS = 500L
-        /** 电台「最近播放」窗口，避免连续重复（对齐桌面端 RADIO_RECENT_MAX）。 */
-        private const val RADIO_RECENT_MAX = 10
+        /** 自动电台「最近播放」去重窗口，避免长时间连听出现重复。 */
+        private const val RADIO_RECENT_MAX = 50
+        /** 当当前曲之后剩余曲目不超过此数量时触发后台静默预加载（倒数 1–2 首）。 */
+        private const val RADIO_PREFETCH_THRESHOLD = 1
+        /** 每次自动电台预加载/续播的曲目数。 */
+        private const val RADIO_PREFETCH_BATCH_SIZE = 3
+        /** 单曲自动电台全部通道失败后的冷却窗口，防止弱网反复空刷。 */
+        private const val RADIO_FAILURE_COOLDOWN_MS = 8_000L
 
         /** 同一播放请求在此窗口内的重复到达视为「连点」，忽略后一次（毫秒）。 */
         private const val PLAY_REQUEST_DEBOUNCE_MS = 400L
