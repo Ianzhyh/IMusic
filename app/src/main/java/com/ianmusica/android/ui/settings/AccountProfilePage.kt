@@ -2,15 +2,16 @@ package com.ianmusica.android.ui.settings
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.snapping.SnapPosition
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,11 +21,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -37,13 +38,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -59,6 +64,7 @@ import com.ianmusica.android.domain.QQUserProfile
 import com.ianmusica.android.domain.Song
 import com.ianmusica.android.domain.SoundPowerProfile
 import com.ianmusica.android.domain.UserMusicGeneSummary
+import com.ianmusica.android.ui.components.FullscreenMediaViewerDialog
 import com.ianmusica.android.ui.components.IanAsyncImage
 import com.ianmusica.android.ui.components.IanHomeRowHorizontalPadding
 import com.ianmusica.android.ui.components.IanPinnedListPage
@@ -97,12 +103,23 @@ private enum class AccountSubPage {
     DISLIKES,
 }
 
+private val VipPillTextStyle = TextStyle(
+    fontSize = 11.sp,
+    fontWeight = FontWeight.SemiBold,
+    platformStyle = PlatformTextStyle(includeFontPadding = false),
+    lineHeightStyle = LineHeightStyle(
+        alignment = LineHeightStyle.Alignment.Center,
+        trim = LineHeightStyle.Trim.Both,
+    ),
+)
+
 /**
- * 账号中心与云端曲库概览页：
- * - 居中大头像 Hero 卡片（支持云端主页背景图柔光融合）+ QQ 音乐官方 VIP 等级/到期日 + 账号等级（Lv.X）+ 单行自适应操作按钮；
- * - 凭证失效内联提醒 + 音响力等级/今日听歌时长/听歌勋章墙 + 音乐基因偏好卡；
- * - 真实云端听歌排行（本周 / 本月切换，`ListenReportSvr.GetRank` 真实听歌次数 + 点击播放 + 完整排行二级页）；
- * - 不喜欢 / 推荐屏蔽管理二级页（歌曲 / 歌手 / 风格三分栏）+ 三列可交互数据条 + 云端歌单封面列表预览。
+ * Apple Music / iOS 26 编辑风账号主页：
+ * - 极简居中 Apple ID 身份卡片（96dp 可点击放大头像 + 轻柔云端背景羽化 + 昵称/克制会员标 + 单行元数据 + 三列发丝线指标条）；
+ * - 听歌画像双格 Bento（今日收听 | 音响力等级与绘制期弹簧进度条）+ 勋章展台 + 克制中性音乐基因卡；
+ * - 常听排行 Top 5（单色克制排版 + 本周/本月切换 + 完整排行二级页）；
+ * - 我的歌单横向大封面左对齐吸附画廊（彻底释放纵向呼吸感）；
+ * - 独立「资料与偏好」分组 + 静默同步页脚 + 独立退出登录确认。
  */
 @Composable
 fun AccountProfilePage(
@@ -143,6 +160,7 @@ fun AccountProfilePage(
     val colors = LocalGlassColors.current
     var showLoginScreen by rememberSaveable { mutableStateOf(false) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
+    var showAvatarPreview by remember { mutableStateOf(false) }
     var activeSubPageOrdinal by rememberSaveable { mutableIntStateOf(AccountSubPage.OVERVIEW.ordinal) }
     val activeSubPage = AccountSubPage.entries.getOrElse(activeSubPageOrdinal) { AccountSubPage.OVERVIEW }
     var rankPeriod by rememberSaveable { mutableIntStateOf(0) } // 0 = 本周, 1 = 本月
@@ -171,7 +189,7 @@ fun AccountProfilePage(
 
     val syncTimeFormatted = remember(lastSyncTimeMs) {
         if (lastSyncTimeMs <= 0L) null
-        else SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(lastSyncTimeMs))
+        else SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(lastSyncTimeMs))
     }
     val totalPlaylistCount = createdPlaylistCount + collectedPlaylistCount
     val activeRankEntries = if (rankPeriod == 0) {
@@ -225,21 +243,26 @@ fun AccountProfilePage(
                     IanHomeRowHorizontalPadding,
                     adaptiveHorizontalPaddingDp(rememberWindowWidthSizeClass()).dp,
                 )
+                val rankCount = maxOf(weekListenRank.size, monthListenRank.size)
+
                 IanPinnedListPage(
                     title = stringResource(R.string.account_profile_title),
                     listState = listState,
                     bottomPadding = bottomPadding,
-                    horizontalContentPadding = horizontalPadding,
+                    horizontalContentPadding = 0.dp,
+                    largeTitleHorizontalPadding = horizontalPadding,
                     onNavigateBack = onBack,
                     navigateBackContentDescription = stringResource(R.string.action_back),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
                     isRefreshing = isSyncing,
                     onRefresh = if (userProfile != null) handleSyncAndRefresh else null,
+                    modifier = Modifier.iosSwipeBack(enabled = true, onBack = onBack),
                     actions = {
                         if (userProfile != null) {
                             GlasmioIconButton(
                                 onClick = handleSyncAndRefresh,
                                 enabled = !isSyncing,
+                                nativeNavigationFlex = true,
                             ) {
                                 if (isSyncing) {
                                     IanProgressIndicator(color = colors.content, size = 16.dp)
@@ -253,7 +276,10 @@ fun AccountProfilePage(
                                 }
                             }
                         }
-                        GlasmioIconButton(onClick = onNavigateToSettings) {
+                        GlasmioIconButton(
+                            onClick = onNavigateToSettings,
+                            nativeNavigationFlex = true,
+                        ) {
                             SfIcon(
                                 systemName = "gearshape",
                                 contentDescription = stringResource(R.string.account_open_settings),
@@ -266,118 +292,97 @@ fun AccountProfilePage(
                     // ── 0. 凭证失效内联提示（仅在失效时出现）──
                     if (userProfile != null && isCredentialExpired) {
                         item(key = "account-credential-expired") {
-                            AccountCredentialExpiredCard(
-                                onRelogin = { showLoginScreen = true },
-                            )
+                            Box(Modifier.padding(horizontal = horizontalPadding)) {
+                                AccountCredentialExpiredCard(
+                                    onRelogin = { showLoginScreen = true },
+                                )
+                            }
                         }
                     }
 
-                    // ── 1. 居中 Hero 卡片（头像 + VIP 徽章/到期日 + 账号等级 + 操作按钮 + 三列数据条 + 内嵌快捷入口）──
+                    // ── 1. 纯净 Apple ID 身份名片（仅承载身份 + 核心三列数字，告别臃肿大杂烩）──
                     item(key = "account-hero") {
-                        AccountHeroCard(
-                            userProfile = userProfile,
-                            isSyncing = isSyncing,
-                            syncTimeFormatted = syncTimeFormatted,
-                            favoriteCount = favoriteCount,
-                            recentCount = recentCount,
-                            totalPlaylistCount = totalPlaylistCount,
-                            collectedAlbumCount = collectedAlbumCount,
-                            followedArtistCount = followedArtistCount,
-                            rankCount = maxOf(weekListenRank.size, monthListenRank.size),
-                            dislikeCount = dislikeOverview.totalCount,
-                            onSyncNow = handleSyncAndRefresh,
-                            onOpenLogin = { showLoginScreen = true },
-                            onOpenLibrary = onOpenLibrary,
-                            onOpenListenRank = { activeSubPageOrdinal = AccountSubPage.LISTEN_RANK.ordinal },
-                            onOpenDislikes = { activeSubPageOrdinal = AccountSubPage.DISLIKES.ordinal },
-                            onNavigateToSettings = onNavigateToSettings,
-                        )
-                        val footerText = if (
-                            userProfile != null &&
-                            userProfile.maxCloudPlaylists > 0 &&
-                            userProfile.maxCloudSongs > 0
-                        ) {
-                            stringResource(
-                                R.string.account_cloud_quota_footer,
-                                userProfile.maxCloudPlaylists,
-                                userProfile.maxCloudSongs,
+                        Box(Modifier.padding(horizontal = horizontalPadding)) {
+                            AccountEditorialHeroCard(
+                                userProfile = userProfile,
+                                isSyncing = isSyncing,
+                                favoriteCount = favoriteCount,
+                                recentCount = recentCount,
+                                totalPlaylistCount = totalPlaylistCount,
+                                onAvatarClick = {
+                                    if (!userProfile?.avatarUrl.isNullOrBlank()) {
+                                        showAvatarPreview = true
+                                    }
+                                },
+                                onOpenLogin = { showLoginScreen = true },
+                                onOpenLibrary = onOpenLibrary,
                             )
-                        } else {
-                            stringResource(R.string.account_sync_footer_hint)
                         }
-                        GlasmioGroupedTableFooter(footerText)
                     }
 
-                    // ── 1b. 音响力等级 + 今日听歌时长 + 听歌勋章墙 ──
+                    // ── 2. 听歌画像双格 Bento + 听歌勋章展台 ──
                     if (userProfile != null && soundPower != null) {
                         item(key = "account-sound-power") {
-                            AccountSoundPowerCard(soundPower = soundPower)
+                            Box(Modifier.padding(horizontal = horizontalPadding)) {
+                                AccountSoundPowerCard(
+                                    soundPower = soundPower,
+                                    totalListenedSongs = userProfile.totalListenedSongs,
+                                )
+                            }
                         }
                     }
 
-                    // ── 1c. 个人音乐基因与听歌报告摘要 ──
+                    // ── 2b. 个人音乐基因与听歌报告摘要 ──
                     if (
                         userProfile != null &&
                         musicGene != null &&
                         (musicGene.tags.isNotEmpty() || musicGene.reportHighlights.isNotEmpty())
                     ) {
                         item(key = "account-music-gene") {
-                            AccountMusicGeneCard(musicGene = musicGene)
+                            Box(Modifier.padding(horizontal = horizontalPadding)) {
+                                AccountMusicGeneCard(musicGene = musicGene)
+                            }
                         }
                     }
 
-                    // ── 1d. 首次进入洞察加载中占位 ──
+                    // ── 2c. 洞察首次加载轻提示 ──
                     if (userProfile != null && soundPower == null && musicGene == null && isLoadingInsights) {
                         item(key = "account-insights-loading") {
-                            GlasmioGroupedList {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 18.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    IanProgressIndicator(color = colors.accent, size = 18.dp)
-                                    Text(
-                                        text = stringResource(R.string.account_insights_loading),
-                                        style = IosTypography.subheadline,
-                                        color = colors.secondaryContent,
-                                    )
+                            Box(Modifier.padding(horizontal = horizontalPadding)) {
+                                GlasmioGroupedList {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 16.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        IanProgressIndicator(color = colors.accent, size = 16.dp)
+                                        Text(
+                                            text = stringResource(R.string.account_insights_loading),
+                                            style = IosTypography.subheadline,
+                                            color = colors.secondaryContent,
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
 
-                    // ── 2. 真实听歌排行预览（本周 / 本月）──
+                    // ── 3. 常听排行精选 Top 5（单色克制编辑风）──
                     if (userProfile != null && (weekListenRank.isNotEmpty() || monthListenRank.isNotEmpty())) {
-                        item(key = "account-rank-header") {
-                            Row(
+                        item(key = "account-rank-section") {
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(top = 4.dp, start = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                    .padding(horizontal = horizontalPadding),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Text(
-                                    text = stringResource(R.string.account_listen_rank_title),
-                                    style = IosTypography.title2,
-                                    fontWeight = FontWeight.Bold,
-                                    color = colors.content,
+                                AccountSectionHeader(
+                                    title = stringResource(R.string.account_listen_rank_title),
+                                    actionLabel = stringResource(R.string.account_listen_rank_see_all),
+                                    onActionClick = { activeSubPageOrdinal = AccountSubPage.LISTEN_RANK.ordinal },
                                 )
-                                GlasmioButton(
-                                    onClick = { activeSubPageOrdinal = AccountSubPage.LISTEN_RANK.ordinal },
-                                    size = GlasmioButtonSize.Small,
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.account_listen_rank_see_all),
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                            }
-                        }
-                        item(key = "account-rank-card") {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 GlasmioSegmentedControl(
                                     items = listOf(
                                         0 to stringResource(R.string.account_listen_rank_week),
@@ -403,92 +408,154 @@ fun AccountProfilePage(
                         }
                     }
 
-                    // ── 3. 云端歌单预览 ──
+                    // ── 4. 我的歌单：Apple Music 横向大封面左对齐吸附画廊 ──
                     if (cloudPlaylists.isNotEmpty()) {
-                        item(key = "account-playlists-header") {
-                            Text(
-                                text = stringResource(R.string.account_cloud_playlists_header, cloudPlaylists.size),
-                                style = IosTypography.title2,
-                                fontWeight = FontWeight.Bold,
-                                color = colors.content,
-                                modifier = Modifier.padding(top = 6.dp, start = 4.dp),
-                            )
-                        }
-                        item(key = "account-playlists-list") {
-                            val previewPlaylists = remember(cloudPlaylists) { cloudPlaylists.take(24) }
-                            val coverShape = remember { ContinuousRoundedRectangle(10.dp) }
-                            GlasmioGroupedList {
-                                previewPlaylists.forEachIndexed { index, playlist ->
-                                    val subtitle = buildString {
-                                        if (playlist.songCount > 0) {
-                                            append(stringResource(R.string.lib_song_count, playlist.songCount))
-                                        }
-                                        val originLabel = if (playlist.isOwned) {
-                                            stringResource(R.string.lib_playlists_created)
-                                        } else {
-                                            playlist.creatorName.ifBlank { stringResource(R.string.lib_playlists_collected) }
-                                        }
-                                        if (originLabel.isNotBlank()) {
-                                            if (isNotEmpty()) append(" · ")
-                                            append(originLabel)
-                                        }
-                                    }
-                                    GlasmioListRow(
-                                        title = playlist.title,
-                                        subtitle = subtitle,
-                                        showTopSeparator = index > 0,
-                                        leading = {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(44.dp)
-                                                    .clip(coverShape)
-                                                    .background(colors.accent.copy(alpha = 0.12f))
-                                                    .homeArtworkBorder(coverShape),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                SfIcon(
-                                                    systemName = "music.note.list",
-                                                    contentDescription = null,
-                                                    tint = colors.accent.copy(alpha = 0.7f),
-                                                    size = 18.dp,
-                                                )
-                                                if (playlist.coverUrl.isNotBlank()) {
-                                                    AsyncImage(
-                                                        model = playlist.coverUrl,
-                                                        contentDescription = null,
-                                                        contentScale = ContentScale.Crop,
-                                                        modifier = Modifier.fillMaxSize(),
-                                                    )
-                                                }
-                                            }
-                                        },
-                                        onClick = {
-                                            onOpenOnlinePlaylist(playlist.dissId, playlist.title, playlist.coverUrl)
-                                        },
+                        item(key = "account-playlists-carousel") {
+                            val previewPlaylists = remember(cloudPlaylists) { cloudPlaylists.take(20) }
+                            val carouselState = rememberLazyListState()
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Box(Modifier.padding(horizontal = horizontalPadding)) {
+                                    AccountSectionHeader(
+                                        title = stringResource(R.string.account_playlists_section_title),
+                                        actionLabel = stringResource(R.string.account_playlists_count_more, cloudPlaylists.size),
+                                        onActionClick = onOpenLibrary,
                                     )
+                                }
+                                LazyRow(
+                                    state = carouselState,
+                                    flingBehavior = rememberSnapFlingBehavior(carouselState, SnapPosition.Start),
+                                    contentPadding = PaddingValues(horizontal = horizontalPadding),
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                ) {
+                                    items(previewPlaylists, key = { "${it.dissId}_${it.dirId}" }) { playlist ->
+                                        AccountPlaylistGalleryCard(
+                                            playlist = playlist,
+                                            onClick = {
+                                                onOpenOnlinePlaylist(playlist.dissId, playlist.title, playlist.coverUrl)
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
 
-                    // ── 4. 退出登录 ──
-                    if (userProfile != null) {
-                        item(key = "account-logout") {
+                    // ── 5. 资料与偏好（拆离 Hero 的清爽独立分组 + 静默元数据页脚）──
+                    item(key = "account-library-and-prefs") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = horizontalPadding),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.account_section_collection_prefs),
+                                style = IosTypography.title2,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.content,
+                                modifier = Modifier.padding(start = 4.dp),
+                            )
                             GlasmioGroupedList {
                                 GlasmioListRow(
-                                    title = stringResource(R.string.account_logout),
-                                    systemName = "rectangle.portrait.and.arrow.right",
-                                    titleColor = colors.destructive,
+                                    title = stringResource(R.string.lib_category_albums),
+                                    systemName = "square.stack",
                                     showTopSeparator = false,
-                                    showDisclosure = false,
-                                    onClick = { showLogoutConfirm = true },
+                                    onClick = onOpenLibrary,
+                                    trailing = {
+                                        Text(
+                                            text = collectedAlbumCount.toString(),
+                                            style = IosTypography.subheadline,
+                                            color = colors.secondaryContent,
+                                        )
+                                    },
                                 )
+                                GlasmioListRow(
+                                    title = stringResource(R.string.lib_category_artists),
+                                    systemName = "music.mic",
+                                    onClick = onOpenLibrary,
+                                    trailing = {
+                                        Text(
+                                            text = followedArtistCount.toString(),
+                                            style = IosTypography.subheadline,
+                                            color = colors.secondaryContent,
+                                        )
+                                    },
+                                )
+                                if (userProfile != null) {
+                                    GlasmioListRow(
+                                        title = stringResource(R.string.account_listen_rank_title),
+                                        systemName = "chart.bar.xaxis",
+                                        onClick = { activeSubPageOrdinal = AccountSubPage.LISTEN_RANK.ordinal },
+                                        trailing = {
+                                            Text(
+                                                text = if (rankCount > 0) stringResource(R.string.lib_song_count, rankCount)
+                                                else stringResource(R.string.account_listen_rank_week),
+                                                style = IosTypography.subheadline,
+                                                color = colors.secondaryContent,
+                                            )
+                                        },
+                                    )
+                                    GlasmioListRow(
+                                        title = stringResource(R.string.account_dislike_entry_title),
+                                        systemName = "hand.thumbsdown",
+                                        onClick = { activeSubPageOrdinal = AccountSubPage.DISLIKES.ordinal },
+                                        trailing = if (dislikeOverview.totalCount > 0) {
+                                            {
+                                                Text(
+                                                    text = dislikeOverview.totalCount.toString(),
+                                                    style = IosTypography.subheadline,
+                                                    color = colors.secondaryContent,
+                                                )
+                                            }
+                                        } else null,
+                                    )
+                                    GlasmioListRow(
+                                        title = stringResource(R.string.account_switch),
+                                        systemName = "arrow.triangle.2.circlepath",
+                                        onClick = { showLoginScreen = true },
+                                    )
+                                }
+                            }
+
+                            val footerText = buildAccountFooterText(
+                                userProfile = userProfile,
+                                syncTimeFormatted = syncTimeFormatted,
+                            )
+                            GlasmioGroupedTableFooter(footerText)
+                        }
+                    }
+
+                    // ── 6. 退出登录 ──
+                    if (userProfile != null) {
+                        item(key = "account-logout") {
+                            Box(Modifier.padding(horizontal = horizontalPadding)) {
+                                GlasmioGroupedList {
+                                    GlasmioListRow(
+                                        title = stringResource(R.string.account_logout),
+                                        systemName = "rectangle.portrait.and.arrow.right",
+                                        titleColor = colors.destructive,
+                                        showTopSeparator = false,
+                                        showDisclosure = false,
+                                        onClick = { showLogoutConfirm = true },
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showAvatarPreview && !userProfile?.avatarUrl.isNullOrBlank()) {
+        FullscreenMediaViewerDialog(
+            imageUrl = userProfile!!.avatarUrl,
+            title = userProfile.nickname.ifBlank { stringResource(R.string.account_profile_title) },
+            onDismiss = { showAvatarPreview = false },
+        )
     }
 
     if (showLogoutConfirm) {
@@ -513,6 +580,171 @@ fun AccountProfilePage(
                 ),
             ),
         )
+    }
+}
+
+@Composable
+private fun buildAccountFooterText(
+    userProfile: QQUserProfile?,
+    syncTimeFormatted: String?,
+): String {
+    if (userProfile == null) return stringResource(R.string.account_sync_footer_hint)
+    val parts = buildList {
+        if (syncTimeFormatted != null) {
+            add(stringResource(R.string.account_last_sync_at, syncTimeFormatted))
+        }
+        if (userProfile.maxCloudPlaylists > 0 && userProfile.maxCloudSongs > 0) {
+            add(
+                stringResource(
+                    R.string.account_cloud_quota_footer,
+                    userProfile.maxCloudPlaylists,
+                    userProfile.maxCloudSongs,
+                ),
+            )
+        }
+    }
+    return if (parts.isEmpty()) stringResource(R.string.account_sync_footer_hint)
+    else parts.joinToString(" · ")
+}
+
+@Composable
+private fun AccountSectionHeader(
+    title: String,
+    actionLabel: String,
+    onActionClick: () -> Unit,
+) {
+    val colors = LocalGlassColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = title,
+            style = IosTypography.title2,
+            fontWeight = FontWeight.Bold,
+            color = colors.content,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        Row(
+            modifier = Modifier
+                .clip(Capsule())
+                .clickable(role = Role.Button, onClick = onActionClick)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = actionLabel,
+                style = IosTypography.subheadline,
+                fontWeight = FontWeight.Medium,
+                color = colors.accent,
+                maxLines = 1,
+                softWrap = false,
+            )
+            SfIcon(
+                systemName = "chevron.right",
+                contentDescription = null,
+                tint = colors.accent.copy(alpha = 0.80f),
+                size = 11.dp,
+                weight = FontWeight.SemiBold,
+            )
+        }
+    }
+}
+
+/** Apple Music 风格横向歌单画廊卡片（120fps 绘制期弹性缩放 + 14dp 连续曲率描边封面）。 */
+@Composable
+private fun AccountPlaylistGalleryCard(
+    playlist: CloudPlaylist,
+    onClick: () -> Unit,
+) {
+    val colors = LocalGlassColors.current
+    val coverShape = remember { ContinuousRoundedRectangle(14.dp) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scaleState = animateFloatAsState(
+        targetValue = if (pressed) 0.962f else 1f,
+        animationSpec = SpringPresets.liquidDroplet(),
+        label = "AccountPlaylistCardScale",
+    )
+    val subtitle = buildString {
+        if (playlist.songCount > 0) {
+            append(stringResource(R.string.lib_song_count, playlist.songCount))
+        }
+        val origin = if (playlist.isOwned) {
+            stringResource(R.string.lib_playlists_created)
+        } else {
+            playlist.creatorName.ifBlank { stringResource(R.string.lib_playlists_collected) }
+        }
+        if (origin.isNotBlank()) {
+            if (isNotEmpty()) append(" · ")
+            append(origin)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .width(138.dp)
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(138.dp)
+                .clip(coverShape)
+                .background(colors.content.copy(alpha = if (colors.isDark) 0.08f else 0.05f))
+                .homeArtworkBorder(coverShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            SfIcon(
+                systemName = "music.note.list",
+                contentDescription = null,
+                tint = colors.tertiaryContent,
+                size = 30.dp,
+            )
+            if (playlist.coverUrl.isNotBlank()) {
+                IanAsyncImage(
+                    model = playlist.coverUrl,
+                    contentDescription = playlist.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = playlist.title,
+                style = IosTypography.subheadline,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.content,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (subtitle.isNotBlank()) {
+                Text(
+                    text = subtitle,
+                    style = IosTypography.caption1,
+                    color = colors.secondaryContent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }
 
@@ -576,12 +808,19 @@ private fun ListeningRankSubPage(
         }
         if (entries.isEmpty()) {
             item(key = "rank-empty") {
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 64.dp),
-                    contentAlignment = Alignment.Center,
+                        .padding(top = 64.dp, bottom = 32.dp, start = 36.dp, end = 36.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    SfIcon(
+                        systemName = "chart.bar.xaxis",
+                        contentDescription = null,
+                        tint = colors.tertiaryContent,
+                        size = 44.dp,
+                    )
                     Text(
                         text = stringResource(R.string.account_listen_rank_empty),
                         style = IosTypography.subheadline,
@@ -607,6 +846,7 @@ private fun ListeningRankSubPage(
     }
 }
 
+/** 克制高雅的常听排行行（告别每行重复亮色胶囊与廉价土金色序号）。 */
 @Composable
 private fun ListenRankRow(
     rank: Int,
@@ -615,12 +855,11 @@ private fun ListenRankRow(
     onClick: () -> Unit,
 ) {
     val colors = LocalGlassColors.current
-    val coverShape = remember { ContinuousRoundedRectangle(8.dp) }
-    val rankColor = when (rank) {
-        1 -> Color(0xFFE6A117)
-        2 -> Color(0xFF8E9AAF)
-        3 -> Color(0xFFCD7F32)
-        else -> colors.secondaryContent
+    val coverShape = remember { ContinuousRoundedRectangle(10.dp) }
+    val rankColor = when {
+        rank == 1 -> colors.accent
+        rank <= 3 -> colors.content
+        else -> colors.tertiaryContent
     }
     Column(modifier = Modifier.fillMaxWidth()) {
         if (showTopSeparator) {
@@ -636,12 +875,12 @@ private fun ListenRankRow(
                 .clickable(role = Role.Button, onClick = onClick)
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
                 text = rank.toString(),
                 style = IosTypography.subheadline,
-                fontWeight = if (rank <= 3) FontWeight.Bold else FontWeight.SemiBold,
+                fontWeight = if (rank <= 3) FontWeight.Bold else FontWeight.Medium,
                 color = rankColor,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.width(24.dp),
@@ -650,7 +889,7 @@ private fun ListenRankRow(
                 modifier = Modifier
                     .size(44.dp)
                     .clip(coverShape)
-                    .background(colors.secondaryContent.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
+                    .background(colors.content.copy(alpha = if (colors.isDark) 0.08f else 0.05f))
                     .homeArtworkBorder(coverShape),
                 contentAlignment = Alignment.Center,
             ) {
@@ -665,10 +904,13 @@ private fun ListenRankRow(
                     SfIcon("music.note", null, tint = colors.tertiaryContent, size = 18.dp)
                 }
             }
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 Text(
                     text = entry.song.title,
-                    style = IosTypography.subheadline,
+                    style = IosTypography.body,
                     fontWeight = FontWeight.Medium,
                     color = colors.content,
                     maxLines = 1,
@@ -676,53 +918,40 @@ private fun ListenRankRow(
                 )
                 Text(
                     text = entry.song.artist,
-                    style = IosTypography.caption1,
+                    style = IosTypography.footnote,
                     color = colors.secondaryContent,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             if (entry.listenCount > 0) {
-                Row(
-                    modifier = Modifier
-                        .clip(Capsule())
-                        .background(colors.accent.copy(alpha = 0.12f))
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    SfIcon("headphones", null, tint = colors.accent, size = 11.dp)
-                    Text(
-                        text = stringResource(R.string.account_listen_count_times, entry.listenCount),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.accent,
-                        maxLines = 1,
-                    )
-                }
+                Text(
+                    text = stringResource(R.string.account_listen_count_times, entry.listenCount),
+                    style = IosTypography.footnote,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.tertiaryContent,
+                    maxLines = 1,
+                )
             }
         }
     }
 }
 
+/**
+ * 纯净 Apple ID 风格身份主卡：
+ * 只呈现用户身份（头像 + 昵称/会员标 + 单行元数据 + 签名）与 3 列核心数据条，
+ * 零原始 QQ ID、零重复按钮、零廉价堆叠。
+ */
 @Composable
-private fun AccountHeroCard(
+private fun AccountEditorialHeroCard(
     userProfile: QQUserProfile?,
     isSyncing: Boolean,
-    syncTimeFormatted: String?,
     favoriteCount: Int,
     recentCount: Int,
     totalPlaylistCount: Int,
-    collectedAlbumCount: Int,
-    followedArtistCount: Int,
-    rankCount: Int,
-    dislikeCount: Int,
-    onSyncNow: () -> Unit,
+    onAvatarClick: () -> Unit,
     onOpenLogin: () -> Unit,
     onOpenLibrary: () -> Unit,
-    onOpenListenRank: () -> Unit,
-    onOpenDislikes: () -> Unit,
-    onNavigateToSettings: () -> Unit,
 ) {
     val colors = LocalGlassColors.current
     val haloColor = colors.accent
@@ -731,11 +960,12 @@ private fun AccountHeroCard(
     GlasmioGroupedList {
         Column(modifier = Modifier.fillMaxWidth()) {
             Box(modifier = Modifier.fillMaxWidth()) {
+                // 柔和顶部氛围光带，底部 100% 无缝融入卡片底色
                 if (backgroundCoverUrl != null) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(176.dp),
+                            .height(152.dp),
                     ) {
                         IanAsyncImage(
                             model = backgroundCoverUrl,
@@ -744,7 +974,7 @@ private fun AccountHeroCard(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .graphicsLayer {
-                                    alpha = if (colors.isDark) 0.28f else 0.18f
+                                    alpha = if (colors.isDark) 0.22f else 0.14f
                                 },
                         )
                         Box(
@@ -754,7 +984,7 @@ private fun AccountHeroCard(
                                     Brush.verticalGradient(
                                         colorStops = arrayOf(
                                             0.0f to Color.Transparent,
-                                            0.55f to colors.elevatedBackground.copy(alpha = 0.45f),
+                                            0.50f to colors.elevatedBackground.copy(alpha = 0.55f),
                                             1.0f to colors.elevatedBackground,
                                         ),
                                     ),
@@ -765,11 +995,11 @@ private fun AccountHeroCard(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(144.dp)
+                            .height(132.dp)
                             .background(
                                 Brush.radialGradient(
                                     colors = listOf(
-                                        haloColor.copy(alpha = if (colors.isDark) 0.16f else 0.08f),
+                                        haloColor.copy(alpha = if (colors.isDark) 0.11f else 0.06f),
                                         Color.Transparent,
                                     ),
                                 ),
@@ -780,32 +1010,30 @@ private fun AccountHeroCard(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp)
-                        .padding(top = 26.dp, bottom = 14.dp),
+                        .padding(horizontal = 24.dp)
+                        .padding(top = 28.dp, bottom = 20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(9.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    // 116dp 居中大头像
+                    // 96dp 精致居中头像（点击可全屏预览）
                     Box(
                         modifier = Modifier
-                            .size(116.dp)
+                            .size(96.dp)
                             .clip(CircleShape)
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(
-                                        haloColor.copy(alpha = 0.26f),
-                                        haloColor.copy(alpha = 0.08f),
-                                    ),
-                                ),
-                            )
-                            .homeArtworkBorder(CircleShape),
+                            .background(colors.content.copy(alpha = if (colors.isDark) 0.08f else 0.05f))
+                            .homeArtworkBorder(CircleShape)
+                            .clickable(
+                                enabled = !userProfile?.avatarUrl.isNullOrBlank(),
+                                role = Role.Image,
+                                onClick = onAvatarClick,
+                            ),
                         contentAlignment = Alignment.Center,
                     ) {
                         val avatarUrl = userProfile?.avatarUrl
                         if (!avatarUrl.isNullOrBlank()) {
                             IanAsyncImage(
                                 model = avatarUrl,
-                                contentDescription = null,
+                                contentDescription = userProfile.nickname,
                                 modifier = Modifier.fillMaxSize(),
                                 contentScale = ContentScale.Crop,
                             )
@@ -813,21 +1041,22 @@ private fun AccountHeroCard(
                             SfIcon(
                                 systemName = "person.crop.circle.fill",
                                 contentDescription = null,
-                                tint = colors.accent,
-                                size = 56.dp,
+                                tint = colors.tertiaryContent,
+                                size = 50.dp,
                             )
                         }
                     }
 
+                    Spacer(Modifier.height(2.dp))
+
                     if (userProfile != null) {
-                        // 居中大昵称 + 克制极简的 Glasmio 描边会员徽章（零俗气渐变、零重复展示）
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = userProfile.nickname.ifBlank { "QQ ${userProfile.uin}" },
-                                style = MaterialTheme.typography.headlineSmall,
+                                text = userProfile.nickname.ifBlank { stringResource(R.string.account_profile_title) },
+                                style = IosTypography.title2,
                                 fontWeight = FontWeight.Bold,
                                 color = colors.content,
                                 maxLines = 1,
@@ -837,170 +1066,50 @@ private fun AccountHeroCard(
                             AccountVipBadge(userProfile)
                         }
 
-                        // 账号等级、累计听歌与会员到期摘要（克制高对比排版）
-                        val hasAccountMeta = userProfile.accountLevel > 0 ||
-                            userProfile.totalListenedSongs > 0 ||
-                            userProfile.vipExpireDate.isNotBlank()
-                        if (hasAccountMeta) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                if (userProfile.accountLevel > 0) {
-                                    Text(
-                                        text = "Lv.${userProfile.accountLevel}",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = colors.secondaryContent,
-                                        modifier = Modifier
-                                            .clip(Capsule())
-                                            .border(0.75.dp, colors.separator, Capsule())
-                                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                                    )
-                                }
-                                if (userProfile.totalListenedSongs > 0) {
-                                    if (userProfile.accountLevel > 0) {
-                                        Text("·", style = IosTypography.caption1, color = colors.tertiaryContent)
-                                    }
-                                    Text(
-                                        text = stringResource(
-                                            R.string.account_total_listened_songs,
-                                            NumberFormat.getIntegerInstance().format(userProfile.totalListenedSongs),
-                                        ),
-                                        style = IosTypography.caption1,
-                                        color = colors.secondaryContent,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                            if (userProfile.vipExpireDate.isNotBlank()) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    SfIcon(
-                                        systemName = "calendar",
-                                        contentDescription = null,
-                                        tint = colors.tertiaryContent,
-                                        size = 11.dp,
-                                    )
-                                    Text(
-                                        text = stringResource(
-                                            R.string.account_vip_expire_date,
-                                            userProfile.vipExpireDate,
-                                        ),
-                                        style = IosTypography.caption1,
-                                        color = colors.secondaryContent,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
+                        // 精简优雅的单一身份副行（等级 / 累计听歌 / 关注粉丝）
+                        val metaLine = buildAccountMetaSummary(userProfile)
+                        if (metaLine.isNotEmpty()) {
+                            Text(
+                                text = metaLine,
+                                style = IosTypography.footnote,
+                                color = colors.secondaryContent,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
 
                         if (userProfile.signature.isNotBlank()) {
                             Text(
                                 text = userProfile.signature,
                                 style = IosTypography.footnote,
-                                color = colors.secondaryContent,
+                                color = colors.tertiaryContent,
                                 textAlign = TextAlign.Center,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp),
                             )
                         }
 
-                        // QQ ID 与上次同步时间
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
+                        if (userProfile.vipExpireDate.isNotBlank()) {
                             Text(
-                                text = "QQ ID: ${userProfile.uin}",
-                                style = IosTypography.footnote,
-                                color = colors.secondaryContent,
+                                text = stringResource(R.string.account_vip_expire_date, userProfile.vipExpireDate),
+                                style = IosTypography.caption1,
+                                color = colors.tertiaryContent,
                                 maxLines = 1,
                             )
-                            if (syncTimeFormatted != null) {
-                                Text(
-                                    text = "·",
-                                    style = IosTypography.footnote,
-                                    color = colors.tertiaryContent,
-                                )
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    SfIcon(
-                                        systemName = "clock.arrow.circlepath",
-                                        contentDescription = null,
-                                        tint = colors.secondaryContent,
-                                        size = 12.dp,
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.account_last_sync_at, syncTimeFormatted),
-                                        style = IosTypography.footnote,
-                                        color = colors.secondaryContent,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                        }
-
-                        Spacer(Modifier.height(2.dp))
-
-                        // 双胶囊操作按钮：严格单行防折行截断
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            GlasmioButton(
-                                onClick = onSyncNow,
-                                enabled = !isSyncing,
-                                emphasis = GlassEmphasis.Prominent,
-                                size = GlasmioButtonSize.Medium,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                if (isSyncing) {
-                                    IanProgressIndicator(color = Color.White, size = 15.dp)
-                                    Text(
-                                        text = stringResource(R.string.account_syncing),
-                                        color = Color.White,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                } else {
-                                    SfIcon(
-                                        systemName = "arrow.clockwise",
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        size = 14.dp,
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.account_sync_short),
-                                        color = Color.White,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                            GlasmioButton(
-                                onClick = onOpenLogin,
-                                size = GlasmioButtonSize.Medium,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.account_switch),
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
+                        } else if (isSyncing) {
+                            Text(
+                                text = stringResource(R.string.account_syncing),
+                                style = IosTypography.caption1,
+                                color = colors.accent,
+                                maxLines = 1,
+                            )
                         }
                     } else {
                         Text(
                             text = stringResource(R.string.account_not_logged_in),
-                            style = MaterialTheme.typography.headlineSmall,
+                            style = IosTypography.title2,
                             fontWeight = FontWeight.Bold,
                             color = colors.content,
                             textAlign = TextAlign.Center,
@@ -1012,17 +1121,16 @@ private fun AccountHeroCard(
                             textAlign = TextAlign.Center,
                             modifier = Modifier.padding(horizontal = 8.dp),
                         )
-                        Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.height(6.dp))
                         GlasmioButton(
                             onClick = onOpenLogin,
                             emphasis = GlassEmphasis.Prominent,
                             size = GlasmioButtonSize.Medium,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth(0.76f),
                         ) {
-                            SfIcon("person.crop.circle.fill", null, size = 16.dp)
-                            Spacer(Modifier.width(6.dp))
                             Text(
                                 text = stringResource(R.string.account_login_primary_cta),
+                                color = Color.White,
                                 maxLines = 1,
                                 softWrap = false,
                             )
@@ -1034,14 +1142,15 @@ private fun AccountHeroCard(
             HorizontalDivider(
                 modifier = Modifier.padding(horizontal = 16.dp),
                 thickness = 0.5.dp,
-                color = colors.separator,
+                color = songListDividerColor(),
             )
 
-            // 三列可交互数据条（我喜欢 · 最近播放 · 歌单）
+            // 三列发丝线数据条（我喜欢 · 最近播放 · 歌单）
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 AccountMetricTile(
                     value = favoriteCount,
@@ -1049,11 +1158,23 @@ private fun AccountHeroCard(
                     onClick = onOpenLibrary,
                     modifier = Modifier.weight(1f),
                 )
+                Box(
+                    Modifier
+                        .width(0.5.dp)
+                        .height(26.dp)
+                        .background(songListDividerColor()),
+                )
                 AccountMetricTile(
                     value = recentCount,
                     label = stringResource(R.string.account_metric_recent),
                     onClick = onOpenLibrary,
                     modifier = Modifier.weight(1f),
+                )
+                Box(
+                    Modifier
+                        .width(0.5.dp)
+                        .height(26.dp)
+                        .background(songListDividerColor()),
                 )
                 AccountMetricTile(
                     value = totalPlaylistCount,
@@ -1062,73 +1183,36 @@ private fun AccountHeroCard(
                     modifier = Modifier.weight(1f),
                 )
             }
-
-            // 听歌排行直达入口
-            if (userProfile != null) {
-                GlasmioListRow(
-                    title = stringResource(R.string.account_listen_rank_title),
-                    systemName = "chart.bar.xaxis",
-                    onClick = onOpenListenRank,
-                    trailing = {
-                        Text(
-                            text = if (rankCount > 0) stringResource(R.string.lib_song_count, rankCount)
-                            else stringResource(R.string.account_listen_rank_week),
-                            style = IosTypography.subheadline,
-                            color = colors.secondaryContent,
-                        )
-                    },
-                )
-            }
-            GlasmioListRow(
-                title = stringResource(R.string.lib_category_albums),
-                systemName = "square.stack",
-                onClick = onOpenLibrary,
-                trailing = {
-                    Text(
-                        text = collectedAlbumCount.toString(),
-                        style = IosTypography.body,
-                        color = colors.secondaryContent,
-                    )
-                },
-            )
-            GlasmioListRow(
-                title = stringResource(R.string.lib_category_artists),
-                systemName = "music.mic",
-                onClick = onOpenLibrary,
-                trailing = {
-                    Text(
-                        text = followedArtistCount.toString(),
-                        style = IosTypography.body,
-                        color = colors.secondaryContent,
-                    )
-                },
-            )
-            if (userProfile != null) {
-                GlasmioListRow(
-                    title = stringResource(R.string.account_dislike_entry_title),
-                    systemName = "hand.thumbsdown",
-                    onClick = onOpenDislikes,
-                    trailing = if (dislikeCount > 0) {
-                        {
-                            Text(
-                                text = dislikeCount.toString(),
-                                style = IosTypography.body,
-                                color = colors.secondaryContent,
-                            )
-                        }
-                    } else null,
-                )
-            }
-            GlasmioListRow(
-                title = stringResource(R.string.account_open_settings),
-                systemName = "gearshape",
-                onClick = onNavigateToSettings,
-            )
         }
     }
 }
 
-/** 克制极简的 Glasmio iOS 27 会员描边胶囊（严格融入主题主色，摒弃刺眼渐变）。 */
+@Composable
+private fun buildAccountMetaSummary(profile: QQUserProfile): String {
+    val parts = buildList {
+        if (profile.accountLevel > 0) add("Lv.${profile.accountLevel}")
+        if (profile.totalListenedSongs > 0) {
+            add(
+                stringResource(
+                    R.string.account_total_listened_songs,
+                    NumberFormat.getIntegerInstance().format(profile.totalListenedSongs),
+                ),
+            )
+        }
+        if (profile.followCount > 0 || profile.fansCount > 0) {
+            add(
+                stringResource(
+                    R.string.account_social_summary,
+                    profile.followCount,
+                    profile.fansCount,
+                ),
+            )
+        }
+    }
+    return parts.joinToString(" · ")
+}
+
+/** 克制无边框微光会员标（高质感极简，摒弃俗气亮边与粗糙渐变）。 */
 @Composable
 private fun AccountVipBadge(profile: QQUserProfile) {
     if (profile.vipLabel.isBlank()) return
@@ -1137,22 +1221,22 @@ private fun AccountVipBadge(profile: QQUserProfile) {
     Row(
         modifier = Modifier
             .clip(Capsule())
-            .background(tint.copy(alpha = if (colors.isDark) 0.18f else 0.10f))
-            .border(0.75.dp, tint.copy(alpha = 0.28f), Capsule())
-            .padding(horizontal = 8.dp, vertical = 3.dp),
+            .background(tint.copy(alpha = if (colors.isDark) 0.18f else 0.11f))
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        SfIcon(
-            systemName = "crown.fill",
-            contentDescription = null,
-            tint = tint,
-            size = 10.dp,
-        )
+        if (profile.isVip) {
+            SfIcon(
+                systemName = "crown.fill",
+                contentDescription = null,
+                tint = tint,
+                size = 10.dp,
+            )
+        }
         Text(
             text = profile.vipLabel,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
+            style = VipPillTextStyle,
             color = tint,
             maxLines = 1,
             softWrap = false,
@@ -1175,45 +1259,50 @@ private fun AccountMetricTile(
         animationSpec = SpringPresets.liquidDroplet(),
         label = "MetricTileScale",
     )
-    val shape = remember { ContinuousRoundedRectangle(18.dp) }
+    val pressAlphaState = animateFloatAsState(
+        targetValue = if (pressed) 0.06f else 0f,
+        animationSpec = androidx.compose.animation.core.tween(140),
+        label = "MetricTileBgAlpha",
+    )
+    val shape = remember { ContinuousRoundedRectangle(14.dp) }
     val formattedValue = remember(value) {
         NumberFormat.getIntegerInstance().format(value)
     }
 
     Column(
         modifier = modifier
-            .heightIn(min = 74.dp)
+            .heightIn(min = 66.dp)
             .graphicsLayer {
                 val s = scaleState.value
                 scaleX = s
                 scaleY = s
             }
             .clip(shape)
-            .background(
-                if (pressed) colors.content.copy(alpha = 0.08f) else Color.Transparent,
-                shape,
-            )
+            .drawBehind {
+                val a = pressAlphaState.value
+                if (a > 0.001f) drawRect(colors.content.copy(alpha = a))
+            }
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
                 role = Role.Button,
                 onClick = onClick,
             )
-            .padding(horizontal = 10.dp, vertical = 10.dp),
+            .padding(horizontal = 8.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
         Text(
             text = formattedValue,
-            style = MaterialTheme.typography.titleLarge,
+            style = IosTypography.title3,
             fontWeight = FontWeight.Bold,
             color = colors.content,
             maxLines = 1,
         )
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(3.dp))
         Text(
             text = label,
-            style = IosTypography.footnote,
+            style = IosTypography.caption1,
             color = colors.secondaryContent,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

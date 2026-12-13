@@ -707,7 +707,7 @@
     <string name="lyrics_inactive_size">Inactive line size</string>
     <string name="lyrics_inactive_size_desc">In sp, default 28 like the active line; depth is conveyed by brightness and blur instead</string>
     <string name="lyrics_inactive_brightness">Inactive line brightness</string>
-    <string name="lyrics_inactive_brightness_desc">15–100%, default 42%, staying clear and airy over dynamic backgrounds</string>
+    <string name="lyrics_inactive_brightness_desc" formatted="false">15–100%, default 42%, staying clear and airy over dynamic backgrounds</string>
     <string name="lyrics_inactive_scale">Inactive line scale</string>
     <string name="lyrics_inactive_scale_desc" formatted="false">90–100%, default 95%, paired with depth blur for breathing hierarchy; set 100% to disable scaling</string>
     <string name="lyrics_translation_size">Translation size</string>
@@ -782,4 +782,58 @@
     <string name="appearance_dynamic_cover_wifi_only_desc">Fall back to blurred cover art on cellular networks to save data</string>
     <string name="player_translation_style">Translation Style</string>
     <string name="player_translation_style_default">Default Translation</string>
+    <!-- Account Editorial Redesign -->
+    <string name="account_bento_today_listen">Today</string>
+    <string name="account_bento_cloud_synced">Synced from cloud</string>
+    <string name="account_bento_sound_power">Sound Power</string>
+    <string name="account_today_listen_zero_short">0 min</string>
+    <string name="account_today_listen_seconds_short">%1$d sec</string>
+    <string name="account_today_listen_minutes_short">%1$d min</string>
+    <string name="account_today_listen_hours_short">%1$d hr</string>
+    <string name="account_today_listen_hours_minutes_short">%1$dh %2$dm</string>
+    <string name="account_playlists_section_title">Playlists</string>
+    <string name="account_playlists_count_more">%1$d total</string>
+    <string name="account_section_collection_prefs">Library &amp; Preferences</string>
+    <string name="account_social_summary">%1$d Following · %2$d Followers</string>
+    <!-- Lyrics Live Preview -->
+    <string name="lyrics_preview_title">Live Typography Preview</string>
+    <string name="lyrics_preview_line_prev">A gentle breeze crosses the summer shore</string>
+    <string name="lyrics_preview_line_active">This melody softly settles in your heart</string>
+    <string name="lyrics_preview_line_translation">Clean weight and spacing let every lyric breathe</string>
+    <string name="lyrics_preview_line_next">Waiting for the next gentle chorus to rise</string>
+    <!-- Settings Reorganized Hierarchy & Storage Visualization -->
+    <string name="settings_group_music_audio">Music &amp; Audio</string>
+    <string name="settings_group_appearance_interaction">Appearance &amp; Experience</string>
+    <string name="settings_group_data_security">Data &amp; Storage</string>
+    <string name="settings_group_app_info">Information</string>
+    <string name="settings_storage_management">Storage &amp; Cache</string>
+    <string name="settings_advanced_credentials">Credentials &amp; Cookie</string>
+    <string name="settings_credential_configured">Configured</string>
+    <string name="settings_credential_unconfigured">Not set</string>
+    <string name="settings_account_banner_login_title">Sign in to QQ Music</string>
+    <string name="settings_account_banner_login_desc">Sync playlists, favorites &amp; lossless audio</string>
+    <string name="settings_account_banner_connected_desc">Cloud library connected · Profile &amp; insights</string>
+    <string name="settings_appearance_theme_group">Theme</string>
+    <string name="settings_appearance_player_group">Player Visuals</string>
+    <string name="settings_appearance_glass_nav_group">Glass &amp; Navigation</string>
+    <string name="settings_storage_total_title">App Storage Used</string>
+    <string name="settings_storage_reclaimable_summary">%1$s reclaimable</string>
+    <string name="settings_storage_legend_downloads">Downloads</string>
+    <string name="settings_storage_legend_audio">Audio Cache</string>
+    <string name="settings_storage_legend_visual">Covers &amp; Video</string>
+    <string name="settings_storage_legend_db">Database</string>
+    <string name="settings_storage_breakdown_title">Breakdown &amp; Cleanup</string>
+    <string name="settings_storage_downloads">Downloaded Songs</string>
+    <string name="settings_storage_downloads_desc">%1$d offline tracks · tap to manage</string>
+    <string name="settings_storage_audio_cache">Clear Audio Stream Cache</string>
+    <string name="settings_storage_audio_cache_desc">Frees streamed audio buffers; keeps offline downloads</string>
+    <string name="settings_storage_visual_cache">Clear Cover &amp; Video Cache</string>
+    <string name="settings_storage_visual_cache_desc">Frees album artwork and dynamic cover loop cache</string>
+    <string name="settings_storage_clear_all">Clear All Reclaimable Caches</string>
+    <string name="settings_storage_footer_safe">Only clears rebuildable stream, artwork, and dynamic cover caches. Offline downloads, playlists, and account data stay safe.</string>
+    <string name="settings_storage_clear_all_confirm_title">Clear all caches?</string>
+    <string name="settings_storage_clear_all_confirm_msg">This will free about %1$s of cache. Offline downloads and playlists remain untouched.</string>
+    <string name="settings_storage_clear_confirm_action">Clear Now</string>
+    <string name="settings_storage_audio_cleared_toast">Audio stream cache cleared</string>
+    <string name="settings_storage_all_cleared_toast">All reclaimable caches cleared</string>
 </resources>

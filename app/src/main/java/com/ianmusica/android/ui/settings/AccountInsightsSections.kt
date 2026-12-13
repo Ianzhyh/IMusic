@@ -8,23 +8,27 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.snapping.SnapPosition
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
@@ -133,16 +137,6 @@ internal fun computeSoundPowerRemaining(
 internal fun canSaveAlbumToCloud(numericAlbumId: Long, hasToggleCallback: Boolean): Boolean =
     numericAlbumId > 0L && hasToggleCallback
 
-private val PillCompactTextStyle = TextStyle(
-    fontSize = 11.sp,
-    fontWeight = FontWeight.SemiBold,
-    platformStyle = PlatformTextStyle(includeFontPadding = false),
-    lineHeightStyle = LineHeightStyle(
-        alignment = LineHeightStyle.Alignment.Center,
-        trim = LineHeightStyle.Trim.Both,
-    ),
-)
-
 /**
  * 凭证失效内联提示卡（纯 iOS 26 分组卡片样式，替代突兀原生 Banner）。
  */
@@ -212,16 +206,18 @@ internal fun AccountCredentialExpiredCard(
 }
 
 /**
- * 音响力等级 + 今日听歌时长 + 升级液态进度条 + 听歌勋章墙。
- * 严格零组合期动画值读取：进度条弹簧动画仅在 `drawBehind` 阶段读取 `.value`。
+ * Apple Music Replay / iOS 26 风格「听歌画像」Bento 双格卡 + 勋章展台：
+ * - 左格「今日收听」大号清晰数字 + 累计听歌副文；
+ * - 右格「音响力」等级大标 + 5dp 绘制期弹簧进度胶囊（零组合期重组）；
+ * - 独立极简「听歌勋章」横向左对齐吸附展台（有勋章时优雅呈现）。
  */
 @Composable
 internal fun AccountSoundPowerCard(
     soundPower: SoundPowerProfile,
+    totalListenedSongs: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalGlassColors.current
-    val badgeShape = remember { ContinuousRoundedRectangle(12.dp) }
     val targetProgress = remember(
         soundPower.currentLevelValue,
         soundPower.nextLevelValue,
@@ -255,155 +251,179 @@ internal fun AccountSoundPowerCard(
     val formattedRemaining = remember(remainingValue) {
         NumberFormat.getIntegerInstance().format(remainingValue)
     }
-    val todayDurationText = formatTodayListenTimeText(soundPower.todayListenSeconds)
-    val trackColor = colors.secondaryContent.copy(alpha = if (colors.isDark) 0.20f else 0.14f)
-    val fillStartColor = colors.accent.copy(alpha = 0.78f)
+    val formattedTotalSongs = remember(totalListenedSongs) {
+        if (totalListenedSongs > 0) NumberFormat.getIntegerInstance().format(totalListenedSongs) else null
+    }
+    val todayHeroValue = formatTodayListenHeroValue(soundPower.todayListenSeconds)
+    val trackColor = colors.content.copy(alpha = if (colors.isDark) 0.14f else 0.08f)
+    val fillStartColor = colors.accent.copy(alpha = 0.82f)
     val fillEndColor = colors.accent
     val resolvedMedalCount = maxOf(soundPower.medalCount, soundPower.medals.size)
 
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(
             text = stringResource(R.string.account_sound_power_section),
             style = IosTypography.title2,
             fontWeight = FontWeight.Bold,
             color = colors.content,
-            modifier = Modifier.padding(top = 4.dp, start = 4.dp),
+            modifier = Modifier.padding(top = 6.dp, start = 4.dp),
         )
-        GlasmioGroupedList {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                // ── 音响力等级 + 今日听歌时长 + 进度胶囊条 ──
+
+        // ── 双格等高 Bento 概览（今日收听 | 音响力等级）──
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Max),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // 左格：今日收听
+            GlasmioGroupedList(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+            ) {
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                        .fillMaxSize()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(46.dp)
-                                .clip(badgeShape)
-                                .background(colors.accent.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
-                                .homeArtworkBorder(badgeShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (soundPower.levelIconUrl.isNotBlank()) {
-                                IanAsyncImage(
-                                    model = soundPower.levelIconUrl,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(4.dp),
-                                )
-                            } else {
-                                SfIcon(
-                                    systemName = "waveform",
-                                    contentDescription = null,
-                                    tint = colors.accent,
-                                    size = 20.dp,
-                                )
-                            }
-                        }
+                        Text(
+                            text = stringResource(R.string.account_bento_today_listen),
+                            style = IosTypography.footnote,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.secondaryContent,
+                            maxLines = 1,
+                        )
+                        SfIcon(
+                            systemName = "headphones",
+                            contentDescription = null,
+                            tint = colors.accent,
+                            size = 15.dp,
+                        )
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        text = todayHeroValue,
+                        style = IosTypography.title2,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.content,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = if (formattedTotalSongs != null) {
+                            stringResource(R.string.account_total_listened_songs, formattedTotalSongs)
+                        } else {
+                            stringResource(R.string.account_bento_cloud_synced)
+                        },
+                        style = IosTypography.caption1,
+                        color = colors.tertiaryContent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
 
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+            // 右格：音响力等级 + 液态进度条
+            GlasmioGroupedList(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    text = soundPower.levelName.ifBlank { "S${soundPower.level}" },
-                                    style = IosTypography.headline,
-                                    fontWeight = FontWeight.Bold,
-                                    color = colors.content,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                                if (soundPower.isHugeVipBoost) {
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(Capsule())
-                                            .background(colors.accent.copy(alpha = if (colors.isDark) 0.18f else 0.10f))
-                                            .border(0.75.dp, colors.accent.copy(alpha = 0.24f), Capsule())
-                                            .padding(horizontal = 7.dp, vertical = 3.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                    ) {
-                                        SfIcon(
-                                            systemName = "bolt.fill",
-                                            contentDescription = null,
-                                            tint = colors.accent,
-                                            size = 10.dp,
-                                        )
-                                        Text(
-                                            text = stringResource(R.string.account_sound_power_boost),
-                                            style = PillCompactTextStyle,
-                                            color = colors.accent,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                        )
-                                    }
-                                }
-                            }
                             Text(
-                                text = stringResource(R.string.account_sound_power_value, formattedTotal),
+                                text = stringResource(R.string.account_bento_sound_power),
                                 style = IosTypography.footnote,
+                                fontWeight = FontWeight.SemiBold,
                                 color = colors.secondaryContent,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                             )
-                            // 今日听歌时长胶囊：放在等级名 / 总分下方（Column 内），
-                            // 不能与外层 Row 平级 —— 那样会和图标、等级名挤在同一行被推出屏幕。
-                            // 始终显示：0 秒也给出文案（旧实现在 0 时整块隐藏，看起来像功能坏了）。
-                            Row(
-                                modifier = Modifier
-                                    .clip(Capsule())
-                                    .background(colors.accent.copy(alpha = if (colors.isDark) 0.16f else 0.09f))
-                                    .padding(horizontal = 9.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
+                            if (soundPower.isHugeVipBoost) {
                                 SfIcon(
-                                    systemName = "clock",
-                                    contentDescription = null,
+                                    systemName = "bolt.fill",
+                                    contentDescription = stringResource(R.string.account_sound_power_boost),
                                     tint = colors.accent,
                                     size = 11.dp,
                                 )
-                                Text(
-                                    text = todayDurationText,
-                                    style = PillCompactTextStyle,
-                                    color = colors.accent,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
                             }
+                        }
+                        if (soundPower.levelIconUrl.isNotBlank()) {
+                            IanAsyncImage(
+                                model = soundPower.levelIconUrl,
+                                contentDescription = null,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        } else {
+                            SfIcon(
+                                systemName = "waveform",
+                                contentDescription = null,
+                                tint = colors.accent,
+                                size = 15.dp,
+                            )
                         }
                     }
 
-                    // 液态进度胶囊条（绘制期读取进度，零重组）
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Spacer(Modifier.height(14.dp))
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.Bottom,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = soundPower.levelName.ifBlank { "S${soundPower.level}" },
+                                style = IosTypography.title2,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.content,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (soundPower.totalValue > 0) {
+                                Text(
+                                    text = formattedTotal,
+                                    style = IosTypography.caption1,
+                                    color = colors.tertiaryContent,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(bottom = 3.dp),
+                                )
+                            }
+                        }
+
+                        // 极细 5dp 液态进度胶囊（绘制期读取进度，零重组）
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(7.dp)
+                                .height(5.dp)
                                 .clip(Capsule())
                                 .drawBehind {
                                     val radius = CornerRadius(size.height / 2f, size.height / 2f)
-                                    drawRoundRect(
-                                        color = trackColor,
-                                        cornerRadius = radius,
-                                    )
+                                    drawRoundRect(color = trackColor, cornerRadius = radius)
                                     val progress = animatedProgressState.value.coerceIn(0f, 1f)
                                     if (progress > 0.005f) {
                                         val fillWidth = (size.width * progress).coerceAtLeast(size.height)
@@ -418,105 +438,84 @@ internal fun AccountSoundPowerCard(
                                     }
                                 },
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = if (soundPower.reachMaxLevel) {
-                                    stringResource(R.string.account_sound_power_max_level)
-                                } else {
-                                    stringResource(R.string.account_sound_power_next_progress, formattedRemaining)
-                                },
-                                style = IosTypography.caption1,
-                                color = colors.secondaryContent,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (!soundPower.reachMaxLevel && soundPower.nextLevelValue > 0) {
-                                Text(
-                                    text = "${soundPower.currentLevelValue} / ${soundPower.nextLevelValue}",
-                                    style = IosTypography.caption1,
-                                    color = colors.tertiaryContent,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
+
+                        Text(
+                            text = if (soundPower.reachMaxLevel) {
+                                stringResource(R.string.account_sound_power_max_level)
+                            } else {
+                                stringResource(R.string.account_sound_power_next_progress, formattedRemaining)
+                            },
+                            style = IosTypography.caption1,
+                            color = colors.tertiaryContent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
+            }
+        }
 
-                // ── 听歌勋章墙 ──
-                if (resolvedMedalCount > 0) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                        thickness = 0.5.dp,
-                        color = songListDividerColor(),
-                    )
-                    Column(
+        // ── 听歌勋章陈列带（干净单卡 + 左对齐吸附画廊）──
+        if (resolvedMedalCount > 0) {
+            GlasmioGroupedList {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                            .padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            SfIcon(
-                                systemName = "medal.fill",
-                                contentDescription = null,
-                                tint = colors.accent,
-                                size = 15.dp,
-                            )
-                            Text(
-                                text = stringResource(R.string.account_medals_title),
-                                style = IosTypography.subheadline,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.content,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                text = stringResource(R.string.account_medals_count, resolvedMedalCount),
-                                style = IosTypography.footnote,
-                                color = colors.secondaryContent,
-                                maxLines = 1,
-                            )
-                        }
+                        Text(
+                            text = stringResource(R.string.account_medals_title),
+                            style = IosTypography.subheadline,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.content,
+                        )
+                        Text(
+                            text = stringResource(R.string.account_medals_count, resolvedMedalCount),
+                            style = IosTypography.footnote,
+                            color = colors.secondaryContent,
+                            maxLines = 1,
+                        )
+                    }
 
-                        if (soundPower.medals.isNotEmpty()) {
-                            val displayMedals = remember(soundPower.medals) { soundPower.medals.take(12) }
-                            val medalTileShape = remember { ContinuousRoundedRectangle(12.dp) }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                displayMedals.forEach { medal ->
-                                    Box(
-                                        modifier = Modifier
-                                            .size(44.dp)
-                                            .clip(medalTileShape)
-                                            .background(
-                                                colors.secondaryContent.copy(
-                                                    alpha = if (colors.isDark) 0.14f else 0.07f,
-                                                ),
-                                            )
-                                            .homeArtworkBorder(medalTileShape),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        IanAsyncImage(
-                                            model = medal.picUrl,
-                                            contentDescription = null,
-                                            contentScale = ContentScale.Fit,
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .padding(4.dp),
+                    if (soundPower.medals.isNotEmpty()) {
+                        val displayMedals = remember(soundPower.medals) { soundPower.medals.take(16) }
+                        val medalTileShape = remember { ContinuousRoundedRectangle(14.dp) }
+                        val medalListState = rememberLazyListState()
+                        LazyRow(
+                            state = medalListState,
+                            flingBehavior = rememberSnapFlingBehavior(medalListState, SnapPosition.Start),
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            items(displayMedals, key = { it.picUrl }) { medal ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(50.dp)
+                                        .clip(medalTileShape)
+                                        .background(
+                                            colors.content.copy(
+                                                alpha = if (colors.isDark) 0.06f else 0.04f,
+                                            ),
                                         )
-                                    }
+                                        .homeArtworkBorder(medalTileShape),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    IanAsyncImage(
+                                        model = medal.picUrl,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(6.dp),
+                                    )
                                 }
                             }
                         }
@@ -524,13 +523,12 @@ internal fun AccountSoundPowerCard(
                 }
             }
         }
-        // 说明数据口径：时长由 QQ 音乐账号同步，第三方客户端的上报可能有延迟
-        GlasmioGroupedTableFooter(stringResource(R.string.account_today_listen_footer_hint))
     }
 }
 
 /**
- * 个人音乐基因与听歌报告摘要卡（柔和胶囊流式标签 + 对称分组报告行）。
+ * 个人音乐基因与听歌报告摘要卡：
+ * 克制中性灰白质感胶囊（仅首个核心基因轻点主题强调色，摒弃廉价满屏亮边标签云）+ 对称分组报告行。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -554,7 +552,7 @@ internal fun AccountMusicGeneCard(
             style = IosTypography.title2,
             fontWeight = FontWeight.Bold,
             color = colors.content,
-            modifier = Modifier.padding(top = 4.dp, start = 4.dp),
+            modifier = Modifier.padding(top = 6.dp, start = 4.dp),
         )
         GlasmioGroupedList {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -565,44 +563,39 @@ internal fun AccountMusicGeneCard(
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            SfIcon(
-                                systemName = "sparkles",
-                                contentDescription = null,
-                                tint = colors.accent,
-                                size = 14.dp,
-                            )
-                            Text(
-                                text = stringResource(R.string.account_music_gene_tags_title),
-                                style = IosTypography.footnote,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.secondaryContent,
-                            )
-                        }
+                        Text(
+                            text = stringResource(R.string.account_music_gene_tags_title),
+                            style = IosTypography.footnote,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.secondaryContent,
+                        )
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            tags.forEach { tag ->
+                            tags.forEachIndexed { idx, tag ->
+                                val isPrimaryTag = idx == 0
                                 Box(
                                     modifier = Modifier
                                         .clip(Capsule())
-                                        .background(colors.accent.copy(alpha = if (colors.isDark) 0.16f else 0.08f))
-                                        .border(0.75.dp, colors.accent.copy(alpha = 0.22f), Capsule())
-                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                        .background(
+                                            if (isPrimaryTag) {
+                                                colors.accent.copy(alpha = if (colors.isDark) 0.20f else 0.12f)
+                                            } else {
+                                                colors.content.copy(alpha = if (colors.isDark) 0.08f else 0.055f)
+                                            },
+                                        )
+                                        .padding(horizontal = 13.dp, vertical = 7.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
                                         text = tag,
                                         style = IosTypography.footnote.copy(
-                                            fontWeight = FontWeight.SemiBold,
+                                            fontWeight = if (isPrimaryTag) FontWeight.SemiBold else FontWeight.Medium,
                                             platformStyle = PlatformTextStyle(includeFontPadding = false),
                                         ),
-                                        color = colors.accent,
+                                        color = if (isPrimaryTag) colors.accent else colors.content,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -629,7 +622,7 @@ internal fun AccountMusicGeneCard(
                                 Text(
                                     text = value,
                                     style = IosTypography.subheadline,
-                                    fontWeight = FontWeight.SemiBold,
+                                    fontWeight = FontWeight.Medium,
                                     color = colors.secondaryContent,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -928,25 +921,20 @@ private fun DislikeEmptyState(category: DislikeCategory) {
     }
 }
 
-/**
- * 今日听歌时长文案。
- *
- * **0 也必须返回文案**：旧实现在 0 时返回 null、调用方直接整块隐藏，用户看到的是
- * 「今日听歌时长没显示」，以为功能坏了。服务端 `todayLT` 只统计 QQ 音乐自己客户端的播放，
- * 第三方客户端不上报时恒为 0 —— 这是数据口径问题，不是功能缺失。
- *
- * 对齐 MeiloX 的做法（`listening_stats_info_message_generic`：「听歌时长由当前音乐账号同步」）。
- */
+/** Bento 大号数字格式：干净直观，不含冗长前缀（前缀由卡片眉标「今日收听」承载）。 */
 @Composable
-private fun formatTodayListenTimeText(todayListenSeconds: Int): String = when (
+private fun formatTodayListenHeroValue(todayListenSeconds: Int): String = when (
     val format = classifyTodayListenDuration(todayListenSeconds)
 ) {
-    is ListenDurationFormat.Seconds ->
-        stringResource(R.string.account_today_listen_seconds, format.seconds)
+    is ListenDurationFormat.Seconds -> if (format.seconds == 0) {
+        stringResource(R.string.account_today_listen_zero_short)
+    } else {
+        stringResource(R.string.account_today_listen_seconds_short, format.seconds)
+    }
     is ListenDurationFormat.Minutes ->
-        stringResource(R.string.account_today_listen_minutes, format.minutes)
+        stringResource(R.string.account_today_listen_minutes_short, format.minutes)
     is ListenDurationFormat.Hours ->
-        stringResource(R.string.account_today_listen_hours, format.hours)
+        stringResource(R.string.account_today_listen_hours_short, format.hours)
     is ListenDurationFormat.HoursMinutes ->
-        stringResource(R.string.account_today_listen_hours_minutes, format.hours, format.minutes)
+        stringResource(R.string.account_today_listen_hours_minutes_short, format.hours, format.minutes)
 }
