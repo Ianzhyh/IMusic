@@ -165,5 +165,157 @@ class DynamicCoverProtocolTest {
 
         val squarePick = DynamicCoverProtocol.selectBest(map, candidates, preferSquare = true)
         assertEquals("vSq", squarePick?.vid)
+        assertEquals(DynamicCoverAspect.SQUARE_1_1, squarePick?.resolvedAspect())
+        assertEquals(DynamicCoverAspect.PORTRAIT_3_4, portraitPick?.resolvedAspect())
+    }
+
+    // ==================== Apple Music 公开动态封面兜底解析 ====================
+
+    @Test
+    fun `sanitizeAppleMvodUrl 与 sanitizeAppleAlbumPageUrl 严格放行官方 HTTPS 域`() {
+        val goodM3u8 = "https://mvod.itunes.apple.com/itunes-assets/HLSMusic112/v4/aa/bb/cc/P517_default.m3u8"
+        assertEquals(goodM3u8, DynamicCoverProtocol.sanitizeAppleMvodUrl(goodM3u8))
+        assertNull(DynamicCoverProtocol.sanitizeAppleMvodUrl("http://mvod.itunes.apple.com/a.m3u8"))
+        assertNull(DynamicCoverProtocol.sanitizeAppleMvodUrl("https://evil.apple.com/a.m3u8"))
+        assertNull(DynamicCoverProtocol.sanitizeAppleMvodUrl("https://mvod.itunes.apple.com/a.mp4"))
+
+        val goodPage = "https://music.apple.com/hk/album/midnights/1649434004?uo=4"
+        assertEquals(goodPage, DynamicCoverProtocol.sanitizeAppleAlbumPageUrl(goodPage))
+        assertNull(DynamicCoverProtocol.sanitizeAppleAlbumPageUrl("https://music.apple.com/hk/artist/taylor/159260351"))
+        assertNull(DynamicCoverProtocol.sanitizeAppleAlbumPageUrl("https://evil.example/album/123"))
+    }
+
+    @Test
+    fun `parseAppleMusicEditorialVideos 准确区分 3比4 竖版与 1比1 方形 m3u8`() {
+        val html = """
+            {"squareVideoArtwork":{"video":"https://mvod.itunes.apple.com/itunes-assets/HLSMusic112/v4/11/square.m3u8"},
+             "tallVideoArtwork":{"video":"https://mvod.itunes.apple.com/itunes-assets/HLSMusic122/v4/22/tall.m3u8"}}
+        """.trimIndent()
+        val parsed = DynamicCoverProtocol.parseAppleMusicEditorialVideos(html)
+        assertEquals(
+            "https://mvod.itunes.apple.com/itunes-assets/HLSMusic112/v4/11/square.m3u8",
+            parsed.squareUrl,
+        )
+        assertEquals(
+            "https://mvod.itunes.apple.com/itunes-assets/HLSMusic122/v4/22/tall.m3u8",
+            parsed.tallUrl,
+        )
+    }
+
+    @Test
+    fun `pickBestItunesAlbumUrl 兼容简繁匹配并拒绝跨歌手误配`() {
+        val searchJson = JSONObject(
+            """
+            {
+              "results": [
+                {
+                  "artistName": "Other Artist",
+                  "collectionName": "最偉大的作品",
+                  "collectionViewUrl": "https://music.apple.com/hk/album/fake/999"
+                },
+                {
+                  "artistName": "周杰倫",
+                  "collectionName": "最偉大的作品",
+                  "collectionViewUrl": "https://music.apple.com/hk/album/greatest-works/1631067617"
+                }
+              ]
+            }
+            """.trimIndent(),
+        )
+        assertEquals(
+            "https://music.apple.com/hk/album/greatest-works/1631067617",
+            DynamicCoverProtocol.pickBestItunesAlbumUrl(
+                searchJson = searchJson,
+                albumName = "最伟大的作品",
+                songTitle = "最伟大的作品",
+                artist = "周杰伦",
+            ),
+        )
+        assertNull(
+            "无关歌手不得命中",
+            DynamicCoverProtocol.pickBestItunesAlbumUrl(
+                searchJson = searchJson,
+                albumName = "完全不同的专辑",
+                songTitle = "无关歌曲",
+                artist = "未知歌手",
+            ),
+        )
+    }
+
+    @Test
+    fun `parseSongCoverMetadata 从 track_info 补齐 albumName songTitle artist`() {
+        val trackInfo = JSONObject(
+            """
+            {
+              "name": "最伟大的作品",
+              "album": {"mid": "alb123", "name": "最伟大的作品"},
+              "singer": [{"name": "周杰伦"}],
+              "vs": []
+            }
+            """.trimIndent(),
+        )
+        val lookup = DynamicCoverProtocol.parseSongCoverMetadata(trackInfo)
+        assertEquals("alb123", lookup.albumMid)
+        assertEquals("最伟大的作品", lookup.albumName)
+        assertEquals("最伟大的作品", lookup.songTitle)
+        assertEquals("周杰伦", lookup.artist)
+    }
+
+    @Test
+    fun `pickTopItunesAlbumUrls 繁简归一化与复合艺名命中且完整专辑优先于 Single`() {
+        val searchJson = JSONObject(
+            """
+            {
+              "results": [
+                {
+                  "artistName": "鄧紫棋",
+                  "collectionName": "启示录 - Single",
+                  "collectionViewUrl": "https://music.apple.com/hk/album/revelation-single/111"
+                },
+                {
+                  "artistName": "鄧紫棋",
+                  "collectionName": "启示录",
+                  "collectionViewUrl": "https://music.apple.com/hk/album/revelation/1641502284"
+                },
+                {
+                  "artistName": "張學友",
+                  "collectionName": "驚嘆號",
+                  "collectionViewUrl": "https://music.apple.com/hk/album/exclamation/222"
+                }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val gemUrls = DynamicCoverProtocol.pickTopItunesAlbumUrls(
+            searchJson = searchJson,
+            albumName = "启示录",
+            songTitle = "GLORIA",
+            artist = "G.E.M. 邓紫棋",
+            maxResults = 2,
+        )
+        assertEquals(2, gemUrls.size)
+        assertEquals("https://music.apple.com/hk/album/revelation/1641502284", gemUrls[0])
+
+        val jackyUrl = DynamicCoverProtocol.pickBestItunesAlbumUrl(
+            searchJson = searchJson,
+            albumName = "惊叹号",
+            songTitle = "惊叹号",
+            artist = "张学友",
+        )
+        assertEquals("https://music.apple.com/hk/album/exclamation/222", jackyUrl)
+    }
+
+    @Test
+    fun `parseAppleMusicEditorialVideos 在超长 previewFrame 上下文下仍精准识别 tallVideoArtwork`() {
+        val longPreview = "x".repeat(900)
+        val html = """
+            {"tallVideoArtwork":{"dictionary":{"motionDetailTall":{"previewFrame":{"url":"$longPreview"},
+             "video":"https://mvod.itunes.apple.com/itunes-assets/HLSMusic116/v4/aa/tall_far.m3u8"}}}}
+        """.trimIndent()
+        val parsed = DynamicCoverProtocol.parseAppleMusicEditorialVideos(html)
+        assertEquals(
+            "https://mvod.itunes.apple.com/itunes-assets/HLSMusic116/v4/aa/tall_far.m3u8",
+            parsed.tallUrl,
+        )
     }
 }

@@ -91,8 +91,6 @@ import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalContentPadding
 import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalEdgeToEdge
 import io.github.neoruaa.glasmio.ui.GlasmioButton
 import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
-import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
-import io.github.neoruaa.glasmio.ui.GlasmioListRow
 import java.util.Locale
 
 /** MeiloX 平板发现页密度：封面卡目标宽度，列数按可用宽度增长。 */
@@ -149,7 +147,6 @@ fun BrowsePage(
     onNavigateToAccount: () -> Unit = {},
     onNavigateToSettings: () -> Unit = {},
     onNavigateToDownloads: () -> Unit = {},
-    onOpenMv: () -> Unit = {},
     onSleepTimerClick: () -> Unit = {},
     onClearCache: () -> Unit = {},
     bottomPadding: Dp = 0.dp,
@@ -442,40 +439,6 @@ fun BrowsePage(
                         useTabletLayout = useTabletLayout,
                         horizontalPadding = horizontalPadding,
                         onPlaylistClick = onPlaylistClick,
-                    )
-                }
-            }
-
-            // ── 音乐视频 MV 入口（Apple Music 风格分组卡）──
-            item(key = "discover_mv_entry", contentType = "mv_entry") {
-                val mvIconShape = remember { ContinuousRoundedRectangle(10.dp) }
-                GlasmioGroupedList(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = horizontalPadding),
-                ) {
-                    GlasmioListRow(
-                        title = stringResource(R.string.mv_subtitle),
-                        subtitle = stringResource(R.string.mv_entry_subtitle),
-                        showTopSeparator = false,
-                        onClick = onOpenMv,
-                        leading = {
-                            Box(
-                                modifier = Modifier
-                                    .width(42.dp)
-                                    .height(42.dp)
-                                    .clip(mvIconShape)
-                                    .background(colors.accent.copy(alpha = 0.14f)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                SfIcon(
-                                    systemName = "play.tv",
-                                    contentDescription = null,
-                                    tint = colors.accent,
-                                    size = 20.dp,
-                                )
-                            }
-                        },
                     )
                 }
             }

@@ -1,9 +1,13 @@
 package com.ianmusica.android.ui.listen
 
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
@@ -12,6 +16,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.Song
 import com.ianmusica.android.ui.components.PlaylistDetailTemplate
+import com.ianmusica.android.ui.main.DynamicCoverVideoLayer
 import com.ianmusica.android.ui.settings.canSaveAlbumToCloud
 
 /**
@@ -39,6 +44,8 @@ fun AlbumDetailPage(
 ) {
     LaunchedEffect(albummid) { viewModel.loadAlbum(albummid) }
     val state by viewModel.albumState.collectAsStateWithLifecycle()
+    val albumDynamicCover by viewModel.albumDynamicCover.collectAsStateWithLifecycle()
+    var albumDynamicCoverFailed by remember(albummid, albumDynamicCover?.uri) { mutableStateOf(false) }
 
     val retryFailedText = stringResource(R.string.album_load_failed)
     val albumLabel = stringResource(R.string.album_label)
@@ -108,6 +115,17 @@ fun AlbumDetailPage(
                         onOpenArtist(artistId, song.artist.ifEmpty { detail.artist })
                     }
                 },
+                coverOverlay = if (albumDynamicCover != null && !albumDynamicCoverFailed) {
+                    {
+                        DynamicCoverVideoLayer(
+                            cover = albumDynamicCover,
+                            isPlaying = true,
+                            isVisible = true,
+                            onPlaybackFailed = { albumDynamicCoverFailed = true },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                } else null,
                 contentPadding = PaddingValues(bottom = bottomPadding),
                 modifier = modifier,
             )

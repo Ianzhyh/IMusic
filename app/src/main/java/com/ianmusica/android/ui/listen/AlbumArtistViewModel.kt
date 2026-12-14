@@ -2,11 +2,14 @@ package com.ianmusica.android.ui.listen
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.ianmusica.android.data.AppPreferences
 import com.ianmusica.android.domain.AlbumArtistRepository
 import com.ianmusica.android.domain.AlbumDetail
 import com.ianmusica.android.domain.ArtistDetail
 import com.ianmusica.android.domain.ArtistPreview
 import com.ianmusica.android.domain.Song
+import com.ianmusica.android.network.DynamicCoverProtocol
+import com.ianmusica.android.network.ResolvedDynamicCover
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,7 +44,9 @@ sealed interface ArtistUiState {
  */
 @HiltViewModel
 class AlbumArtistViewModel @Inject constructor(
-    private val repository: AlbumArtistRepository
+    private val repository: AlbumArtistRepository,
+    private val dynamicCoverProtocol: DynamicCoverProtocol,
+    private val appPreferences: AppPreferences,
 ) : ViewModel() {
 
     companion object {
@@ -52,6 +57,11 @@ class AlbumArtistViewModel @Inject constructor(
 
     private val _albumState = MutableStateFlow<AlbumUiState>(AlbumUiState.Loading)
     val albumState: StateFlow<AlbumUiState> = _albumState.asStateFlow()
+
+    /** 专辑详情页 1:1 动态封面（静默异步解析，不阻塞曲目渲染）。 */
+    private val _albumDynamicCover = MutableStateFlow<ResolvedDynamicCover?>(null)
+    val albumDynamicCover: StateFlow<ResolvedDynamicCover?> = _albumDynamicCover.asStateFlow()
+    private var albumDynamicCoverJob: Job? = null
 
     private val _artistState = MutableStateFlow<ArtistUiState>(ArtistUiState.Loading)
     val artistState: StateFlow<ArtistUiState> = _artistState.asStateFlow()
@@ -72,6 +82,8 @@ class AlbumArtistViewModel @Inject constructor(
             return
         }
         albumJob?.cancel()
+        albumDynamicCoverJob?.cancel()
+        _albumDynamicCover.value = null
         albumJob = viewModelScope.launch {
             _albumState.value = AlbumUiState.Loading
             val detail = repository.getAlbumDetail(albummid)
@@ -80,6 +92,30 @@ class AlbumArtistViewModel @Inject constructor(
             } else {
                 AlbumUiState.Error("专辑加载失败，请重试")
             }
+            if (detail != null) {
+                loadAlbumDynamicCover(albummid, detail)
+            }
+        }
+    }
+
+    private fun loadAlbumDynamicCover(albummid: String, detail: AlbumDetail) {
+        if (!appPreferences.dynamicCoverEnabledStateFlow.value) return
+        albumDynamicCoverJob?.cancel()
+        albumDynamicCoverJob = viewModelScope.launch {
+            val firstSongMid = detail.songs.firstOrNull()?.id.orEmpty()
+            val resolved = runCatching {
+                dynamicCoverProtocol.resolveCover(
+                    songMid = firstSongMid,
+                    albumMid = albummid,
+                    coverUrl = detail.coverUrl,
+                    title = detail.songs.firstOrNull()?.title.orEmpty(),
+                    albumName = detail.name,
+                    artist = detail.artist,
+                    wifiOnly = appPreferences.dynamicCoverWifiOnlyStateFlow.value,
+                    preferSquare = true,
+                )
+            }.getOrNull()
+            _albumDynamicCover.value = resolved
         }
     }
 

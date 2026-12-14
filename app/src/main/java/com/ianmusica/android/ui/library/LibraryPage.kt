@@ -187,6 +187,7 @@ fun LibraryPage(
     onLocalPlayAll: (List<Song>, Int) -> Unit,
     onNavigateToSettings: () -> Unit = {},
     onNavigateToDownloads: () -> Unit = {},
+    onOpenMv: () -> Unit = {},
     onSleepTimerClick: () -> Unit = {},
     onClearCache: () -> Unit = {},
     /** 当前打开的资料库子页（null=资料库首页）。由外层持有，侧边栏据此高亮对应项。 */
@@ -373,6 +374,13 @@ fun LibraryPage(
                     count = downloadedCount + localSongs.size,
                     iconTint = colors.accent,
                     onClick = onNavigateToDownloads,
+                ),
+                LibraryCategoryItem(
+                    title = stringResource(R.string.mv_subtitle),
+                    systemName = "play.tv",
+                    count = 0,
+                    iconTint = colors.accent,
+                    onClick = onOpenMv,
                 ),
             )
 

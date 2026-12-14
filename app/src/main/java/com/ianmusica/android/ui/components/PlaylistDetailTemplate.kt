@@ -131,6 +131,8 @@ fun PlaylistDetailTemplate(
     emptyMessage: String? = null,
     errorMessage: String? = null,
     onRetry: (() -> Unit)? = null,
+    /** 可选动态封面浮层：叠加在 1:1 英雄封面卡内（如专辑详情页动态专辑封面）。 */
+    coverOverlay: (@Composable androidx.compose.foundation.layout.BoxScope.() -> Unit)? = null,
     contentPadding: PaddingValues = PaddingValues(bottom = 0.dp),
     modifier: Modifier = Modifier,
 ) {
@@ -514,6 +516,7 @@ fun PlaylistDetailTemplate(
                                                 onAddAllToPlaylist = onAddAllToPlaylist,
                                                 onToggleSavePlaylist = onToggleSavePlaylist,
                                                 onCoverLongClick = firstAlbumUrl?.let { url -> { viewerCoverUrl = url } },
+                                                coverOverlay = coverOverlay,
                                                 titleModifier = titlePosition.titleModifier,
                                             )
                                         }
@@ -632,6 +635,7 @@ fun PlaylistDetailTemplate(
                                             onAddAllToPlaylist = onAddAllToPlaylist,
                                             onToggleSavePlaylist = onToggleSavePlaylist,
                                             onCoverLongClick = firstAlbumUrl?.let { url -> { viewerCoverUrl = url } },
+                                            coverOverlay = coverOverlay,
                                             maxCoverWidth = 260.dp,
                                         )
                                         if (selection.active && canSelect) {
@@ -923,6 +927,7 @@ internal fun DetailHeroSection(
     isSaved: Boolean = false,
     onToggleSavePlaylist: (() -> Unit)? = null,
     onCoverLongClick: (() -> Unit)? = null,
+    coverOverlay: (@Composable androidx.compose.foundation.layout.BoxScope.() -> Unit)? = null,
     titleModifier: Modifier = Modifier,
     maxCoverWidth: Dp = 296.dp,
 ) {
@@ -984,6 +989,7 @@ internal fun DetailHeroSection(
                     contentScale = ContentScale.Crop,
                 )
             }
+            coverOverlay?.invoke(this)
         }
 
         Spacer(Modifier.height(20.dp))

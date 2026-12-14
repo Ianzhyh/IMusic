@@ -86,6 +86,7 @@ import io.github.neoruaa.glasmio.ui.GlasmioSegmentedControl
 fun MvPage(
     onBack: () -> Unit,
     onPauseMusic: () -> Unit = {},
+    showBackButton: Boolean = true,
     bottomPadding: Dp = 0.dp,
     modifier: Modifier = Modifier,
     viewModel: MvViewModel = hiltViewModel(),
@@ -112,13 +113,13 @@ fun MvPage(
         title = stringResource(R.string.mv_title),
         subtitle = stringResource(R.string.mv_subtitle),
         listState = listState,
-        onNavigateBack = onBack,
+        onNavigateBack = if (showBackButton) onBack else null,
         bottomPadding = bottomPadding,
         horizontalContentPadding = 0.dp,
         largeTitleHorizontalPadding = horizontalPadding,
         verticalArrangement = Arrangement.spacedBy(16.dp),
         backgroundColor = if (colors.isDark) colors.groupedBackground else Color.White,
-        modifier = modifier.iosSwipeBack(enabled = true, onBack = onBack),
+        modifier = modifier.iosSwipeBack(enabled = showBackButton, onBack = onBack),
         onRefresh = { viewModel.reload() },
         isRefreshing = false,
         actions = {

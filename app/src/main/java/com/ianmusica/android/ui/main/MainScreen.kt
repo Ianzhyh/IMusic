@@ -70,6 +70,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
@@ -80,7 +82,10 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.Constraints
+import kotlin.math.roundToInt
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -395,6 +400,8 @@ fun MainScreen(
     var miniContentBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
     var miniArtworkBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
     var fullArtworkBoundsInHost by remember { mutableStateOf<Rect?>(null) }
+    val fullBleedStaticCover by musicPlayerViewModel.fullBleedStaticCoverFlow.collectAsStateWithLifecycle(initialValue = false)
+    var isPlayerImmersiveCover by remember { mutableStateOf(false) }
     var rootHostSize by remember { mutableStateOf(IntSize.Zero) }
     var rootHostOrigin by remember { mutableStateOf(Offset.Zero) }
     val miniHostCaptureLayer = rememberGraphicsLayer()
@@ -444,7 +451,7 @@ fun MainScreen(
     val showsBottomNav = currentRoute.isBottomNavTab() && !useTabletLayout
     // 离线下载 / 本地音乐与资料库子页一样保留顶部导航条；只有真正的详情页（歌手/专辑/歌单等）才没有。
     // 搜索页在平板态同样保留 TabBar：顶部固定搜索胶囊排在 TabBar 之下，✕ 球只负责退出搜索。
-    val showsTopTabs = (currentRoute.isBottomNavTab() || currentRoute is Screen.Downloads ||
+    val showsTopTabs = (currentRoute.isBottomNavTab() || currentRoute is Screen.Downloads || currentRoute is Screen.Mv ||
         currentRoute is Screen.Search) && useTabletLayout
     // 有顶部导航条的页面用 TabBar↔Sidebar 形变；没有顶部 bar 的详情页才用普通侧滑。
     val sidebarCanMorphFromTopBar = showsTopTabs
@@ -568,20 +575,14 @@ fun MainScreen(
     val updateDialogShowing = updateState !is UpdateUiState.Idle &&
         updateState !is UpdateUiState.Checking &&
         updateState !is UpdateUiState.UpToDate
+    // 底层导航栈兜底（最先注册 = 最低 LIFO 优先级；子页内部状态、平板浮层侧边栏与全屏播放页均在更后位置注册更高优先级 BackHandler）
     BackHandler(
-        enabled = !updateDialogShowing &&
-            (isFullScreenPlayerOpen || overlaySidebarOpen || navBackStack.size > 1),
+        enabled = !updateDialogShowing && navBackStack.size > 1,
     ) {
         // 返回永远走正常 Push/Pop，不能沿用上一次侧边栏的淡化标记
         sidebarNavigation = false
-        when {
-            isFullScreenPlayerOpen -> isFullScreenPlayerOpen = false
-            overlaySidebarOpen -> adaptiveNavigation.sidebarExpanded = false
-            navBackStack.size > 1 -> {
-                navBackStack = navBackStack.dropLast(1)
-                currentRoute = navBackStack.last()
-            }
-        }
+        navBackStack = navBackStack.dropLast(1)
+        currentRoute = navBackStack.last()
     }
 
     fun collapseOverlaySidebarIfNeeded() {
@@ -907,6 +908,22 @@ fun MainScreen(
                                     onClick = {
                                         navigateTo(Screen.Downloads, fromSidebar = true)
                                         finishSidebarNavigation()
+                                    },
+                                )
+                                GlasmioSidebarRow(
+                                    title = stringResource(R.string.mv_subtitle),
+                                    selected = currentRoute is Screen.Mv,
+                                    onClick = {
+                                        navigateTo(Screen.Mv, fromSidebar = true)
+                                        finishSidebarNavigation()
+                                    },
+                                    leading = {
+                                        SfIcon(
+                                            systemName = "play.tv",
+                                            contentDescription = null,
+                                            size = 20.dp,
+                                            tint = LocalGlassColors.current.accent,
+                                        )
                                     },
                                 )
                             }
@@ -1339,7 +1356,6 @@ fun MainScreen(
                                             val successState = homeUiState as? HomeUiState.Success
                                             BrowsePage(
                                                 onSearchClick = { navigateTo(Screen.Search) },
-                                                onOpenMv = { navigateTo(Screen.Mv) },
                                                 onPlaylistClick = { dissId, name, coverUrl ->
                                                     navigateTo(Screen.OnlinePlaylist(dissId, name, coverUrl))
                                                 },
@@ -1459,6 +1475,7 @@ fun MainScreen(
                                                 },
                                                 onNavigateToAccount = { navigateTo(Screen.Account) },
                                                 downloadedCount = downloadsList.size,
+                                                onOpenMv = { navigateTo(Screen.Mv) },
                                                 onNavigateToSettings = { navigateTo(Screen.Settings) },
                                                 onNavigateToDownloads = { navigateTo(Screen.Downloads) },
                                                 onSleepTimerClick = { showSleepTimerDialog = true },
@@ -1785,6 +1802,7 @@ fun MainScreen(
                                                         musicPlayerViewModel.playOrPause()
                                                     }
                                                 },
+                                                showBackButton = !useTabletLayout,
                                                 bottomPadding = pageBottomPadding,
                                             )
                                         }
@@ -1973,6 +1991,11 @@ fun MainScreen(
                 }
             }
 
+            // 平板浮层侧边栏返回优先级高于底层各页面，且低于其后的全屏播放页
+            BackHandler(enabled = !updateDialogShowing && overlaySidebarOpen) {
+                adaptiveNavigation.sidebarExpanded = false
+            }
+
             // ── 4. 全屏播放器真·液态玻璃壳体连续形变层（Glasmio GPU Morph + 实录 Mini 淡出 + 容器锚定 Shared Hero 封面）──
             fun hostRect(): Rect = Rect(
                 left = 0f,
@@ -2063,6 +2086,11 @@ fun MainScreen(
                                 fullArtworkBoundsInHost = bounds
                             }
                         },
+                        onImmersiveCoverModeChanged = { immersive ->
+                            if (!isPlayerTransitioning || isFullScreenPlayerOpen) {
+                                isPlayerImmersiveCover = immersive
+                            }
+                        },
                         artworkHiddenProvider = {
                             miniArtworkBoundsInRoot != null &&
                                 playbackState.currentAlbumUrl.isNotBlank() &&
@@ -2115,62 +2143,126 @@ fun MainScreen(
                     }
                 }
 
-                // C. 容器锚定 Shared Hero Artwork 直飞层（零逐帧重排，固定目标尺寸 GPU 缩放 + 反比连续圆角，绝不漂移撞字）
+                // C. 容器锚定 Shared Hero Artwork 直飞层：
+                //    - 沉浸封面模式：顶屏全宽(0dp圆角+柔化底边) ↔ Mini 封面(8dp圆角) 等比 Crop 连续直飞，绝不蹦出正常模式方框；
+                //    - 经典方框/歌词小图模式：固定目标尺寸 GPU 缩放 + 反比连续圆角直飞。
                 val heroArtBoundsRoot = miniArtworkBoundsInRoot
                 if (isPlayerTransitioning && heroArtBoundsRoot != null && playbackState.currentAlbumUrl.isNotBlank()) {
                     val host = hostRect()
-                    val fallbackSizePx = (host.width * 0.76f).coerceAtMost(with(density) { 310.dp.toPx() })
-                    val fallbackLeft = (host.width - fallbackSizePx) / 2f
-                    val fallbackTop = (host.height * 0.14f).coerceAtLeast(with(density) { 88.dp.toPx() })
-                    val fallbackDst = Rect(
-                        left = fallbackLeft,
-                        top = fallbackTop,
-                        right = fallbackLeft + fallbackSizePx,
-                        bottom = fallbackTop + fallbackSizePx,
-                    )
-                    val dstForLayout = fullArtworkBoundsInHost?.takeIf { it.isUsableBounds() } ?: fallbackDst
-                    val heroBaseWidthDp = with(density) { dstForLayout.width.toDp() }
-                    val heroBaseHeightDp = with(density) { dstForLayout.height.toDp() }
+                    val useImmersiveHero = !useTabletLayout &&
+                        (isPlayerImmersiveCover || (isFullScreenPlayerOpen && fullBleedStaticCover))
                     val miniArtCornerDp = if (useTabletLayout) 7.dp else IanMiniPlayerArtworkCornerRadius
-
-                    Box(
-                        modifier = Modifier
-                            .zIndex(2.2f)
-                            .size(heroBaseWidthDp, heroBaseHeightDp)
-                            .graphicsLayer {
-                                val p = playerExpandAnim.value.coerceIn(0f, 1f)
-                                val srcContainer = sourceContainerInHost()
-                                val srcArt = heroArtBoundsRoot.translate(-rootHostOrigin)
-                                val dstArt = fullArtworkBoundsInHost?.takeIf { it.isUsableBounds() } ?: fallbackDst
-                                val rect = playerContainerAnchoredArtworkRect(
-                                    sourceArtwork = srcArt,
-                                    targetArtwork = dstArt,
-                                    sourceContainer = srcContainer,
-                                    targetContainer = hostRect(),
-                                    progress = p,
-                                )
-                                val baseW = size.width.coerceAtLeast(1f)
-                                val baseH = size.height.coerceAtLeast(1f)
-                                val sx = (rect.width / baseW).coerceAtLeast(0.01f)
-                                val sy = (rect.height / baseH).coerceAtLeast(0.01f)
-                                transformOrigin = TransformOrigin(0f, 0f)
-                                translationX = rect.left
-                                translationY = rect.top
-                                scaleX = sx
-                                scaleY = sy
-                                val targetCornerPx = if (dstArt.width < 120.dp.toPx()) 9.dp.toPx() else 14.dp.toPx()
-                                val screenCornerPx = lerp(miniArtCornerDp.toPx(), targetCornerPx, p)
-                                clip = true
-                                shape = ContinuousRoundedRectangle((screenCornerPx / sx).toDp())
-                                shadowElevation = lerp(0f, 18.dp.toPx(), p)
-                            },
-                    ) {
-                        AsyncImage(
-                            model = playbackState.currentAlbumUrl,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
+                    if (useImmersiveHero) {
+                        val immersiveDst = Rect(0f, 0f, host.width, host.height * 0.66f)
+                        val hdHeroUrl = remember(playbackState.currentAlbumUrl) {
+                            com.ianmusica.android.network.QqCoverUrlUtils.upgradeCoverUrl(playbackState.currentAlbumUrl, 800)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .zIndex(2.2f)
+                                .layout { measurable, _ ->
+                                    val p = playerExpandAnim.value.coerceIn(0f, 1f)
+                                    val srcContainer = sourceContainerInHost()
+                                    val srcArt = heroArtBoundsRoot.translate(-rootHostOrigin)
+                                    val rect = playerContainerAnchoredArtworkRect(
+                                        sourceArtwork = srcArt,
+                                        targetArtwork = immersiveDst,
+                                        sourceContainer = srcContainer,
+                                        targetContainer = hostRect(),
+                                        progress = p,
+                                    )
+                                    val w = rect.width.roundToInt().coerceAtLeast(1)
+                                    val h = rect.height.roundToInt().coerceAtLeast(1)
+                                    val placeable = measurable.measure(Constraints.fixed(w, h))
+                                    layout(w, h) {
+                                        placeable.place(rect.left.roundToInt(), rect.top.roundToInt())
+                                    }
+                                }
+                                .graphicsLayer {
+                                    val p = playerExpandAnim.value.coerceIn(0f, 1f)
+                                    val screenCornerPx = lerp(miniArtCornerDp.toPx(), 0f, p)
+                                    clip = true
+                                    shape = ContinuousRoundedRectangle(screenCornerPx.toDp())
+                                    compositingStrategy = CompositingStrategy.Offscreen
+                                }
+                                .drawWithContent {
+                                    drawContent()
+                                    val p = playerExpandAnim.value.coerceIn(0f, 1f)
+                                    val feather = ((p - 0.16f) / 0.84f).coerceIn(0f, 1f)
+                                    if (feather > 0.01f) {
+                                        drawRect(
+                                            brush = Brush.verticalGradient(
+                                                0.0f to Color.Black,
+                                                0.62f to Color.Black,
+                                                0.86f to Color.Black.copy(alpha = lerp(1f, 0.44f, feather)),
+                                                1.0f to Color.Black.copy(alpha = lerp(1f, 0f, feather)),
+                                                endY = size.height,
+                                            ),
+                                            blendMode = BlendMode.DstIn,
+                                        )
+                                    }
+                                },
+                        ) {
+                            AsyncImage(
+                                model = hdHeroUrl.ifBlank { playbackState.currentAlbumUrl },
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    } else {
+                        val fallbackSizePx = (host.width * 0.76f).coerceAtMost(with(density) { 310.dp.toPx() })
+                        val fallbackLeft = (host.width - fallbackSizePx) / 2f
+                        val fallbackTop = (host.height * 0.14f).coerceAtLeast(with(density) { 88.dp.toPx() })
+                        val fallbackDst = Rect(
+                            left = fallbackLeft,
+                            top = fallbackTop,
+                            right = fallbackLeft + fallbackSizePx,
+                            bottom = fallbackTop + fallbackSizePx,
                         )
+                        val dstForLayout = fullArtworkBoundsInHost?.takeIf { it.isUsableBounds() } ?: fallbackDst
+                        val heroBaseWidthDp = with(density) { dstForLayout.width.toDp() }
+                        val heroBaseHeightDp = with(density) { dstForLayout.height.toDp() }
+
+                        Box(
+                            modifier = Modifier
+                                .zIndex(2.2f)
+                                .size(heroBaseWidthDp, heroBaseHeightDp)
+                                .graphicsLayer {
+                                    val p = playerExpandAnim.value.coerceIn(0f, 1f)
+                                    val srcContainer = sourceContainerInHost()
+                                    val srcArt = heroArtBoundsRoot.translate(-rootHostOrigin)
+                                    val dstArt = fullArtworkBoundsInHost?.takeIf { it.isUsableBounds() } ?: fallbackDst
+                                    val rect = playerContainerAnchoredArtworkRect(
+                                        sourceArtwork = srcArt,
+                                        targetArtwork = dstArt,
+                                        sourceContainer = srcContainer,
+                                        targetContainer = hostRect(),
+                                        progress = p,
+                                    )
+                                    val baseW = size.width.coerceAtLeast(1f)
+                                    val baseH = size.height.coerceAtLeast(1f)
+                                    val sx = (rect.width / baseW).coerceAtLeast(0.01f)
+                                    val sy = (rect.height / baseH).coerceAtLeast(0.01f)
+                                    transformOrigin = TransformOrigin(0f, 0f)
+                                    translationX = rect.left
+                                    translationY = rect.top
+                                    scaleX = sx
+                                    scaleY = sy
+                                    val targetCornerPx = if (dstArt.width < 120.dp.toPx()) 9.dp.toPx() else 14.dp.toPx()
+                                    val screenCornerPx = lerp(miniArtCornerDp.toPx(), targetCornerPx, p)
+                                    clip = true
+                                    shape = ContinuousRoundedRectangle((screenCornerPx / sx).toDp())
+                                    shadowElevation = lerp(0f, 18.dp.toPx(), p)
+                                },
+                        ) {
+                            AsyncImage(
+                                model = playbackState.currentAlbumUrl,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
                     }
                 }
             }

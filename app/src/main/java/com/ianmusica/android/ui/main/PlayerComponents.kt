@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -98,7 +99,9 @@ import com.ianmusica.android.R
 import com.ianmusica.android.domain.LyricSettings
 import com.ianmusica.android.domain.PlayerBackgroundStyle
 import com.ianmusica.android.domain.PlaylistItem
+import com.ianmusica.android.network.DynamicCoverAspect
 import com.ianmusica.android.network.QqCoverUrlUtils
+import com.ianmusica.android.network.ResolvedDynamicCover
 import com.ianmusica.android.playback.MusicPlayerViewModel
 import com.ianmusica.android.playback.PlaybackUiState
 import com.ianmusica.android.theme.MelodixColors
@@ -441,6 +444,7 @@ fun FullScreenPlayer(
     onVerticalDragProgress: ((Float) -> Unit)? = null,
     onVerticalDragEnd: ((Float, Float) -> Unit)? = null,
     onArtworkBoundsChanged: ((Rect) -> Unit)? = null,
+    onImmersiveCoverModeChanged: ((Boolean) -> Unit)? = null,
     artworkHiddenProvider: () -> Boolean = { false },
     backgroundAlphaProvider: () -> Float = { 1f },
     foregroundAlphaProvider: () -> Float = { 1f },
@@ -466,7 +470,12 @@ fun FullScreenPlayer(
         }
     }
 
-    BackHandler(enabled = !useSplitTabletLayout && showLyrics) {
+    // LIFO 优先级：FullScreenPlayer 在主内容页之后挂载，播放页打开时系统返回永远优先由播放页处理
+    // （先退歌词，再收起播放页），绝不穿透到底层的设置页/资料库/歌单页。
+    BackHandler(enabled = isOpen) {
+        onCollapse()
+    }
+    BackHandler(enabled = isOpen && !useSplitTabletLayout && showLyrics) {
         showLyrics = false
         controlsVisible = true
     }
@@ -481,6 +490,44 @@ fun FullScreenPlayer(
     val backgroundStyle by viewModel.playerBackgroundStyleFlow.collectAsStateWithLifecycle(
         initialValue = PlayerBackgroundStyle.MESH,
     )
+    val dynamicCoverEnabled by viewModel.dynamicCoverEnabledFlow.collectAsStateWithLifecycle(
+        initialValue = true,
+    )
+    val fullBleedStaticCover by viewModel.fullBleedStaticCoverFlow.collectAsStateWithLifecycle(
+        initialValue = false,
+    )
+    var activeDynamicCover by remember { mutableStateOf<ResolvedDynamicCover?>(null) }
+    var dynamicCoverFirstFrame by remember { mutableStateOf(false) }
+
+    // 注意：不在折叠首帧（isOpen 刚变 false）立刻清空 activeDynamicCover；
+    // FullScreenPlayer 在收起动画结束后会自动退场并释放 ExoPlayer，保留期间状态可防止沉浸模式缩回时退回方框封面。
+    LaunchedEffect(
+        uiState.currentSongmid,
+        uiState.currentAlbumId,
+        uiState.currentAlbumUrl,
+        uiState.currentTitle,
+        uiState.currentAlbumName,
+        uiState.currentArtist,
+        dynamicCoverEnabled,
+        useSplitTabletLayout,
+    ) {
+        dynamicCoverFirstFrame = false
+        if (!dynamicCoverEnabled) {
+            activeDynamicCover = null
+            return@LaunchedEffect
+        }
+        activeDynamicCover = runCatching {
+            viewModel.resolveDynamicCover(
+                songMid = uiState.currentSongmid,
+                albumMid = uiState.currentAlbumId,
+                coverUrl = uiState.currentAlbumUrl,
+                title = uiState.currentTitle,
+                albumName = uiState.currentAlbumName,
+                artist = uiState.currentArtist,
+                preferSquare = useSplitTabletLayout,
+            )
+        }.getOrNull()
+    }
 
     LaunchedEffect(isOpen) {
         if (isOpen) {
@@ -569,18 +616,17 @@ fun FullScreenPlayer(
                     behindLyrics = effectiveBehindLyrics,
                 )
 
-                PlayerBackgroundStyle.DYNAMIC_COVER -> DynamicCoverBackground(
-                    songMid = uiState.currentSongmid,
-                    albumMid = uiState.currentAlbumId,
+                // 动态封面已解耦为独立封面层，旧版选择 DYNAMIC_COVER 的配置自动回退流光网格底衬
+                PlayerBackgroundStyle.DYNAMIC_COVER -> MeshGradientBackground(
                     coverUrl = uiState.currentAlbumUrl,
                     palette = albumPalette,
-                    driftSpeed = bgDriftSpeed,
+                    flowSpeed = bgDriftSpeed,
                     colorIntensity = bgColorIntensity,
-                    isPlaying = uiState.isPlaying,
-                    isVisible = isOpen,
                     backdrop = backdrop,
-                    resolveMediaUri = viewModel::resolveDynamicCoverUri,
+                    isPlaying = uiState.isPlaying,
                     behindLyrics = effectiveBehindLyrics,
+                    songKey = uiState.currentSongmid.ifBlank { uiState.currentAlbumUrl },
+                    isVisible = isOpen,
                 )
             }
         }
@@ -605,6 +651,7 @@ fun FullScreenPlayer(
             )
 
             if (useSplitTabletLayout) {
+                SideEffect { onImmersiveCoverModeChanged?.invoke(false) }
                 TabletFullScreenPlayerContent(
                     viewModel = viewModel,
                     uiState = uiState,
@@ -621,13 +668,68 @@ fun FullScreenPlayer(
                     playerRootCoordsProvider = { playerRootCoords },
                     onArtworkBoundsChanged = onArtworkBoundsChanged,
                     artworkHiddenProvider = artworkHiddenProvider,
+                    dynamicCover = if (isOpen && dynamicCoverEnabled) activeDynamicCover else null,
+                    onDynamicCoverFailed = { activeDynamicCover = null },
                     onLongPressCover = { url -> viewerCoverUrl = url },
                 )
             } else {
+            val hdCoverUrl = remember(uiState.currentAlbumUrl) {
+                if (uiState.currentAlbumUrl.isNotBlank()) {
+                    QqCoverUrlUtils.upgradeCoverUrl(uiState.currentAlbumUrl, 800)
+                } else ""
+            }
+            // 3:4 与 1:1 动态封面统一采用贴顶全宽沉浸构图（原生硬件羽化底边，顶部零黑带）
+            val hasFullBleedDynamicCover = dynamicCoverEnabled && !showLyrics && activeDynamicCover != null
+            val fullBleedDynamicAlphaState = animateFloatAsState(
+                targetValue = if (hasFullBleedDynamicCover && dynamicCoverFirstFrame) 1f else 0f,
+                animationSpec = tween(420),
+                label = "PhoneFullBleedDynamicCoverAlpha",
+            )
+            val showFullBleedStaticCover = fullBleedStaticCover && !showLyrics && hdCoverUrl.isNotBlank()
+            val fullBleedStaticAlphaState = animateFloatAsState(
+                targetValue = if (showFullBleedStaticCover && !(hasFullBleedDynamicCover && dynamicCoverFirstFrame)) 1f else 0f,
+                animationSpec = tween(320),
+                label = "PhoneFullBleedStaticCoverAlpha",
+            )
+            val isImmersiveCoverActive = !showLyrics &&
+                ((hasFullBleedDynamicCover && dynamicCoverFirstFrame) || showFullBleedStaticCover)
+            SideEffect {
+                onImmersiveCoverModeChanged?.invoke(isImmersiveCoverActive)
+            }
             Box(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center,
             ) {
+                if (showFullBleedStaticCover) {
+                    AppleMusicFullBleedStaticCover(
+                        hdCoverUrl = hdCoverUrl,
+                        alphaProvider = {
+                            if (artworkHiddenProvider()) 0f else fullBleedStaticAlphaState.value
+                        },
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .fillMaxHeight(0.66f),
+                    )
+                }
+                if (hasFullBleedDynamicCover) {
+                    AppleMusicFullBleedDynamicCover(
+                        cover = activeDynamicCover,
+                        isPlaying = uiState.isPlaying,
+                        isVisible = hasFullBleedDynamicCover,
+                        hideForMorphProvider = artworkHiddenProvider,
+                        alphaProvider = { fullBleedDynamicAlphaState.value },
+                        onFirstFrameChange = { dynamicCoverFirstFrame = it },
+                        onPlaybackFailed = {
+                            dynamicCoverFirstFrame = false
+                            activeDynamicCover = null
+                        },
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .fillMaxHeight(0.66f),
+                    )
+                }
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -647,8 +749,16 @@ fun FullScreenPlayer(
                             modifier = Modifier
                                 .width(38.dp)
                                 .height(5.dp)
+                                .dropShadow(
+                                    shape = Capsule(),
+                                    shadow = Shadow(
+                                        radius = 6.dp,
+                                        color = Color.Black.copy(alpha = if (isImmersiveCoverActive) 0.28f else 0f),
+                                        offset = DpOffset(0.dp, 1.dp),
+                                    ),
+                                )
                                 .clip(Capsule())
-                                .background(Color.White.copy(alpha = 0.42f)),
+                                .background(Color.White.copy(alpha = if (isImmersiveCoverActive) 0.56f else 0.42f)),
                         )
                     }
 
@@ -723,7 +833,7 @@ fun FullScreenPlayer(
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
                                     .fillMaxWidth()
-                                    .height((maxHeight - lyricsModeSize - 20.dp).coerceAtLeast(0.dp))
+                                    .height((maxHeight - lyricsModeSize - 4.dp).coerceAtLeast(0.dp))
                                     .graphicsLayer {
                                         translationY = if (lyricsAlphaState.value <= 0.001f) 10000f else lyricsOffsetState.value.toPx()
                                     },
@@ -749,11 +859,6 @@ fun FullScreenPlayer(
                                 )
                             }
 
-                            val hdCoverUrl = remember(uiState.currentAlbumUrl) {
-                                if (uiState.currentAlbumUrl.isNotBlank()) {
-                                    QqCoverUrlUtils.upgradeCoverUrl(uiState.currentAlbumUrl, 800)
-                                } else ""
-                            }
                             val coverShape = remember(showLyrics) {
                                 ContinuousRoundedRectangle(if (showLyrics) 9.dp else 14.dp)
                             }
@@ -762,7 +867,19 @@ fun FullScreenPlayer(
                             var portraitArtworkCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
                             fun publishPortraitArtworkBounds(coords: LayoutCoordinates?) {
                                 val root = playerRootCoords ?: return
-                                if (coords == null || !coords.isAttached || !root.isAttached) return
+                                if (!root.isAttached) return
+                                // 沉浸封面态直接上报顶屏全宽目标区域，让缩回/展开小播放器直飞与全宽封面无缝衔接
+                                if (isImmersiveCoverActive) {
+                                    val rw = root.size.width.toFloat()
+                                    val rh = root.size.height.toFloat()
+                                    if (rw > 0.5f && rh > 0.5f) {
+                                        onArtworkBoundsChanged?.invoke(
+                                            Rect(left = 0f, top = 0f, right = rw, bottom = rh * 0.66f),
+                                        )
+                                    }
+                                    return
+                                }
+                                if (coords == null || !coords.isAttached) return
                                 val topLeft = root.localPositionOf(coords, Offset.Zero)
                                 val rawW = coords.size.width.toFloat()
                                 val rawH = coords.size.height.toFloat()
@@ -798,7 +915,12 @@ fun FullScreenPlayer(
                                         val s = playPauseScaleState.value
                                         scaleX = s
                                         scaleY = s
-                                        alpha = if (artworkHiddenProvider()) 0f else 1f
+                                        val fullBleedCoverage = maxOf(
+                                            fullBleedDynamicAlphaState.value,
+                                            fullBleedStaticAlphaState.value,
+                                        )
+                                        val hideForFullBleed = if (showLyrics) 1f else (1f - fullBleedCoverage).coerceIn(0f, 1f)
+                                        alpha = if (artworkHiddenProvider()) 0f else hideForFullBleed
                                     }
                                     .dropShadow(
                                         shape = coverShape,
@@ -1054,6 +1176,8 @@ private fun TabletFullScreenPlayerContent(
     playerRootCoordsProvider: () -> LayoutCoordinates?,
     onArtworkBoundsChanged: ((Rect) -> Unit)?,
     artworkHiddenProvider: () -> Boolean,
+    dynamicCover: ResolvedDynamicCover? = null,
+    onDynamicCoverFailed: () -> Unit = {},
     onLongPressCover: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -1281,6 +1405,15 @@ private fun TabletFullScreenPlayerContent(
                                 )
                             }
                         }
+                    }
+                    if (isOpen && dynamicCover != null) {
+                        DynamicCoverVideoLayer(
+                            cover = dynamicCover,
+                            isPlaying = uiState.isPlaying,
+                            isVisible = isOpen,
+                            onPlaybackFailed = onDynamicCoverFailed,
+                            modifier = Modifier.fillMaxSize(),
+                        )
                     }
                 }
 

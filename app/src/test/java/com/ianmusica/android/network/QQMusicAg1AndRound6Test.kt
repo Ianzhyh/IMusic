@@ -172,7 +172,7 @@ class QQMusicAg1AndRound6Test {
     }
 
     @Test
-    fun `LyricSettings v3 default migrates cleanly to v5 non-bold preset while custom values stay preserved`() {
+    fun `LyricSettings v3 default migrates cleanly to v6 SemiBold contrast preset while custom values stay preserved`() {
         val v3DefaultJson = """
             {
               "schemaVersion": 3,
@@ -190,12 +190,13 @@ class QQMusicAg1AndRound6Test {
         val migrated = LyricSettings.parse(v3DefaultJson)
         assertEquals(28f, migrated.activeSizeSp, 0.01f)
         assertEquals(28f, migrated.inactiveSizeSp, 0.01f)
-        assertEquals(500, migrated.activeWeight)
-        assertEquals(400, migrated.inactiveWeight)
-        assertEquals(400, migrated.translationWeight)
-        assertEquals(1.28f, migrated.lineHeightEm, 0.01f)
-        assertEquals(1.6f, migrated.blurDelta, 0.01f)
-        assertEquals(0.20f, migrated.readingPosition, 0.01f)
+        assertEquals(600, migrated.activeWeight)
+        assertEquals(600, migrated.inactiveWeight)
+        assertEquals(600, migrated.translationWeight)
+        assertEquals(1.20f, migrated.lineHeightEm, 0.01f)
+        assertEquals(1.0f, migrated.blurDelta, 0.01f)
+        assertEquals(48f, migrated.offsetDp, 0.01f)
+        assertEquals(0.08f, migrated.readingPosition, 0.01f)
 
         val customJson = """
             {
