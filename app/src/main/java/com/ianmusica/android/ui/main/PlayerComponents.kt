@@ -497,12 +497,16 @@ fun FullScreenPlayer(
         initialValue = false,
     )
     var activeDynamicCover by remember { mutableStateOf<ResolvedDynamicCover?>(null) }
+    var activeDynamicCoverSongKey by remember { mutableStateOf("") }
     var dynamicCoverFirstFrame by remember { mutableStateOf(false) }
 
-    // 注意：不在折叠首帧（isOpen 刚变 false）立刻清空 activeDynamicCover；
-    // FullScreenPlayer 在收起动画结束后会自动退场并释放 ExoPlayer，保留期间状态可防止沉浸模式缩回时退回方框封面。
+    // 切歌瞬间立即清空旧歌动态封面，杜绝上一首动态封面残留到新歌；
+    // 同一首歌元数据补齐时不闪退已就绪的视频；折叠收起首帧不清空以保证沉浸缩回形变连贯。
+    val currentDynamicSongKey = uiState.currentSongmid.ifBlank {
+        "${uiState.currentTitle}|${uiState.currentArtist}|${uiState.currentAlbumUrl}"
+    }
     LaunchedEffect(
-        uiState.currentSongmid,
+        currentDynamicSongKey,
         uiState.currentAlbumId,
         uiState.currentAlbumUrl,
         uiState.currentTitle,
@@ -511,12 +515,21 @@ fun FullScreenPlayer(
         dynamicCoverEnabled,
         useSplitTabletLayout,
     ) {
-        dynamicCoverFirstFrame = false
         if (!dynamicCoverEnabled) {
             activeDynamicCover = null
+            activeDynamicCoverSongKey = ""
+            dynamicCoverFirstFrame = false
             return@LaunchedEffect
         }
-        activeDynamicCover = runCatching {
+        val songChanged = currentDynamicSongKey != activeDynamicCoverSongKey
+        if (songChanged) {
+            activeDynamicCover = null
+            dynamicCoverFirstFrame = false
+            activeDynamicCoverSongKey = currentDynamicSongKey
+        } else if (activeDynamicCover != null) {
+            return@LaunchedEffect
+        }
+        val resolved = runCatching {
             viewModel.resolveDynamicCover(
                 songMid = uiState.currentSongmid,
                 albumMid = uiState.currentAlbumId,
@@ -527,6 +540,10 @@ fun FullScreenPlayer(
                 preferSquare = useSplitTabletLayout,
             )
         }.getOrNull()
+        if (activeDynamicCoverSongKey == currentDynamicSongKey) {
+            activeDynamicCover = resolved
+            if (resolved == null) dynamicCoverFirstFrame = false
+        }
     }
 
     LaunchedEffect(isOpen) {
@@ -670,6 +687,10 @@ fun FullScreenPlayer(
                     artworkHiddenProvider = artworkHiddenProvider,
                     dynamicCover = if (isOpen && dynamicCoverEnabled) activeDynamicCover else null,
                     onDynamicCoverFailed = { activeDynamicCover = null },
+                    onDynamicCoverFailedWithReason = { reason ->
+                        val failedProvider = activeDynamicCover?.provider.orEmpty()
+                        viewModel.reportDynamicCoverPlaybackError(failedProvider, reason)
+                    },
                     onLongPressCover = { url -> viewerCoverUrl = url },
                 )
             } else {
@@ -678,14 +699,19 @@ fun FullScreenPlayer(
                     QqCoverUrlUtils.upgradeCoverUrl(uiState.currentAlbumUrl, 800)
                 } else ""
             }
-            // 3:4 与 1:1 动态封面统一采用贴顶全宽沉浸构图（原生硬件羽化底边，顶部零黑带）
-            val hasFullBleedDynamicCover = dynamicCoverEnabled && !showLyrics && activeDynamicCover != null
+            // 对齐真 Apple Music 构图：仅 3:4 竖版走贴顶全宽沉浸；只有 1:1 方形动图时留在标准圆角大封面框内循环，
+            // 绝不强行裁切人物，也彻底杜绝自带上下垫边视频露硬截断线。
+            val hasFullBleedDynamicCover = dynamicCoverEnabled && !showLyrics &&
+                activeDynamicCover?.aspect == DynamicCoverAspect.PORTRAIT_3_4
+            val hasSquareDynamicCover = dynamicCoverEnabled && !showLyrics &&
+                activeDynamicCover?.aspect == DynamicCoverAspect.SQUARE_1_1
             val fullBleedDynamicAlphaState = animateFloatAsState(
                 targetValue = if (hasFullBleedDynamicCover && dynamicCoverFirstFrame) 1f else 0f,
                 animationSpec = tween(420),
                 label = "PhoneFullBleedDynamicCoverAlpha",
             )
-            val showFullBleedStaticCover = fullBleedStaticCover && !showLyrics && hdCoverUrl.isNotBlank()
+            val showFullBleedStaticCover = fullBleedStaticCover && !showLyrics &&
+                hdCoverUrl.isNotBlank() && !hasSquareDynamicCover
             val fullBleedStaticAlphaState = animateFloatAsState(
                 targetValue = if (showFullBleedStaticCover && !(hasFullBleedDynamicCover && dynamicCoverFirstFrame)) 1f else 0f,
                 animationSpec = tween(320),
@@ -717,17 +743,19 @@ fun FullScreenPlayer(
                         cover = activeDynamicCover,
                         isPlaying = uiState.isPlaying,
                         isVisible = hasFullBleedDynamicCover,
+                        bridgeColor = albumPalette?.base ?: Color(0xFF1A1826),
                         hideForMorphProvider = artworkHiddenProvider,
                         alphaProvider = { fullBleedDynamicAlphaState.value },
                         onFirstFrameChange = { dynamicCoverFirstFrame = it },
+                        onPlaybackFailedWithReason = { reason ->
+                            val failedProvider = activeDynamicCover?.provider.orEmpty()
+                            viewModel.reportDynamicCoverPlaybackError(failedProvider, reason)
+                        },
                         onPlaybackFailed = {
                             dynamicCoverFirstFrame = false
                             activeDynamicCover = null
                         },
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth()
-                            .fillMaxHeight(0.66f),
+                        modifier = Modifier.fillMaxSize(),
                     )
                 }
                 Column(
@@ -1003,6 +1031,23 @@ fun FullScreenPlayer(
                                         }
                                     }
                                 }
+                                // 仅 1:1 动态封面留在标准圆角大封面框内无缝循环，自动继承圆角裁切、缩放与 Shared Hero 边界
+                                if (hasSquareDynamicCover && activeDynamicCover != null) {
+                                    DynamicCoverVideoLayer(
+                                        cover = activeDynamicCover,
+                                        isPlaying = uiState.isPlaying,
+                                        isVisible = hasSquareDynamicCover && isOpen,
+                                        onPlaybackFailedWithReason = { reason ->
+                                            val failedProvider = activeDynamicCover?.provider.orEmpty()
+                                            viewModel.reportDynamicCoverPlaybackError(failedProvider, reason)
+                                        },
+                                        onPlaybackFailed = {
+                                            dynamicCoverFirstFrame = false
+                                            activeDynamicCover = null
+                                        },
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
                             }
 
                             // 歌曲名 / 歌手名 / 喜欢 / 更多
@@ -1178,6 +1223,7 @@ private fun TabletFullScreenPlayerContent(
     artworkHiddenProvider: () -> Boolean,
     dynamicCover: ResolvedDynamicCover? = null,
     onDynamicCoverFailed: () -> Unit = {},
+    onDynamicCoverFailedWithReason: (String) -> Unit = {},
     onLongPressCover: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -1411,6 +1457,7 @@ private fun TabletFullScreenPlayerContent(
                             cover = dynamicCover,
                             isPlaying = uiState.isPlaying,
                             isVisible = isOpen,
+                            onPlaybackFailedWithReason = onDynamicCoverFailedWithReason,
                             onPlaybackFailed = onDynamicCoverFailed,
                             modifier = Modifier.fillMaxSize(),
                         )

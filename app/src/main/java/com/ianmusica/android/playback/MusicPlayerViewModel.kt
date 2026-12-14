@@ -224,7 +224,22 @@ class MusicPlayerViewModel @Inject constructor(
     val dynamicCoverEnabledFlow = appPreferences.dynamicCoverEnabledFlow
     val fullBleedStaticCoverFlow = appPreferences.playerFullBleedStaticCoverFlow
 
-    /** 解析当前歌曲的动态歌曲封面（QQ 音乐本地缓存 MP4 优先，Apple Music 公开 HLS 兜底）。 */
+    private val _dynamicCoverDiagnostic = MutableStateFlow("")
+    /** 当前歌曲的动态封面来源与解析/解码诊断状态（展示在「歌曲信息」抽屉，点击可复制）。 */
+    val dynamicCoverDiagnosticFlow: StateFlow<String> = _dynamicCoverDiagnostic.asStateFlow()
+
+    /** 记录动态封面播放器解码失败原因，便于真机排查编解码或网络问题。 */
+    fun reportDynamicCoverPlaybackError(provider: String, reason: String) {
+        val providerLabel = when (provider) {
+            "apple_cn" -> "Apple Music (CN)"
+            "apple_intl", "apple" -> "Apple Music (HK/US)"
+            else -> "曲库兜底"
+        }
+        val cleanReason = reason.trim().ifEmpty { "UNKNOWN" }
+        _dynamicCoverDiagnostic.value = "$providerLabel 解码失败（$cleanReason）"
+    }
+
+    /** 解析当前歌曲的动态歌曲封面（Apple Music 国区优先，无匹配时自动降级国际区与官方 MP4 兜底）。 */
     suspend fun resolveDynamicCover(
         songMid: String,
         albumMid: String,
@@ -234,8 +249,12 @@ class MusicPlayerViewModel @Inject constructor(
         artist: String = "",
         preferSquare: Boolean = false,
     ): ResolvedDynamicCover? {
-        if (!appPreferences.dynamicCoverEnabledStateFlow.value) return null
-        return dynamicCoverProtocol.resolveCover(
+        if (!appPreferences.dynamicCoverEnabledStateFlow.value) {
+            _dynamicCoverDiagnostic.value = "未开启（可在设置 → 外观开启）"
+            return null
+        }
+        _dynamicCoverDiagnostic.value = "正在匹配 Apple Music (CN)…"
+        val result = dynamicCoverProtocol.resolveCoverWithDiagnostic(
             songMid = songMid,
             albumMid = albumMid,
             coverUrl = coverUrl,
@@ -245,6 +264,10 @@ class MusicPlayerViewModel @Inject constructor(
             wifiOnly = appPreferences.dynamicCoverWifiOnlyStateFlow.value,
             preferSquare = preferSquare,
         )
+        if (songMid.isBlank() || songMid == _uiState.value.currentSongmid) {
+            _dynamicCoverDiagnostic.value = result.status
+        }
+        return result.cover
     }
 
     /** 兼容旧调用签名。 */

@@ -2310,6 +2310,7 @@ fun MainScreen(
                 }
 
                 val songInsight by musicPlayerViewModel.songInsight.collectAsStateWithLifecycle()
+                val dynamicCoverStatus by musicPlayerViewModel.dynamicCoverDiagnosticFlow.collectAsStateWithLifecycle()
 
                 // 打开「歌曲信息 / 相似与相关」时才请求扩展资料，避免每次播放都多两个网络往返
                 LaunchedEffect(showSongInfoSheet, showRelationsSheet, playbackState.currentSongmid) {
@@ -2324,6 +2325,7 @@ fun MainScreen(
                         isDownloaded = musicPlayerViewModel.isCurrentTrackDownloaded(),
                         onDismiss = { showSongInfoSheet = false },
                         onArtistClick = { openCurrentPlayerArtist() },
+                        dynamicCoverStatus = dynamicCoverStatus,
                         insight = songInsight,
                     )
                 }

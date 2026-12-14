@@ -578,6 +578,7 @@
     <string name="song_info_artist">Artist</string>
     <string name="song_info_album">Album</string>
     <string name="song_info_quality">Audio Quality</string>
+    <string name="song_info_dynamic_cover">Animated Cover</string>
     <string name="song_info_quality_default">Standard</string>
     <string name="song_info_downloaded">Downloaded</string>
     <string name="song_info_duration">Duration</string>

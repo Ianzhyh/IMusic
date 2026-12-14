@@ -632,6 +632,7 @@
     <string name="song_info_artist">歌手</string>
     <string name="song_info_album">专辑</string>
     <string name="song_info_quality">当前音质</string>
+    <string name="song_info_dynamic_cover">动态封面</string>
     <string name="song_info_quality_default">标准</string>
     <string name="song_info_downloaded">已下载</string>
     <string name="song_info_duration">时长</string>

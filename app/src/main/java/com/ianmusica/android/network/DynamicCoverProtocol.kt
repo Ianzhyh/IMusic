@@ -28,12 +28,18 @@ enum class DynamicCoverAspect {
     PORTRAIT_3_4,
 }
 
-/** 解析完成的动态歌曲封面播放源（兼容 QQ 音乐本地缓存 MP4 与 Apple Music 公开 HLS 流）。 */
+/** 解析完成的动态歌曲封面播放源（优先 Apple Music 国区/全球公开 HLS 流，次选本地缓存 MP4）。 */
 data class ResolvedDynamicCover(
     val uri: String,
     val aspect: DynamicCoverAspect,
     val isHls: Boolean,
     val provider: String,
+)
+
+/** 动态封面解析结果与可读诊断状态（供「歌曲信息」抽屉直接展示来源、比例或失败原因）。 */
+data class DynamicCoverLookupResult(
+    val cover: ResolvedDynamicCover? = null,
+    val status: String = "",
 )
 
 /** 候选动态封面 VID（`square=true` 为 1:1 方形，`false` 为 3:4 竖版）。 */
@@ -83,17 +89,17 @@ data class SongCoverLookup(
 )
 
 /**
- * 动态歌曲封面协议与本地循环缓存管理器（QQ 音乐为主 + Apple Music 公开 `mvod` HLS 兜底）：
+ * 动态歌曲封面协议与本地循环缓存管理器（Apple Music 国区优先 + 国际区与官方 MP4 兜底）：
  *
- * 1. **QQ 音乐官方通道（优先）**：
- *    - 单曲 `music.pf_song_detail_svr.get_song_detail` → `track_info.vs[25]`（3:4 竖版）与 `vs[10]`（1:1 方形）+ `album.mid`；
- *    - 专辑 `music.musichallAlbum.AlbumInfoServer.GetAlbumDetail`（`albumMId`）→ `basicInfo.dynamicCoverVid` / `headVideoVid` / `headMediaList[]`；
- *    - `music.stream.MvUrlProxy.GetMvUrls` → `code == 0 && videoType == 8 && duration in 1..120`，仅放行 `.stream.tencentmusic.com` `.mp4` 并升级 HTTPS，
- *      命中后落盘至 `cacheDir/dynamic-cover/{vid}-{filetype}.mp4`（64MB LRU 淘汰）零重复流量。
- * 2. **Apple Music 公开动态封面兜底**：
- *    - 当 QQ 音乐无官方动态封面且已知专辑/歌名与歌手时，按语言选择 `hk`/`us` 商店调用公开 iTunes Search API 精确核验歌手与专辑名；
- *    - 拉取对应 `music.apple.com` 公开专辑页 HTML，提取 `tallVideoArtwork`（3:4）与 `squareVideoArtwork`（1:1）对应的
- *      `https://mvod.itunes.apple.com/...m3u8` HLS 流（短超时 5s + 1h 正向 / 15min 负向缓存，严格域名白名单）。
+ * 1. **Apple Music 国区优先（`music.apple.com/cn`，国内 5G/Wi-Fi 免代理直连）**：
+ *    - 直连 `https://music.apple.com/cn/search?term=...` 解析内嵌 `serialized-server-data` JSON，
+ *      一次请求同时召回单曲与母专辑，严格核验歌手与歌名/专辑名并降权 Remix / Acoustic / Live / Single 衍生版；
+ *    - 直抓 `https://music.apple.com/cn/album/...` 提取 `tallVideoArtwork`（3:4 全出血）与 `squareVideoArtwork`（1:1），
+ *      若国区无命中再降级 iTunes Search（`hk`/`us`）且优先走 `/cn/` 专辑页；
+ * 2. **官方 MP4 通道兜底（64MB LRU 本地循环缓存）**：
+ *    - 单曲 `music.pf_song_detail_svr.get_song_detail` → `track_info.vs[25]` / `vs[10]` + `album.mid`；
+ *    - 专辑 `music.musichallAlbum.AlbumInfoServer.GetAlbumDetail` → `basicInfo.dynamicCoverVid` / `headVideoVid` / `headMediaList[]`；
+ *    - `music.stream.MvUrlProxy.GetMvUrls` → `code == 0 && videoType == 8 && duration in 1..120`，仅放行 `.stream.tencentmusic.com` `.mp4` 并升级 HTTPS。
  */
 @Singleton
 class DynamicCoverProtocol @Inject constructor(
@@ -114,6 +120,11 @@ class DynamicCoverProtocol @Inject constructor(
         private const val MAX_HEAD_MEDIA_SCAN = 32
         private const val MAX_DYNAMIC_COVER_DURATION_SECONDS = 120
         private const val APPLE_HTML_MAX_BYTES = 2_500_000
+        private const val APPLE_DESKTOP_UA =
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        private const val APPLE_SERVER_DATA_PREFIX = """<script type="application/json" id="serialized-server-data">"""
+        private const val MAX_CN_JSON_NODES = 40_000
+        private const val MAX_CN_JSON_DEPTH = 24
 
         private val VALID_VID_REGEX = Regex("""^[A-Za-z0-9]{1,64}$""")
         private val ALBUM_MID_FROM_URL_REGEX = Regex("""T002(?:R\d+x\d+)?M000([A-Za-z0-9]+)""")
@@ -124,6 +135,19 @@ class DynamicCoverProtocol @Inject constructor(
         private val CJK_CHAR_REGEX = Regex("""[\u4E00-\u9FFF\u3400-\u4DBF\u3040-\u30FF\uAC00-\uD7AF]""")
         private val LATIN_RUN_REGEX = Regex("""[a-z0-9]+(?:\s+[a-z0-9]+)*""")
         private val CJK_RUN_REGEX = Regex("""[\u4E00-\u9FFF\u3400-\u4DBF\u3040-\u30FF\uAC00-\uD7AF]+""")
+        private val DERIVATIVE_PENALTY_TAGS = listOf(
+            "- Single",
+            "Remix",
+            "Acoustic",
+            "Live",
+            "Mixed",
+            "Instrumental",
+            "Karaoke",
+            "Cover",
+            "Piano Version",
+            "Extended Version",
+            "Sped Up",
+        )
 
         /** Android 12+ 内置 ICU 繁简转换器（零包体积开销；JVM 单测环境不可用时自动退回内置常用音乐繁简映射表）。 */
         private val icuTradToSimp: Any? by lazy {
@@ -470,20 +494,176 @@ class DynamicCoverProtocol @Inject constructor(
                 val contentScore = maxOf(albumScore, trackScore)
                 if (contentScore < 0.48f) continue
 
-                // 若用户传了完整专辑名，轻微降权 "- Single" 版本，优先访问常带动态封面的完整专辑页
-                val singlePenalty = if (
-                    targetAlbum.isNotEmpty() &&
-                    rawCollectionName.contains("- Single", ignoreCase = true) &&
-                    !albumName.contains("Single", ignoreCase = true)
-                ) 0.06f else 0f
+                // 降权单曲 / 混音 / 现场 / 不插电等衍生版（除非用户正在听的就是该版本），让带动态封面的母专辑稳居首位
+                val rawSourceTitle = "$albumName $songTitle"
+                val derivativePenalty = computeDerivativePenalty(
+                    candidateLabel = "$rawCollectionName ${item.optString("trackName", "")}",
+                    targetLabel = rawSourceTitle,
+                )
 
-                val combined = contentScore * 0.62f + artistScore * 0.38f - singlePenalty
-                val dedupKey = pageUrl.substringBefore('?')
+                val combined = contentScore * 0.62f + artistScore * 0.38f - derivativePenalty
+                val dedupKey = extractAppleAlbumIdKey(pageUrl)
                 if (seenCleanPaths.add(dedupKey)) {
                     scored.add(pageUrl to combined)
                 }
             }
             return scored.sortedByDescending { it.second }.take(maxResults).map { it.first }
+        }
+
+        internal fun computeDerivativePenalty(candidateLabel: String, targetLabel: String): Float {
+            return DERIVATIVE_PENALTY_TAGS.sumOf { tag ->
+                val inCandidate = candidateLabel.contains(tag, ignoreCase = true)
+                val inTarget = targetLabel.contains(tag, ignoreCase = true)
+                if (inCandidate && !inTarget) 0.08 else 0.0
+            }.toFloat()
+        }
+
+        /** 清洗检索用主歌手名：去除括注译名（如 `"Ed Sheeran (艾德·希兰)"` → `"Ed Sheeran"`），避免污染 Apple 检索词。 */
+        internal fun cleanQueryArtist(artist: String): String {
+            val primary = artist.split('/', ',', '、').firstOrNull().orEmpty().trim()
+            if (primary.isEmpty()) return ""
+            val stripped = PAREN_SUFFIX_REGEX.replace(primary, " ").replace(Regex("""\s+"""), " ").trim()
+            return stripped.ifEmpty { primary }
+        }
+
+        /**
+         * 从 Apple Music 国区网页搜索（`https://music.apple.com/cn/search?term=...`）的 HTML 中解析内嵌
+         * `serialized-server-data` JSON，严格按歌手 + 曲目/专辑相似度评分并按专辑 ID 去重返回最匹配的候选专辑页 URL。
+         */
+        fun parseAppleMusicCnSearchUrls(
+            html: String,
+            albumName: String,
+            songTitle: String,
+            artist: String,
+            maxResults: Int = 3,
+        ): List<String> {
+            if (html.isBlank()) return emptyList()
+            val startTag = html.indexOf(APPLE_SERVER_DATA_PREFIX)
+            if (startTag < 0) return emptyList()
+            val jsonStart = startTag + APPLE_SERVER_DATA_PREFIX.length
+            val jsonEnd = html.indexOf("</script>", jsonStart)
+            if (jsonEnd <= jsonStart) return emptyList()
+            val jsonText = html.substring(jsonStart, jsonEnd).trim()
+            if (jsonText.isEmpty()) return emptyList()
+
+            val root: Any = runCatching {
+                if (jsonText.startsWith("[")) JSONArray(jsonText) else JSONObject(jsonText)
+            }.getOrNull() ?: return emptyList()
+
+            val targetArtist = normalizeForMatch(artist)
+            val targetAlbum = normalizeForMatch(albumName)
+            val targetSong = normalizeForMatch(songTitle)
+            if (targetAlbum.isEmpty() && targetSong.isEmpty()) return emptyList()
+            val rawSourceTitle = "$albumName $songTitle"
+
+            val bestByAlbumId = LinkedHashMap<String, Pair<String, Float>>()
+            var visitedNodes = 0
+
+            fun extractArtistFromSubtitle(rawSub: String): String {
+                val trimmed = rawSub.trim()
+                if (trimmed.isEmpty()) return ""
+                val parts = trimmed.split('·', '•', '・').map { it.trim() }.filter { it.isNotEmpty() }
+                return if (parts.size >= 2) parts.last() else trimmed
+            }
+
+            fun evaluateObject(obj: JSONObject) {
+                val cd = obj.optJSONObject("contentDescriptor") ?: return
+                val rawUrl = cd.optString("url", "")
+                val cleanUrl = sanitizeAppleAlbumPageUrl(rawUrl) ?: return
+                val kind = cd.optString("kind", "").lowercase()
+                if (kind.isNotEmpty() && kind != "album" && kind != "song") return
+
+                val rawTitle = obj.optString("title", "").ifBlank {
+                    obj.optJSONArray("titleLinks")?.optJSONObject(0)?.optString("title", "").orEmpty()
+                }.trim()
+                if (rawTitle.isEmpty()) return
+
+                val subtitleLinks = obj.optJSONArray("subtitleLinks")
+                val rawArtist = buildString {
+                    if (subtitleLinks != null) {
+                        for (i in 0 until subtitleLinks.length()) {
+                            val t = subtitleLinks.optJSONObject(i)?.optString("title", "").orEmpty().trim()
+                            if (t.isNotEmpty()) {
+                                if (isNotEmpty()) append(" / ")
+                                append(extractArtistFromSubtitle(t))
+                            }
+                        }
+                    }
+                    if (isEmpty()) {
+                        val sub = obj.optString("subtitle", "")
+                        if (sub.isNotBlank()) append(extractArtistFromSubtitle(sub))
+                    }
+                }
+                if (rawArtist.isBlank()) return
+
+                val candArtist = normalizeForMatch(rawArtist)
+                val artistScore = if (targetArtist.isEmpty()) 0.6f else bestArtistSimilarity(targetArtist, candArtist)
+                if (targetArtist.isNotEmpty() && artistScore < 0.45f) return
+
+                val candTitle = normalizeForMatch(rawTitle)
+                val albumScore = if (targetAlbum.isNotEmpty()) textSimilarity(targetAlbum, candTitle) else 0f
+                val songScore = if (targetSong.isNotEmpty()) textSimilarity(targetSong, candTitle) else 0f
+                val contentScore = maxOf(albumScore, songScore)
+                // 对母专辑节点（如搜 "Shape of You" 时返回 "÷ (Deluxe)" 专辑卡，标题是专辑名而非歌名）：
+                // 若当前已同 ID 出现过匹配歌曲，或歌手完全匹配且用户搜索词即在同页结果首位，放行专辑节点
+                val effectiveContentScore = when {
+                    contentScore >= 0.48f -> contentScore
+                    kind == "album" && artistScore >= 0.85f && targetAlbum.isEmpty() -> 0.56f
+                    else -> return
+                }
+
+                val penalty = computeDerivativePenalty(rawTitle, rawSourceTitle)
+                val albumBoost = if (kind == "album" && penalty == 0f) 0.03f else 0f
+                val combined = effectiveContentScore * 0.62f + artistScore * 0.38f + albumBoost - penalty
+                val dedupKey = extractAppleAlbumIdKey(cleanUrl)
+                val canonicalUrl = cleanUrl.substringBefore('?')
+                val existing = bestByAlbumId[dedupKey]
+                if (existing == null || combined > existing.second) {
+                    bestByAlbumId[dedupKey] = canonicalUrl to combined
+                }
+            }
+
+            fun walk(node: Any?, depth: Int) {
+                if (depth > MAX_CN_JSON_DEPTH || visitedNodes >= MAX_CN_JSON_NODES) return
+                when (node) {
+                    is JSONObject -> {
+                        visitedNodes++
+                        if (node.has("contentDescriptor")) {
+                            evaluateObject(node)
+                        }
+                        val keys = node.keys()
+                        while (keys.hasNext() && visitedNodes < MAX_CN_JSON_NODES) {
+                            val child = node.opt(keys.next())
+                            if (child is JSONObject || child is JSONArray) {
+                                walk(child, depth + 1)
+                            }
+                        }
+                    }
+                    is JSONArray -> {
+                        visitedNodes++
+                        for (i in 0 until node.length()) {
+                            if (visitedNodes >= MAX_CN_JSON_NODES) break
+                            val child = node.opt(i)
+                            if (child is JSONObject || child is JSONArray) {
+                                walk(child, depth + 1)
+                            }
+                        }
+                    }
+                }
+            }
+
+            walk(root, 0)
+            return bestByAlbumId.values
+                .sortedByDescending { it.second }
+                .take(maxResults)
+                .map { it.first }
+        }
+
+        private val APPLE_ALBUM_ID_REGEX = Regex("""/album/(?:[^/]+/)?(\d+)""")
+
+        internal fun extractAppleAlbumIdKey(pageUrl: String): String {
+            return APPLE_ALBUM_ID_REGEX.find(pageUrl)?.groupValues?.getOrNull(1)
+                ?: pageUrl.substringBefore('?')
         }
 
         /** 兼容单条返回签名：返回最高匹配度的 Apple Music 专辑页 URL。 */
@@ -588,7 +768,7 @@ class DynamicCoverProtocol @Inject constructor(
     }
 
     private data class CacheEntry(
-        val resolved: ResolvedDynamicCover?,
+        val lookup: DynamicCoverLookupResult,
         val expiresAtMs: Long,
     )
 
@@ -599,8 +779,8 @@ class DynamicCoverProtocol @Inject constructor(
 
     private val appleClient by lazy {
         httpTransport.okHttpClient.newBuilder()
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
             .build()
     }
 
@@ -621,7 +801,7 @@ class DynamicCoverProtocol @Inject constructor(
     ).joinToString("|")
 
     /**
-     * 解析当前曲目或专辑的动态歌曲封面（QQ 音乐本地缓存 MP4 优先，无匹配时自动走 Apple Music 公开 HLS 兜底）。
+     * 解析当前曲目或专辑的动态歌曲封面（Apple Music 国区直连优先，无匹配时自动降级国际区与官方 MP4 兜底）。
      */
     suspend fun resolveCover(
         songMid: String = "",
@@ -632,34 +812,88 @@ class DynamicCoverProtocol @Inject constructor(
         artist: String = "",
         wifiOnly: Boolean = false,
         preferSquare: Boolean = false,
-    ): ResolvedDynamicCover? = withContext(Dispatchers.IO) {
+    ): ResolvedDynamicCover? = resolveCoverWithDiagnostic(
+        songMid = songMid,
+        albumMid = albumMid,
+        coverUrl = coverUrl,
+        title = title,
+        albumName = albumName,
+        artist = artist,
+        wifiOnly = wifiOnly,
+        preferSquare = preferSquare,
+    ).cover
+
+    /** 解析当前曲目动态封面，并返回来源/比例/跳过或未命中原因，供「歌曲信息」面板展示。 */
+    suspend fun resolveCoverWithDiagnostic(
+        songMid: String = "",
+        albumMid: String = "",
+        coverUrl: String = "",
+        title: String = "",
+        albumName: String = "",
+        artist: String = "",
+        wifiOnly: Boolean = false,
+        preferSquare: Boolean = false,
+    ): DynamicCoverLookupResult = withContext(Dispatchers.IO) {
         val cleanSongMid = songMid.trim()
         val resolvedAlbumMid = albumMid.trim().ifEmpty { extractAlbumMidFromCoverUrl(coverUrl) }
-        val cleanTitle = title.trim()
-        val cleanAlbumName = albumName.trim()
-        val cleanArtist = artist.trim()
-        if (cleanSongMid.isEmpty() && resolvedAlbumMid.isEmpty() && cleanAlbumName.isEmpty() && cleanTitle.isEmpty()) {
-            return@withContext null
+        var effectiveTitle = title.trim()
+        var effectiveAlbumName = albumName.trim()
+        var effectiveArtist = artist.trim()
+        if (cleanSongMid.isEmpty() && resolvedAlbumMid.isEmpty() && effectiveAlbumName.isEmpty() && effectiveTitle.isEmpty()) {
+            return@withContext DynamicCoverLookupResult(null, "静态封面（缺少曲目信息）")
         }
 
-        val key = cacheKey(cleanSongMid, resolvedAlbumMid, cleanAlbumName, cleanTitle, cleanArtist, preferSquare)
+        val key = cacheKey(cleanSongMid, resolvedAlbumMid, effectiveAlbumName, effectiveTitle, effectiveArtist, preferSquare)
         val now = System.currentTimeMillis()
         val cached = synchronized(memoryCache) { memoryCache[key] }
         if (cached != null && cached.expiresAtMs > now) {
-            val hit = cached.resolved ?: return@withContext null
+            val hit = cached.lookup.cover
+            if (hit == null) return@withContext cached.lookup
             // 本地缓存文件仍在则允许直接复用；远程 HLS 流仍受仅 Wi-Fi 守卫约束
             if (hit.uri.startsWith("file:") || !wifiOnly || isUnmeteredOrWifi()) {
-                return@withContext hit
+                return@withContext cached.lookup
             }
-            return@withContext null
+            return@withContext DynamicCoverLookupResult(null, "已跳过（已开启仅 Wi-Fi 加载）")
         }
 
         if (wifiOnly && !isUnmeteredOrWifi()) {
-            return@withContext null
+            return@withContext DynamicCoverLookupResult(null, "已跳过（已开启仅 Wi-Fi 加载）")
         }
 
-        // 1. QQ 音乐官方动态封面（同时从 get_song_detail 回填缺失的专辑名/歌名/歌手）
-        val qqResult = fetchBestQqSourceWithMetadata(cleanSongMid, resolvedAlbumMid, preferSquare)
+        // 若外部仅传入 songMid 而缺少歌名/专辑名，先向单曲详情补全元数据再检索 Apple Music 国区
+        var prefetchedQqLookup: SongCoverLookup? = null
+        if (effectiveTitle.isEmpty() && effectiveAlbumName.isEmpty() && cleanSongMid.isNotEmpty() && !cleanSongMid.startsWith("local_")) {
+            val lookup = fetchSongCoverMetadata(cleanSongMid)
+            prefetchedQqLookup = lookup
+            effectiveTitle = lookup.songTitle
+            effectiveAlbumName = lookup.albumName
+            if (effectiveArtist.isEmpty()) effectiveArtist = lookup.artist
+        }
+
+        // 1. Apple Music 优先（国区 music.apple.com/cn 直连搜索 + 专辑页优先，未命中再降级 iTunes 国际区）
+        val appleOutcome = fetchAppleMusicDynamicCover(
+            albumName = effectiveAlbumName,
+            songTitle = effectiveTitle,
+            artist = effectiveArtist,
+            preferSquare = preferSquare,
+        )
+        if (appleOutcome.resolved != null) {
+            val status = formatHitStatus(appleOutcome.resolved)
+            val result = DynamicCoverLookupResult(appleOutcome.resolved, status)
+            synchronized(memoryCache) {
+                memoryCache[key] = CacheEntry(result, now + MAX_POSITIVE_TTL_SECONDS * 1000L)
+            }
+            Log.i(TAG, "命中 $status album=$effectiveAlbumName title=$effectiveTitle")
+            return@withContext result
+        }
+
+        // 2. 官方 MP4 通道兜底（同时回填单曲详情里可能补出的完整专辑名）
+        val qqResult = fetchBestQqSourceWithMetadata(
+            songMid = cleanSongMid,
+            albumMid = resolvedAlbumMid,
+            preferSquare = preferSquare,
+            prefetchedSongLookup = prefetchedQqLookup,
+        )
         val qqSource = qqResult.source
         if (qqSource != null) {
             val localFile = cacheFileFor(qqSource)
@@ -675,32 +909,55 @@ class DynamicCoverProtocol @Inject constructor(
                 isHls = false,
                 provider = "qq",
             )
+            val status = formatHitStatus(resolved)
+            val result = DynamicCoverLookupResult(resolved, status)
             val ttlMs = minOf(qqSource.expireSeconds.toLong(), MAX_POSITIVE_TTL_SECONDS) * 1000L
-            synchronized(memoryCache) { memoryCache[key] = CacheEntry(resolved, now + ttlMs) }
-            Log.i(TAG, "命中 QQ 动态封面 aspect=${resolved.aspect} songMid=$cleanSongMid")
-            return@withContext resolved
+            synchronized(memoryCache) { memoryCache[key] = CacheEntry(result, now + ttlMs) }
+            Log.i(TAG, "命中 $status songMid=$cleanSongMid")
+            return@withContext result
         }
 
-        // 2. Apple Music 公开动态封面（mvod HLS）兜底：优先使用补全后的专辑名/歌名/歌手
-        val effectiveAlbumName = cleanAlbumName.ifBlank { qqResult.fetchedAlbumName }
-        val effectiveTitle = cleanTitle.ifBlank { qqResult.fetchedTitle }
-        val effectiveArtist = cleanArtist.ifBlank { qqResult.fetchedArtist }
-        val appleOutcome = fetchAppleMusicDynamicCover(
-            albumName = effectiveAlbumName,
-            songTitle = effectiveTitle,
-            artist = effectiveArtist,
-            preferSquare = preferSquare,
-        )
-        val ttlMs = when {
-            appleOutcome.resolved != null -> MAX_POSITIVE_TTL_SECONDS * 1000L
-            appleOutcome.hadNetworkError -> TRANSIENT_FAILURE_CACHE_TTL_MS
-            else -> NEGATIVE_CACHE_TTL_MS
+        // 3. 若原先 UI 未提供专辑名而曲库详情补出了新专辑名，用补全后的专辑名再试一次 Apple Music CN
+        val enrichedAlbum = qqResult.fetchedAlbumName.trim()
+        val enrichedTitle = effectiveTitle.ifBlank { qqResult.fetchedTitle.trim() }
+        val enrichedArtist = effectiveArtist.ifBlank { qqResult.fetchedArtist.trim() }
+        if (enrichedAlbum.isNotEmpty() && normalizeForMatch(enrichedAlbum) != normalizeForMatch(effectiveAlbumName)) {
+            val retryApple = fetchAppleMusicDynamicCover(
+                albumName = enrichedAlbum,
+                songTitle = enrichedTitle,
+                artist = enrichedArtist,
+                preferSquare = preferSquare,
+            )
+            if (retryApple.resolved != null) {
+                val status = formatHitStatus(retryApple.resolved)
+                val result = DynamicCoverLookupResult(retryApple.resolved, status)
+                synchronized(memoryCache) {
+                    memoryCache[key] = CacheEntry(result, now + MAX_POSITIVE_TTL_SECONDS * 1000L)
+                }
+                Log.i(TAG, "二次补全专辑名命中 $status album=$enrichedAlbum")
+                return@withContext result
+            }
         }
-        synchronized(memoryCache) { memoryCache[key] = CacheEntry(appleOutcome.resolved, now + ttlMs) }
-        if (appleOutcome.resolved != null) {
-            Log.i(TAG, "命中 Apple Music 动态封面 aspect=${appleOutcome.resolved.aspect} album=$effectiveAlbumName")
+
+        val missStatus = "静态封面（${appleOutcome.diagnosticNote} · 曲库无动图）"
+        val missResult = DynamicCoverLookupResult(null, missStatus)
+        val ttlMs = if (appleOutcome.hadNetworkError) TRANSIENT_FAILURE_CACHE_TTL_MS else NEGATIVE_CACHE_TTL_MS
+        synchronized(memoryCache) { memoryCache[key] = CacheEntry(missResult, now + ttlMs) }
+        Log.i(TAG, "未命中动态封面: $missStatus title=$effectiveTitle artist=$effectiveArtist")
+        missResult
+    }
+
+    private fun formatHitStatus(cover: ResolvedDynamicCover): String {
+        val providerLabel = when (cover.provider) {
+            "apple_cn" -> "Apple Music (CN)"
+            "apple_intl", "apple" -> "Apple Music (HK/US)"
+            else -> "曲库兜底"
         }
-        appleOutcome.resolved
+        val aspectLabel = when (cover.aspect) {
+            DynamicCoverAspect.PORTRAIT_3_4 -> "3:4 全宽沉浸"
+            DynamicCoverAspect.SQUARE_1_1 -> "1:1 唱片框"
+        }
+        return "$providerLabel · $aspectLabel"
     }
 
     private data class QqFetchOutcome(
@@ -713,6 +970,7 @@ class DynamicCoverProtocol @Inject constructor(
     private data class AppleFetchOutcome(
         val resolved: ResolvedDynamicCover?,
         val hadNetworkError: Boolean = false,
+        val diagnosticNote: String = "Apple 无动图",
     )
 
     /** 兼容旧调用签名：返回动态封面可播放 URI。 */
@@ -734,6 +992,7 @@ class DynamicCoverProtocol @Inject constructor(
         songMid: String,
         albumMid: String,
         preferSquare: Boolean,
+        prefetchedSongLookup: SongCoverLookup? = null,
     ): QqFetchOutcome {
         val candidates = ArrayList<DynamicCoverVid>(MAX_BATCH_VIDS)
         val seenVids = HashSet<String>()
@@ -743,7 +1002,7 @@ class DynamicCoverProtocol @Inject constructor(
         var fetchedArtist = ""
 
         if (songMid.isNotEmpty() && !songMid.startsWith("local_")) {
-            val lookup = fetchSongCoverMetadata(songMid)
+            val lookup = prefetchedSongLookup ?: fetchSongCoverMetadata(songMid)
             lookup.vids.forEach { if (seenVids.add(it.vid)) candidates.add(it) }
             if (effectiveAlbumMid.isEmpty() && lookup.albumMid.isNotEmpty()) {
                 effectiveAlbumMid = lookup.albumMid
@@ -786,72 +1045,29 @@ class DynamicCoverProtocol @Inject constructor(
         artist: String,
         preferSquare: Boolean,
     ): AppleFetchOutcome {
-        if (albumName.isBlank() && songTitle.isBlank()) return AppleFetchOutcome(null)
-        val primaryArtist = artist.split('/', ',', '、').firstOrNull().orEmpty().trim()
-        val primaryQuery = buildString {
-            append(albumName.ifBlank { songTitle })
-            if (primaryArtist.isNotBlank()) {
-                append(' ')
-                append(primaryArtist)
-            }
-        }.trim()
-        if (primaryQuery.isEmpty()) return AppleFetchOutcome(null)
-
-        val preferHk = CJK_CHAR_REGEX.containsMatchIn(primaryQuery)
-        val storefronts = if (preferHk) listOf("hk", "us") else listOf("us", "hk")
-        val entity = if (albumName.isNotBlank()) "album" else "song"
-
+        if (albumName.isBlank() && songTitle.isBlank()) {
+            return AppleFetchOutcome(null, diagnosticNote = "缺少歌名/专辑名")
+        }
+        val queryArtist = cleanQueryArtist(artist)
+        val triedAlbumIds = HashSet<String>()
         var hadNetworkError = false
-        val candidateUrls = LinkedHashSet<String>()
-        for (country in storefronts) {
-            val (urls, netErr) = searchAppleAlbumPageUrls(
-                term = primaryQuery,
-                entity = entity,
-                country = country,
-                albumName = albumName,
-                songTitle = songTitle,
-                artist = artist,
-            )
-            if (netErr) hadNetworkError = true
-            candidateUrls.addAll(urls)
-            if (candidateUrls.size >= 2) break
-        }
-        // 专辑名未命中时，用歌名 + 歌手补查单曲所属专辑页
-        if (candidateUrls.isEmpty() && albumName.isNotBlank() && songTitle.isNotBlank() && songTitle != albumName) {
-            val songQuery = "$songTitle $primaryArtist".trim()
-            val (urls, netErr) = searchAppleAlbumPageUrls(
-                term = songQuery,
-                entity = "song",
-                country = storefronts.first(),
-                albumName = albumName,
-                songTitle = songTitle,
-                artist = artist,
-            )
-            if (netErr) hadNetworkError = true
-            candidateUrls.addAll(urls)
-        }
-        if (candidateUrls.isEmpty()) return AppleFetchOutcome(null, hadNetworkError = hadNetworkError)
+        var inspectedPages = 0
 
-        for (albumPageUrl in candidateUrls.take(2)) {
-            val (html, netErr) = fetchApplePageHtmlWithCnFallback(albumPageUrl)
-            if (netErr) hadNetworkError = true
-            if (html.isNullOrBlank()) continue
-            val videos = parseAppleMusicEditorialVideos(html)
-            if (videos.isEmpty) continue
-
-            val picked = if (preferSquare) {
+        fun pickVideo(videos: AppleEditorialVideos, provider: String): ResolvedDynamicCover? {
+            if (videos.isEmpty) return null
+            return if (preferSquare) {
                 when {
                     videos.squareUrl != null -> ResolvedDynamicCover(
                         uri = videos.squareUrl,
                         aspect = DynamicCoverAspect.SQUARE_1_1,
                         isHls = true,
-                        provider = "apple",
+                        provider = provider,
                     )
                     videos.tallUrl != null -> ResolvedDynamicCover(
                         uri = videos.tallUrl,
                         aspect = DynamicCoverAspect.PORTRAIT_3_4,
                         isHls = true,
-                        provider = "apple",
+                        provider = provider,
                     )
                     else -> null
                 }
@@ -861,20 +1077,136 @@ class DynamicCoverProtocol @Inject constructor(
                         uri = videos.tallUrl,
                         aspect = DynamicCoverAspect.PORTRAIT_3_4,
                         isHls = true,
-                        provider = "apple",
+                        provider = provider,
                     )
                     videos.squareUrl != null -> ResolvedDynamicCover(
                         uri = videos.squareUrl,
                         aspect = DynamicCoverAspect.SQUARE_1_1,
                         isHls = true,
-                        provider = "apple",
+                        provider = provider,
                     )
                     else -> null
                 }
             }
-            if (picked != null) return AppleFetchOutcome(picked, hadNetworkError = false)
         }
-        return AppleFetchOutcome(null, hadNetworkError = hadNetworkError)
+
+        fun tryResolveFromUrls(urls: Collection<String>, cnFirst: Boolean, maxInspect: Int): ResolvedDynamicCover? {
+            var triedCount = 0
+            for (albumPageUrl in urls) {
+                if (triedCount >= maxInspect) break
+                val idKey = extractAppleAlbumIdKey(albumPageUrl)
+                if (!triedAlbumIds.add(idKey)) continue
+                triedCount++
+                inspectedPages++
+                val (html, usedCn, netErr) = if (cnFirst) {
+                    fetchApplePageHtmlCnFirst(albumPageUrl)
+                } else {
+                    val (h, err) = fetchApplePageHtml(albumPageUrl)
+                    Triple(h, albumPageUrl.contains("/cn/album/"), err)
+                }
+                if (netErr) hadNetworkError = true
+                if (html.isNullOrBlank()) continue
+                val videos = parseAppleMusicEditorialVideos(html)
+                pickVideo(videos, if (usedCn) "apple_cn" else "apple_intl")?.let { return it }
+            }
+            return null
+        }
+
+        // Phase 1：Apple Music 国区网页直搜（music.apple.com/cn/search，国内免代理直连）
+        val cnQueries = LinkedHashSet<String>()
+        if (songTitle.isNotBlank()) {
+            cnQueries.add("$songTitle $queryArtist".trim())
+        }
+        if (albumName.isNotBlank() && normalizeForMatch(albumName) != normalizeForMatch(songTitle)) {
+            cnQueries.add("$albumName $queryArtist".trim())
+        }
+        for (q in cnQueries) {
+            val (urls, netErr) = searchAppleMusicCnAlbumUrls(
+                term = q,
+                albumName = albumName,
+                songTitle = songTitle,
+                artist = artist,
+            )
+            if (netErr) hadNetworkError = true
+            if (urls.isNotEmpty()) {
+                tryResolveFromUrls(urls, cnFirst = false, maxInspect = 3)?.let {
+                    return AppleFetchOutcome(it, hadNetworkError = false)
+                }
+            }
+        }
+
+        // Phase 2：兜底 iTunes Search（hk/us 补全仅港台/欧美上架的曲目，并优先按 /cn/ 专辑页拉取）
+        val sampleText = "${albumName.ifBlank { songTitle }} $queryArtist".trim()
+        val preferHk = CJK_CHAR_REGEX.containsMatchIn(sampleText)
+        val storefronts = if (preferHk) listOf("hk", "us") else listOf("us", "hk")
+
+        if (songTitle.isNotBlank()) {
+            val songQuery = "$songTitle $queryArtist".trim()
+            val songUrls = LinkedHashSet<String>()
+            for (country in storefronts) {
+                val (urls, netErr) = searchAppleAlbumPageUrls(
+                    term = songQuery,
+                    entity = "song",
+                    country = country,
+                    albumName = albumName,
+                    songTitle = songTitle,
+                    artist = artist,
+                )
+                if (netErr) hadNetworkError = true
+                songUrls.addAll(urls)
+                if (songUrls.size >= 3) break
+            }
+            tryResolveFromUrls(songUrls, cnFirst = true, maxInspect = 3)?.let {
+                return AppleFetchOutcome(it, hadNetworkError = false)
+            }
+        }
+
+        if (albumName.isNotBlank() && normalizeForMatch(albumName) != normalizeForMatch(songTitle)) {
+            val albumQuery = "$albumName $queryArtist".trim()
+            val albumUrls = LinkedHashSet<String>()
+            for (country in storefronts) {
+                val (urls, netErr) = searchAppleAlbumPageUrls(
+                    term = albumQuery,
+                    entity = "album",
+                    country = country,
+                    albumName = albumName,
+                    songTitle = songTitle,
+                    artist = artist,
+                )
+                if (netErr) hadNetworkError = true
+                albumUrls.addAll(urls)
+                if (albumUrls.size >= 2) break
+            }
+            tryResolveFromUrls(albumUrls, cnFirst = true, maxInspect = 2)?.let {
+                return AppleFetchOutcome(it, hadNetworkError = false)
+            }
+        }
+
+        val note = when {
+            inspectedPages > 0 -> "Apple 核验 $inspectedPages 张专辑均无动图"
+            hadNetworkError -> "Apple 连接超时或不可达"
+            else -> "Apple 未匹配到专辑"
+        }
+        return AppleFetchOutcome(null, hadNetworkError = hadNetworkError, diagnosticNote = note)
+    }
+
+    private fun searchAppleMusicCnAlbumUrls(
+        term: String,
+        albumName: String,
+        songTitle: String,
+        artist: String,
+    ): Pair<List<String>, Boolean> {
+        val encoded = runCatching { URLEncoder.encode(term, "UTF-8") }.getOrNull() ?: return emptyList<String>() to false
+        val url = "https://music.apple.com/cn/search?term=$encoded"
+        val (html, netErr) = fetchApplePageHtml(url)
+        if (html.isNullOrBlank()) return emptyList<String>() to netErr
+        return parseAppleMusicCnSearchUrls(
+            html = html,
+            albumName = albumName,
+            songTitle = songTitle,
+            artist = artist,
+            maxResults = 3,
+        ) to false
     }
 
     private fun searchAppleAlbumPageUrls(
@@ -890,38 +1222,43 @@ class DynamicCoverProtocol @Inject constructor(
         return try {
             val req = Request.Builder()
                 .url(url)
-                .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36")
+                .header("User-Agent", APPLE_DESKTOP_UA)
                 .get()
                 .build()
             appleClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return emptyList<String>() to (resp.code >= 500 || resp.code == 429)
                 val raw = resp.body?.string().orEmpty()
                 if (raw.isBlank()) return emptyList<String>() to false
-                pickTopItunesAlbumUrls(JSONObject(raw), albumName, songTitle, artist, maxResults = 2) to false
+                pickTopItunesAlbumUrls(JSONObject(raw), albumName, songTitle, artist, maxResults = 3) to false
             }
         } catch (e: Exception) {
-            Log.d(TAG, "Apple Music 检索跳过 country=$country: ${e.message}")
+            Log.d(TAG, "iTunes 兜底检索跳过 country=$country: ${e.message}")
             emptyList<String>() to true
         }
     }
 
-    private fun fetchApplePageHtmlWithCnFallback(albumPageUrl: String): Pair<String?, Boolean> {
-        val (primaryHtml, primaryErr) = fetchApplePageHtml(albumPageUrl)
-        if (!primaryHtml.isNullOrBlank()) return primaryHtml to false
+    /** 优先走国区 `/cn/album/...` CDN（国内免代理快），若无内容再回退原始国际区页面。 */
+    private fun fetchApplePageHtmlCnFirst(albumPageUrl: String): Triple<String?, Boolean, Boolean> {
         val cnUrl = APPLE_STOREFRONT_REGEX.replace(albumPageUrl, "$1/cn$2")
         if (cnUrl != albumPageUrl && sanitizeAppleAlbumPageUrl(cnUrl) != null) {
             val (cnHtml, cnErr) = fetchApplePageHtml(cnUrl)
-            if (!cnHtml.isNullOrBlank()) return cnHtml to false
-            return null to (primaryErr || cnErr)
+            if (!cnHtml.isNullOrBlank() && parseAppleMusicEditorialVideos(cnHtml).isEmpty.not()) {
+                return Triple(cnHtml, true, false)
+            }
+            val (origHtml, origErr) = fetchApplePageHtml(albumPageUrl)
+            if (!origHtml.isNullOrBlank()) return Triple(origHtml, false, false)
+            return Triple(cnHtml, true, cnErr || origErr)
         }
-        return null to primaryErr
+        val (html, err) = fetchApplePageHtml(albumPageUrl)
+        return Triple(html, albumPageUrl.contains("/cn/album/"), err)
     }
 
     private fun fetchApplePageHtml(albumPageUrl: String): Pair<String?, Boolean> {
         return try {
             val req = Request.Builder()
                 .url(albumPageUrl)
-                .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36")
+                .header("User-Agent", APPLE_DESKTOP_UA)
+                .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
                 .get()
                 .build()
             appleClient.newCall(req).execute().use { resp ->
@@ -933,7 +1270,7 @@ class DynamicCoverProtocol @Inject constructor(
                 snapshot.readUtf8(size) to false
             }
         } catch (e: Exception) {
-            Log.d(TAG, "Apple Music 专辑页抓取跳过: ${e.message}")
+            Log.d(TAG, "Apple Music 页面抓取跳过 url=$albumPageUrl: ${e.message}")
             null to true
         }
     }

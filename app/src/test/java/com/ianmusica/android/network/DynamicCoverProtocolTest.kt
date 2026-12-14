@@ -318,4 +318,134 @@ class DynamicCoverProtocolTest {
             parsed.tallUrl,
         )
     }
+
+    @Test
+    fun `pickTopItunesAlbumUrls 单曲同名专辑反查时优先命中母专辑而非 Remix 或 Acoustic Single`() {
+        val songSearchJson = JSONObject(
+            """
+            {
+              "results": [
+                {
+                  "artistName": "Ed Sheeran",
+                  "collectionName": "Shape of You (Acoustic) - Single",
+                  "trackName": "Shape of You (Acoustic)",
+                  "collectionViewUrl": "https://music.apple.com/us/album/shape-of-you-acoustic/1202046656?i=1202046879"
+                },
+                {
+                  "artistName": "Ed Sheeran",
+                  "collectionName": "÷ (Deluxe)",
+                  "trackName": "Shape of You",
+                  "collectionViewUrl": "https://music.apple.com/us/album/shape-of-you/1193701079?i=1193701392"
+                }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val urls = DynamicCoverProtocol.pickTopItunesAlbumUrls(
+            searchJson = songSearchJson,
+            albumName = "Shape of You",
+            songTitle = "Shape of You",
+            artist = "Ed Sheeran",
+            maxResults = 2,
+        )
+        assertEquals(
+            "https://music.apple.com/us/album/shape-of-you/1193701079?i=1193701392",
+            urls.firstOrNull(),
+        )
+    }
+
+    @Test
+    fun `cleanQueryArtist 去除括号中文译名且仅保留主歌手`() {
+        assertEquals("Ed Sheeran", DynamicCoverProtocol.cleanQueryArtist("Ed Sheeran (艾德·希兰)"))
+        assertEquals("Coldplay", DynamicCoverProtocol.cleanQueryArtist("Coldplay（酷玩乐队） / BTS"))
+        assertEquals("G.E.M. 邓紫棋", DynamicCoverProtocol.cleanQueryArtist("G.E.M. 邓紫棋 / 周杰伦"))
+    }
+
+    @Test
+    fun `parseAppleMusicCnSearchUrls 从国区网页内嵌 JSON 精准召回母专辑并过滤衍生版与翻唱歌手`() {
+        val html = """
+            <html><body>
+            <script type="application/json" id="serialized-server-data">
+            [
+              {
+                "data": {
+                  "sections": [
+                    {
+                      "items": [
+                        {
+                          "title": "Shape of You (Acoustic) - Single",
+                          "subtitleLinks": [{"title": "专辑 · Ed Sheeran"}],
+                          "contentDescriptor": {"kind": "album", "url": "https://music.apple.com/cn/album/shape-of-you-acoustic-single/1202046656"}
+                        },
+                        {
+                          "title": "Shape of You",
+                          "subtitleLinks": [{"title": "歌曲 · Vitamin String Quartet"}],
+                          "contentDescriptor": {"kind": "song", "url": "https://music.apple.com/cn/album/shape-of-you/999999?i=999998"}
+                        },
+                        {
+                          "title": "Shape of You",
+                          "subtitleLinks": [{"title": "歌曲 · Ed Sheeran"}],
+                          "contentDescriptor": {"kind": "song", "url": "https://music.apple.com/cn/album/shape-of-you/1193701079?i=1193701392"}
+                        },
+                        {
+                          "title": "÷ (Deluxe)",
+                          "subtitleLinks": [{"title": "专辑 · Ed Sheeran"}],
+                          "contentDescriptor": {"kind": "album", "url": "https://music.apple.com/cn/album/deluxe/1193701079"}
+                        },
+                        {
+                          "title": "Shape of You (Live)",
+                          "subtitleLinks": [{"title": "歌曲 · Ed Sheeran"}],
+                          "contentDescriptor": {"kind": "song", "url": "https://music.apple.com/cn/album/shape-of-you-live/1784250923?i=1784251799"}
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+            </script>
+            </body></html>
+        """.trimIndent()
+        val urls = DynamicCoverProtocol.parseAppleMusicCnSearchUrls(
+            html = html,
+            albumName = "Shape of You",
+            songTitle = "Shape of You",
+            artist = "Ed Sheeran (艾德·希兰)",
+            maxResults = 3,
+        )
+        assertTrue("应过滤翻唱歌手", urls.none { it.contains("999999") })
+        assertEquals(
+            "母专辑 1193701079 应居首位并自动去掉 ?i= 参数",
+            "https://music.apple.com/cn/album/shape-of-you/1193701079",
+            urls.firstOrNull(),
+        )
+        assertEquals("同一专辑 ID 不应重复出现", 1, urls.count { it.contains("1193701079") })
+    }
+
+    @Test
+    fun `parseAppleMusicCnSearchUrls 同时保留 Viva La Vida 多版专辑供按序探测动图`() {
+        val html = """
+            <script type="application/json" id="serialized-server-data">
+            {"items":[
+              {"title":"Viva la Vida","subtitleLinks":[{"title":"歌曲 · Coldplay"}],
+               "contentDescriptor":{"kind":"song","url":"https://music.apple.com/cn/album/viva-la-vida/1122778377?i=1122778616"}},
+              {"title":"Viva La Vida or Death and All His Friends","subtitleLinks":[{"title":"专辑 · Coldplay"}],
+               "contentDescriptor":{"kind":"album","url":"https://music.apple.com/cn/album/viva-la-vida-or-death-and-all-his-friends/1122773394"}},
+              {"title":"Viva la Vida","subtitleLinks":[{"title":"歌曲 · Vitamin String Quartet"}],
+               "contentDescriptor":{"kind":"song","url":"https://music.apple.com/cn/album/viva-la-vida/292602821?i=292602829"}}
+            ]}
+            </script>
+        """.trimIndent()
+        val urls = DynamicCoverProtocol.parseAppleMusicCnSearchUrls(
+            html = html,
+            albumName = "Viva la Vida",
+            songTitle = "Viva La Vida",
+            artist = "Coldplay",
+            maxResults = 3,
+        )
+        assertEquals(2, urls.size)
+        assertTrue(urls.any { it.contains("1122773394") })
+        assertTrue(urls.any { it.contains("1122778377") })
+        assertTrue(urls.none { it.contains("292602821") })
+    }
 }

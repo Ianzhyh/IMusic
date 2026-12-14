@@ -514,6 +514,8 @@ fun SongInfoBottomSheet(
     onArtistClick: () -> Unit,
     /** 扩展资料：收藏数 / 制作人 / 标签，未加载完时为空。 */
     insight: com.ianmusica.android.domain.SongInsight? = null,
+    /** 当前动态封面来源/比例/异常诊断状态，非空时在信息分组展示并支持点击复制。 */
+    dynamicCoverStatus: String = "",
 ) {
     val sheetState = rememberGlasmioSheetState(skipPartiallyExpanded = true)
     val colors = LocalGlassColors.current
@@ -675,6 +677,16 @@ fun SongInfoBottomSheet(
                     showDisclosure = false,
                     onClick = { copyValue(qualityValue) },
                 )
+                if (dynamicCoverStatus.isNotBlank()) {
+                    GlasmioListRow(
+                        title = stringResource(R.string.song_info_dynamic_cover),
+                        subtitle = dynamicCoverStatus,
+                        leading = { SfIcon("sparkles", null, tint = colors.accent, size = 18.dp) },
+                        showTopSeparator = true,
+                        showDisclosure = false,
+                        onClick = { copyValue(dynamicCoverStatus) },
+                    )
+                }
                 if (uiState.durationMs > 0L) {
                     val durationText = TimeUtils.formatIntervalMs(uiState.durationMs)
                     GlasmioListRow(
