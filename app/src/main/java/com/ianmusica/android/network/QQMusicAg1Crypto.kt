@@ -81,12 +81,35 @@ internal object QQMusicAg1Crypto {
         return base64Encode(combined)
     }
 
+    private val INT_STRING_REGEX = Regex("^-?\\d+$")
+
+    /**
+     * 解码 `musics.fcg?encoding=ag-1` 的响应体并直接返回已解析的 [JSONObject]：
+     * - 先查首非空白字节是否为 `{`，避免在 XOR 掩码响应上白分配整包无效 UTF-8 字符串；
+     * - 单次 `JSONObject` 解析直接复用，消除上游校验与调用方的双倍整包解析开销。
+     */
+    fun decodeAg1ResponseJson(rawBytes: ByteArray): JSONObject? {
+        if (rawBytes.isEmpty()) return null
+        if (firstNonWhitespaceByte(rawBytes) == '{'.code.toByte()) {
+            val plain = runCatching { String(rawBytes, Charsets.UTF_8) }.getOrNull()
+            val plainObj = plain?.let(::parseValidMusicuJson)
+            if (plainObj != null) return plainObj
+        }
+        val unmasked = ByteArray(rawBytes.size) { i ->
+            (rawBytes[i].toInt() xor RESPONSE_MASK[i % RESPONSE_MASK.size].toInt()).toByte()
+        }
+        val decoded = runCatching { String(unmasked, Charsets.UTF_8) }.getOrNull() ?: return null
+        return parseValidMusicuJson(decoded)
+    }
+
     /** 解码 `musics.fcg?encoding=ag-1` 的响应体（优先尝试明文 JSON，失败后按 `RESPONSE_MASK` 逐字节异或解码）。 */
     fun decodeAg1Response(rawBytes: ByteArray): String? {
         if (rawBytes.isEmpty()) return null
-        val plain = runCatching { String(rawBytes, Charsets.UTF_8) }.getOrNull()
-        if (plain != null && isValidMusicuJson(plain)) {
-            return plain
+        if (firstNonWhitespaceByte(rawBytes) == '{'.code.toByte()) {
+            val plain = runCatching { String(rawBytes, Charsets.UTF_8) }.getOrNull()
+            if (plain != null && isValidMusicuJson(plain)) {
+                return plain
+            }
         }
         val unmasked = ByteArray(rawBytes.size) { i ->
             (rawBytes[i].toInt() xor RESPONSE_MASK[i % RESPONSE_MASK.size].toInt()).toByte()
@@ -95,26 +118,37 @@ internal object QQMusicAg1Crypto {
         return decoded.takeIf { isValidMusicuJson(it) }
     }
 
+    private fun firstNonWhitespaceByte(bytes: ByteArray): Byte? {
+        for (b in bytes) {
+            val c = b.toInt() and 0xFF
+            if (c != 0x20 && c != 0x09 && c != 0x0A && c != 0x0D) return b
+        }
+        return null
+    }
+
     /** 构造带时间戳与 `zzc` 签名的 `musics.fcg` 请求地址。 */
     fun buildSignedUrl(body: String, timestampMs: Long = System.currentTimeMillis()): String =
         "https://u.y.qq.com/cgi-bin/musics.fcg?_=$timestampMs&encoding=ag-1&sign=${sign(body)}"
 
     private fun randomNonce12(): ByteArray = ByteArray(12).also { secureRandom.nextBytes(it) }
 
-    internal fun isValidMusicuJson(text: String): Boolean {
+    internal fun parseValidMusicuJson(text: String): JSONObject? {
         val trimmed = text.trim()
-        if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return false
+        if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null
         return runCatching {
             val obj = JSONObject(trimmed)
-            if (!obj.has("code")) return@runCatching false
-            when (val raw = obj.opt("code")) {
+            if (!obj.has("code")) return@runCatching null
+            val validCode = when (val raw = obj.opt("code")) {
                 is Number -> true
-                is String -> raw.matches(Regex("^-?\\d+$"))
+                is String -> INT_STRING_REGEX.matches(raw)
                 null -> false
                 else -> false
             }
-        }.getOrDefault(false)
+            if (validCode) obj else null
+        }.getOrNull()
     }
+
+    internal fun isValidMusicuJson(text: String): Boolean = parseValidMusicuJson(text) != null
 
     internal fun base64Encode(data: ByteArray): String {
         val out = StringBuilder(((data.size + 2) / 3) * 4)

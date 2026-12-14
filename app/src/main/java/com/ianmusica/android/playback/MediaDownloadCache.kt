@@ -5,34 +5,137 @@ import android.util.Log
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.cache.Cache
-import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.CacheEvictor
+import androidx.media3.datasource.cache.CacheSpan
 import androidx.media3.datasource.cache.SimpleCache
+import com.ianmusica.android.data.AppPreferences
+import com.ianmusica.android.di.ApplicationScope
+import com.ianmusica.android.domain.AudioQuality
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import java.io.File
+import java.net.URI
+import java.security.MessageDigest
+import java.util.TreeSet
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * 媒体下载缓存：以 @Singleton 形式持有 SimpleCache，替代原本 companion object 中的静态可变状态。
- * 由 Hilt 注入 ApplicationContext 保证生命周期与进程一致。
+ * 可在运行时动态调整上限的 LRU 缓存淘汰器：
+ * 用户在设置页更改「在线音频缓存上限」（200MB / 512MB / 1GB / 2GB）时，
+ * 立即更新阈值并按最近最少使用顺序淘汰超限分片，无需重启应用或重建 SimpleCache。
+ */
+@UnstableApi
+internal class DynamicLruCacheEvictor(initialMaxBytes: Long) : CacheEvictor {
+
+    @Volatile
+    private var maxBytes: Long = initialMaxBytes.coerceAtLeast(MIN_CACHE_BYTES)
+
+    private val leastRecentlyUsed = TreeSet<CacheSpan> { lhs, rhs ->
+        val diff = lhs.lastTouchTimestamp - rhs.lastTouchTimestamp
+        if (diff == 0L) lhs.compareTo(rhs) else if (diff < 0L) -1 else 1
+    }
+    private var currentSize: Long = 0L
+
+    override fun requiresCacheSpanTouches(): Boolean = true
+
+    override fun onCacheInitialized() = Unit
+
+    @Synchronized
+    override fun onStartFile(cache: Cache, key: String, position: Long, length: Long) {
+        if (length != androidx.media3.common.C.LENGTH_UNSET.toLong()) {
+            evictCache(cache, length)
+        }
+    }
+
+    @Synchronized
+    override fun onSpanAdded(cache: Cache, span: CacheSpan) {
+        leastRecentlyUsed.add(span)
+        currentSize += span.length
+        evictCache(cache, 0L)
+    }
+
+    @Synchronized
+    override fun onSpanRemoved(cache: Cache, span: CacheSpan) {
+        if (leastRecentlyUsed.remove(span)) {
+            currentSize = (currentSize - span.length).coerceAtLeast(0L)
+        }
+    }
+
+    @Synchronized
+    override fun onSpanTouched(cache: Cache, oldSpan: CacheSpan, newSpan: CacheSpan) {
+        onSpanRemoved(cache, oldSpan)
+        onSpanAdded(cache, newSpan)
+    }
+
+    /** 运行时更新最大字节上限并立刻回收超出的旧分片。 */
+    @Synchronized
+    fun updateMaxBytes(newMaxBytes: Long, cache: Cache?) {
+        maxBytes = newMaxBytes.coerceAtLeast(MIN_CACHE_BYTES)
+        if (cache != null) {
+            evictCache(cache, 0L)
+        }
+    }
+
+    fun currentMaxBytes(): Long = maxBytes
+
+    private fun evictCache(cache: Cache, requiredSpace: Long) {
+        val limit = maxBytes
+        while (currentSize + requiredSpace > limit && leastRecentlyUsed.isNotEmpty()) {
+            val oldest = leastRecentlyUsed.first()
+            try {
+                cache.removeSpan(oldest)
+            } catch (_: Exception) {
+                // 防止单个坏 span 导致死循环
+                leastRecentlyUsed.remove(oldest)
+                currentSize = (currentSize - oldest.length).coerceAtLeast(0L)
+            }
+        }
+    }
+
+    companion object {
+        private const val MIN_CACHE_BYTES = 50L * 1024L * 1024L
+    }
+}
+
+/**
+ * 媒体下载缓存：以 @Singleton 形式持有 SimpleCache 与可动态调节上限的 [DynamicLruCacheEvictor]。
  *
- * 构造 SimpleCache 时若发生 IOException（磁盘满、权限问题）或
- * IllegalStateException（SQLite 损坏），异常会被捕获并使 cache 为 null，
- * 避免作为 @Singleton 构造失败导致整个依赖链崩溃、应用启动崩溃。
+ * - 默认上限 512MB，随 [AppPreferences.audioCacheLimitMbFlow] 实时调整；
+ * - 提供确定性 [buildCacheKey] 杜绝第三方解析 URL（如 `/audio.mp3?id=...`）的 `lastPathSegment` 碰撞串歌；
+ * - 提供按 `songmid` / `key` 精准清理损坏缓存的能力。
  */
 @UnstableApi
 @Singleton
 class MediaDownloadCache @Inject constructor(
-    @ApplicationContext private val context: Context
+    @ApplicationContext private val context: Context,
+    private val appPreferences: AppPreferences,
+    @ApplicationScope private val scope: CoroutineScope,
 ) {
+    private val evictor = DynamicLruCacheEvictor(
+        appPreferences.audioCacheLimitMbStateFlow.value.toLong() * MB_BYTES,
+    )
+
     val cache: SimpleCache? = createCacheSafely {
         val databaseProvider = StandaloneDatabaseProvider(context)
         val cacheDir = File(context.cacheDir, "media")
-        SimpleCache(
-            cacheDir,
-            LeastRecentlyUsedCacheEvictor(DISK_CACHE_SIZE_BYTES),
-            databaseProvider
-        )
+        SimpleCache(cacheDir, evictor, databaseProvider)
+    }
+
+    init {
+        scope.launch {
+            appPreferences.audioCacheLimitMbFlow.collect { limitMb ->
+                updateMaxSizeMb(limitMb)
+            }
+        }
+    }
+
+    /** 实时调整缓存上限（MB）并立刻淘汰超限分片。 */
+    fun updateMaxSizeMb(limitMb: Int) {
+        val bytes = limitMb.toLong().coerceAtLeast(50L) * MB_BYTES
+        runCatching { evictor.updateMaxBytes(bytes, cache) }
+            .onFailure { Log.w(TAG, "调整音频缓存上限失败: ${limitMb}MB", it) }
     }
 
     /** 当前缓存占用字节数。 */
@@ -43,24 +146,67 @@ class MediaDownloadCache @Inject constructor(
         0L
     }
 
-    /**
-     * 清空缓存内容，返回释放的字节数。
-     *
-     * **必须走 `Cache` 接口的 `removeResource`，不能直接删目录**：
-     * SimpleCache 内部有一个打开的 SQLite 索引（位于 `cacheDir/media`），
-     * 从文件系统层面 `deleteRecursively()` 会让索引指向已不存在的文件，
-     * 之后播放读缓存时就会报错，甚至把缓存状态搞坏。
-     */
+    /** 按歌曲 `songmid` 移除其对应的全部磁盘缓存分片（播放失败或坏链接重试前调用）。 */
+    fun evictBySongmid(songmid: String) {
+        val c = cache ?: return
+        if (songmid.isBlank()) return
+        runCatching {
+            val prefix = "song:$songmid:"
+            c.keys.toList()
+                .filter { it.startsWith(prefix) || it.contains(songmid) }
+                .forEach { key -> runCatching { c.removeResource(key) } }
+        }.onFailure { Log.w(TAG, "移除单曲缓存失败: $songmid", it) }
+    }
+
+    /** 清空缓存内容，返回释放的字节数。 */
     fun clearAll(): Long = clearCacheSafely(cache)
 
     companion object {
         private const val TAG = "MediaDownloadCache"
-        private const val DISK_CACHE_SIZE_BYTES = 200L * 1024 * 1024
+        private const val MB_BYTES = 1024L * 1024L
 
         /**
-         * 用 try-catch 包裹 SimpleCache 的创建过程，任何异常都返回 null 而非传播，
-         * 保证调用方不会因缓存初始化失败而崩溃。
+         * 为在线音频生成确定性、抗碰撞的磁盘缓存键：
+         * - 丢弃 QQ 每次变化的 `vkey` / `guid` / `uin` 查询参数，让同一曲目+同音质跨会话稳定命中；
+         * - 始终绑定 `songmid` 与识别到的音质档位（或规范化路径摘要），彻底杜绝第三方解析 URL
+         *   （如 `https://host/play?id=A` 与 `https://host/play?id=B`）因 `lastPathSegment` 相同而播放串歌。
          */
+        @JvmStatic
+        fun buildCacheKey(songmid: String, resolvedUrl: String): String {
+            val cleanMid = songmid.trim()
+            val quality = AudioQuality.fromStreamUrl(resolvedUrl)
+            val parsed = runCatching { URI(resolvedUrl) }.getOrNull()
+            val lastSeg = parsed?.path?.substringAfterLast('/').orEmpty()
+            if (cleanMid.isNotEmpty() && quality != null) {
+                return "song:$cleanMid:${quality.prefKey}"
+            }
+            if (cleanMid.isNotEmpty()) {
+                val ext = lastSeg.substringAfterLast('.', "").lowercase()
+                    .takeIf { it.length in 2..5 && it.all(Char::isLetterOrDigit) }
+                    ?: "bin"
+                val hostPathHash = shortHash("${parsed?.host.orEmpty()}/${parsed?.path.orEmpty()}")
+                return "song:$cleanMid:$ext:$hostPathHash"
+            }
+            // 无 songmid 兜底（不应发生在占位 URI 路径）：使用完整去参路径 + 摘要
+            return if (lastSeg.isNotBlank() && quality != null) {
+                lastSeg
+            } else {
+                "url:${shortHash(resolvedUrl)}"
+            }
+        }
+
+        private fun shortHash(text: String): String {
+            val bytes = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
+            val sb = StringBuilder(12)
+            for (i in 0 until 6) {
+                val b = bytes[i].toInt() and 0xFF
+                sb.append(HEX[b ushr 4]).append(HEX[b and 0x0F])
+            }
+            return sb.toString()
+        }
+
+        private const val HEX = "0123456789abcdef"
+
         internal fun createCacheSafely(factory: () -> SimpleCache): SimpleCache? {
             return try {
                 factory()
@@ -70,12 +216,6 @@ class MediaDownloadCache @Inject constructor(
             }
         }
 
-        /**
-         * 清空给定缓存，返回释放的字节数。
-         *
-         * 抽成静态函数是为了可测（可以直接喂一个 mock 的 [Cache]）。
-         * 单个 key 移除失败不影响其余 key —— 一个坏条目不该让整次清理中断。
-         */
         internal fun clearCacheSafely(cache: Cache?): Long {
             if (cache == null) return 0L
             return try {

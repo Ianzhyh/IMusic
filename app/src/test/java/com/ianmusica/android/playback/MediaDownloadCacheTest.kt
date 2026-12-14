@@ -85,4 +85,29 @@ class MediaDownloadCacheTest {
 
         assertEquals(0L, MediaDownloadCache.clearCacheSafely(cache))
     }
+
+    @Test
+    fun `buildCacheKey 忽略易过期查询参数且严格区分不同歌曲与不同音质前缀`() {
+        val urlV1 = "https://dl.stream.qqmusic.qq.com/F000001abc.flac?vkey=AAA&guid=111"
+        val urlV2 = "https://aqqmusic.tc.qq.com/F000001abc.flac?vkey=BBB&guid=222"
+        val urlMp3 = "https://dl.stream.qqmusic.qq.com/M500001abc.mp3?vkey=CCC"
+        val thirdPartyA = "https://third.cdn.example/play.mp3?token=1"
+        val thirdPartyB = "https://third.cdn.example/play.mp3?token=2"
+
+        // 同一首曲目、同一音质文件仅 vkey/CDN 域名变化时必须命中同一缓存键
+        assertEquals(
+            MediaDownloadCache.buildCacheKey("songA", urlV1),
+            MediaDownloadCache.buildCacheKey("songA", urlV2),
+        )
+        // 切换音质（FLAC → MP3）必须产出不同缓存键，避免读到旧音质缓存
+        org.junit.Assert.assertNotEquals(
+            MediaDownloadCache.buildCacheKey("songA", urlV1),
+            MediaDownloadCache.buildCacheKey("songA", urlMp3),
+        )
+        // 不同歌曲共用通用文件名 play.mp3 时绝不能串歌撞键
+        org.junit.Assert.assertNotEquals(
+            MediaDownloadCache.buildCacheKey("songA", thirdPartyA),
+            MediaDownloadCache.buildCacheKey("songB", thirdPartyB),
+        )
+    }
 }

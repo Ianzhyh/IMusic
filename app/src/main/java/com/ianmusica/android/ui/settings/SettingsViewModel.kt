@@ -212,8 +212,18 @@ class SettingsViewModel @Inject constructor(
     private val _storageUsage = MutableStateFlow(AppStorageUsage())
     val storageUsage: StateFlow<AppStorageUsage> = _storageUsage.asStateFlow()
 
+    val audioCacheLimitMb: StateFlow<Int> = appPreferences.audioCacheLimitMbStateFlow
+
     private val _isCleaningStorage = MutableStateFlow(false)
     val isCleaningStorage: StateFlow<Boolean> = _isCleaningStorage.asStateFlow()
+
+    fun saveAudioCacheLimitMb(limitMb: Int) {
+        viewModelScope.launch {
+            appPreferences.saveAudioCacheLimitMb(limitMb)
+            withContext(Dispatchers.IO) { mediaDownloadCache.updateMaxSizeMb(limitMb) }
+            _storageUsage.value = withContext(Dispatchers.IO) { measureStorageUsage() }
+        }
+    }
 
     init {
         refreshStorageUsage()

@@ -117,7 +117,25 @@ class MusicuClient @Inject constructor(
         }
     }
 
+    /** 播放取流专用快速通道（5s 连接 / 6s 读取），共享底层连接池且绕过首页 6 槽信号量防排队。 */
+    private val priorityPlainClient: OkHttpClient by lazy {
+        transport.okHttpClient.newBuilder()
+            .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+    }
+
     private fun clientFor(tier: TimeoutTier): OkHttpClient = clientsByTier[tier] ?: transport.okHttpClient
+
+    /**
+     * 播放高优先级明文请求：绕过全局首页/发现并发闸门，避免冷启动或切歌时被 11 路首页聚合阻塞。
+     */
+    suspend fun postPriority(
+        payload: JSONObject,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): JSONObject = withContext(Dispatchers.IO) {
+        executePlainOnce(payload, Channel.PLAIN, priorityPlainClient, extraHeaders)
+    }
 
     /**
      * 发送一次 CGI 请求并返回解析后的 JSON。
@@ -219,6 +237,7 @@ class MusicuClient @Inject constructor(
         // 这里只在它外面加重试、并发闸门与错误分级，不重复实现协议。
         if (channel == Channel.SIGNED) {
             return try {
+                val allowPlainFallback = tier != TimeoutTier.WRITE
                 val signedResult = if (tier == TimeoutTier.READ && extraHeaders.isEmpty()) {
                     transport.postSignedMusicu(payload)
                 } else {
@@ -226,6 +245,7 @@ class MusicuClient @Inject constructor(
                         payload = payload,
                         client = clientFor(tier),
                         extraHeaders = extraHeaders,
+                        allowPlainFallback = allowPlainFallback,
                     )
                 }
                 signedResult.also {
@@ -235,14 +255,23 @@ class MusicuClient @Inject constructor(
                 throw e
             } catch (e: MusicuException) {
                 throw e
+            } catch (e: HttpTransport.HttpStatusException) {
+                throw MusicuException(e.message ?: "HTTP ${e.statusCode}", channel, 1, statusCode = e.statusCode, cause = e)
             } catch (e: IOException) {
                 throw MusicuException("网络异常: ${e.message}", channel, 1, cause = e)
             } catch (e: Exception) {
                 throw MusicuException("签名通道失败: ${e.message}", channel, 1, cause = e)
             }
         }
-        val client = clientFor(tier)
+        return executePlainOnce(payload, channel, clientFor(tier), extraHeaders)
+    }
 
+    private fun executePlainOnce(
+        payload: JSONObject,
+        channel: Channel,
+        client: OkHttpClient,
+        extraHeaders: Map<String, String>,
+    ): JSONObject {
         val bodyStr = payload.toString()
         val request = Request.Builder()
             .url(MUSICU_URL)

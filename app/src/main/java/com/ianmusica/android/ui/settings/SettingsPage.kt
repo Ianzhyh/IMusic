@@ -263,6 +263,7 @@ fun SettingsPage(
         initialValue = com.ianmusica.android.domain.VendorIslandSettings(),
     )
     val storageUsage by viewModel.storageUsage.collectAsStateWithLifecycle()
+    val audioCacheLimitMb by viewModel.audioCacheLimitMb.collectAsStateWithLifecycle()
     val isCleaningStorage by viewModel.isCleaningStorage.collectAsStateWithLifecycle()
 
     var cookieInput by remember { mutableStateOf("") }
@@ -697,6 +698,26 @@ fun SettingsPage(
                             color = colors.secondaryContent,
                         )
                     },
+                )
+                val audioCacheLimitOptions = remember {
+                    listOf(
+                        200 to "200 MB",
+                        512 to "512 MB",
+                        1024 to "1 GB",
+                        2048 to "2 GB",
+                    )
+                }
+                val currentAudioCacheLimitLabel = audioCacheLimitOptions.firstOrNull { it.first == audioCacheLimitMb }?.second
+                    ?: "${audioCacheLimitMb} MB"
+                SettingsChoiceRow(
+                    title = stringResource(R.string.settings_storage_audio_cache_limit),
+                    description = stringResource(R.string.settings_storage_audio_cache_limit_desc),
+                    valueLabel = currentAudioCacheLimitLabel,
+                    options = audioCacheLimitOptions,
+                    current = audioCacheLimitMb,
+                    sfSymbol = "externaldrive",
+                    showTopSeparator = true,
+                    onSelect = { viewModel.saveAudioCacheLimitMb(it) },
                 )
                 GlasmioListRow(
                     title = stringResource(R.string.settings_storage_audio_cache),

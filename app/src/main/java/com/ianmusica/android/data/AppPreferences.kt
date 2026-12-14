@@ -15,6 +15,7 @@ import com.ianmusica.android.domain.toJson
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
 import kotlinx.coroutines.flow.StateFlow
@@ -53,6 +54,10 @@ class AppPreferences @Inject constructor(
         val VENDOR_ISLAND_SETTINGS = stringPreferencesKey("vendor_island_settings")
         val FLOATING_LYRICS_SETTINGS = stringPreferencesKey("floating_lyrics_settings")
         val LYRIC_CACHE_VERSION = androidx.datastore.preferences.core.intPreferencesKey("lyric_cache_version")
+        val AUDIO_CACHE_LIMIT_MB = androidx.datastore.preferences.core.intPreferencesKey("audio_cache_limit_mb")
+        val LAST_SYNCED_ACCOUNT_UIN = stringPreferencesKey("last_synced_account_uin")
+        const val DEFAULT_AUDIO_CACHE_LIMIT_MB = 512
+        val AUDIO_CACHE_LIMIT_PRESETS_MB = listOf(200, 512, 1024, 2048)
 
         /** 搜索历史反序列化用的泛型 Type，提前解析避免 R8 剥掉匿名 TypeToken 的泛型签名。 */
         private val SEARCH_HISTORY_TYPE: java.lang.reflect.Type =
@@ -79,9 +84,11 @@ class AppPreferences @Inject constructor(
      * 落盘前经 [CookieCipher]（Keystore AES-GCM）加密；历史明文值读取时透明兼容，
      * 下次 [saveCookie] 会自动升级成密文。
      */
-    val cookieFlow: Flow<String> = safeData.map { preferences ->
-        cookieCipher.decrypt(preferences[QQ_MUSIC_COOKIE] ?: "")
-    }
+    val cookieFlow: Flow<String> = safeData
+        .map { preferences -> preferences[QQ_MUSIC_COOKIE] ?: "" }
+        .distinctUntilChanged()
+        .map { stored -> cookieCipher.decrypt(stored) }
+        .distinctUntilChanged()
     
     val cookieStateFlow: StateFlow<String> = cookieFlow.stateIn(scope, SharingStarted.Eagerly, "")
 
@@ -92,9 +99,9 @@ class AppPreferences @Inject constructor(
         }
     }
 
-    val themeModeFlow: Flow<String> = safeData.map { preferences ->
-        preferences[THEME_MODE] ?: "system" // "system", "dark", "light"
-    }
+    val themeModeFlow: Flow<String> = safeData
+        .map { preferences -> preferences[THEME_MODE] ?: "system" }
+        .distinctUntilChanged()
 
     suspend fun saveThemeMode(mode: String) {
         dataStore.edit { preferences ->
@@ -102,9 +109,9 @@ class AppPreferences @Inject constructor(
         }
     }
 
-    val audioQualityFlow: Flow<String> = safeData.map { preferences ->
-        preferences[AUDIO_QUALITY] ?: "high"
-    }
+    val audioQualityFlow: Flow<String> = safeData
+        .map { preferences -> preferences[AUDIO_QUALITY] ?: "high" }
+        .distinctUntilChanged()
     
     val audioQualityStateFlow: StateFlow<String> = audioQualityFlow.stateIn(scope, SharingStarted.Eagerly, "high")
     
@@ -112,14 +119,9 @@ class AppPreferences @Inject constructor(
         dataStore.edit { preferences -> preferences[AUDIO_QUALITY] = quality }
     }
 
-
-
-
-
-    
-    val gaplessPlaybackFlow: Flow<Boolean> = safeData.map { preferences ->
-        preferences[GAPLESS_PLAYBACK] ?: true
-    }
+    val gaplessPlaybackFlow: Flow<Boolean> = safeData
+        .map { preferences -> preferences[GAPLESS_PLAYBACK] ?: true }
+        .distinctUntilChanged()
     suspend fun saveGaplessPlayback(enabled: Boolean) {
         dataStore.edit { preferences -> preferences[GAPLESS_PLAYBACK] = enabled }
     }
@@ -128,9 +130,9 @@ class AppPreferences @Inject constructor(
      * 背景流动速度倍率。0=静止，1=默认速度，2=两倍速。
      * 实际漂移周期 = 基础周期 / 速度。
      */
-    val bgDriftSpeedFlow: Flow<Float> = safeData.map { preferences ->
-        preferences[BG_DRIFT_SPEED] ?: 1f
-    }
+    val bgDriftSpeedFlow: Flow<Float> = safeData
+        .map { preferences -> preferences[BG_DRIFT_SPEED] ?: 1f }
+        .distinctUntilChanged()
 
     suspend fun saveBgDriftSpeed(speed: Float) {
         dataStore.edit { preferences -> preferences[BG_DRIFT_SPEED] = speed.coerceIn(0f, 2f) }
@@ -140,37 +142,37 @@ class AppPreferences @Inject constructor(
      * 背景色块饱和度/强度倍率。0=几乎无色（仅深灰），1=默认，1.5=浓郁。
      * 影响三个径向渐变的不透明度。
      */
-    val bgColorIntensityFlow: Flow<Float> = safeData.map { preferences ->
-        preferences[BG_COLOR_INTENSITY] ?: 1f
-    }
+    val bgColorIntensityFlow: Flow<Float> = safeData
+        .map { preferences -> preferences[BG_COLOR_INTENSITY] ?: 1f }
+        .distinctUntilChanged()
 
     suspend fun saveBgColorIntensity(intensity: Float) {
         dataStore.edit { preferences -> preferences[BG_COLOR_INTENSITY] = intensity.coerceIn(0f, 1.5f) }
     }
 
     /** 浮动圆球模式开关，默认 false */
-    val floatingOrbEnabledFlow: Flow<Boolean> = safeData.map { preferences ->
-        preferences[FLOATING_ORB_ENABLED] ?: false
-    }
+    val floatingOrbEnabledFlow: Flow<Boolean> = safeData
+        .map { preferences -> preferences[FLOATING_ORB_ENABLED] ?: false }
+        .distinctUntilChanged()
 
     suspend fun saveFloatingOrbEnabled(enabled: Boolean) {
         dataStore.edit { preferences -> preferences[FLOATING_ORB_ENABLED] = enabled }
     }
 
     /** 底部导航栏是否显示「设置」标签，默认 true；关闭后可从顶栏头像/更多菜单进入设置。 */
-    val showSettingsTabFlow: Flow<Boolean> = safeData.map { preferences ->
-        preferences[SHOW_SETTINGS_TAB] ?: true
-    }
+    val showSettingsTabFlow: Flow<Boolean> = safeData
+        .map { preferences -> preferences[SHOW_SETTINGS_TAB] ?: true }
+        .distinctUntilChanged()
 
     suspend fun saveShowSettingsTab(show: Boolean) {
         dataStore.edit { preferences -> preferences[SHOW_SETTINGS_TAB] = show }
     }
 
-    // 搜索历史（使用 JSON 序列化）
-    val searchHistoryFlow: Flow<List<String>> = safeData.map { preferences ->
-        val raw = preferences[SEARCH_HISTORY] ?: ""
-        deserializeSearchHistory(raw)
-    }
+    // 搜索历史（使用 JSON 序列化，仅原始键变更时反序列化）
+    val searchHistoryFlow: Flow<List<String>> = safeData
+        .map { preferences -> preferences[SEARCH_HISTORY] ?: "" }
+        .distinctUntilChanged()
+        .map { raw -> deserializeSearchHistory(raw) }
 
     suspend fun addSearchHistory(query: String) {
         if (query.isBlank()) return
@@ -209,10 +211,12 @@ class AppPreferences @Inject constructor(
         }
     }
 
-    // 首页可编辑布局（JSON，对齐桌面端 melodix-home-layout）
-    val homeLayoutFlow: Flow<com.ianmusica.android.domain.HomeLayout> = safeData.map { preferences ->
-        com.ianmusica.android.domain.parseHomeLayout(preferences[HOME_LAYOUT])
-    }
+    // 首页可编辑布局（JSON，仅原始键变化时反序列化）
+    val homeLayoutFlow: Flow<com.ianmusica.android.domain.HomeLayout> = safeData
+        .map { preferences -> preferences[HOME_LAYOUT] }
+        .distinctUntilChanged()
+        .map { raw -> com.ianmusica.android.domain.parseHomeLayout(raw) }
+        .distinctUntilChanged()
 
     val homeLayoutStateFlow: StateFlow<com.ianmusica.android.domain.HomeLayout> =
         homeLayoutFlow.stateIn(
@@ -228,9 +232,9 @@ class AppPreferences @Inject constructor(
     }
 
     // 自动电台 / 相似歌曲无限续播（默认开启：队列即将播完时后台静默预加载相似曲目）
-    val radioModeFlow: Flow<Boolean> = safeData.map { preferences ->
-        preferences[RADIO_MODE] ?: DEFAULT_RADIO_MODE
-    }
+    val radioModeFlow: Flow<Boolean> = safeData
+        .map { preferences -> preferences[RADIO_MODE] ?: DEFAULT_RADIO_MODE }
+        .distinctUntilChanged()
 
     val radioModeStateFlow: StateFlow<Boolean> =
         radioModeFlow.stateIn(scope, SharingStarted.Eagerly, DEFAULT_RADIO_MODE)
@@ -239,11 +243,12 @@ class AppPreferences @Inject constructor(
         dataStore.edit { preferences -> preferences[RADIO_MODE] = enabled }
     }
 
-    // 音效（均衡器 / 低音增强 / 声场 / 响度），JSON 存储
-    val audioEffectsFlow: Flow<com.ianmusica.android.domain.AudioEffectSettings> =
-        safeData.map { preferences ->
-            com.ianmusica.android.domain.parseAudioEffectSettings(preferences[AUDIO_EFFECTS])
-        }
+    // 音效（均衡器 / 低音增强 / 声场 / 响度），JSON 存储（仅变更时反序列化，杜绝 5s 级无效 Binder IPC）
+    val audioEffectsFlow: Flow<com.ianmusica.android.domain.AudioEffectSettings> = safeData
+        .map { preferences -> preferences[AUDIO_EFFECTS] }
+        .distinctUntilChanged()
+        .map { raw -> com.ianmusica.android.domain.parseAudioEffectSettings(raw) }
+        .distinctUntilChanged()
 
     val audioEffectsStateFlow: StateFlow<com.ianmusica.android.domain.AudioEffectSettings> =
         audioEffectsFlow.stateIn(
@@ -259,10 +264,11 @@ class AppPreferences @Inject constructor(
     }
 
     // 歌词外观（JSON，见 LyricSettings）
-    val lyricSettingsFlow: Flow<com.ianmusica.android.domain.LyricSettings> =
-        safeData.map { preferences ->
-            com.ianmusica.android.domain.LyricSettings.parse(preferences[LYRIC_SETTINGS])
-        }
+    val lyricSettingsFlow: Flow<com.ianmusica.android.domain.LyricSettings> = safeData
+        .map { preferences -> preferences[LYRIC_SETTINGS] }
+        .distinctUntilChanged()
+        .map { raw -> com.ianmusica.android.domain.LyricSettings.parse(raw) }
+        .distinctUntilChanged()
 
     val lyricSettingsStateFlow: StateFlow<com.ianmusica.android.domain.LyricSettings> =
         lyricSettingsFlow.stateIn(
@@ -281,9 +287,9 @@ class AppPreferences @Inject constructor(
      * 歌词翻译开关。与 [LyricSettings.showTranslation] 是同一份数据，
      * 播放器快捷开关和歌词外观设置里的开关必须读写这里，否则渲染链读到的值不会变。
      */
-    val showTranslationFlow: Flow<Boolean> = safeData.map { preferences ->
-        com.ianmusica.android.domain.LyricSettings.parse(preferences[LYRIC_SETTINGS]).showTranslation
-    }
+    val showTranslationFlow: Flow<Boolean> = lyricSettingsFlow
+        .map { it.showTranslation }
+        .distinctUntilChanged()
 
     suspend fun saveShowTranslation(enabled: Boolean) {
         dataStore.edit { preferences ->
@@ -294,9 +300,11 @@ class AppPreferences @Inject constructor(
     }
 
     // 播放器背景样式（默认流光网格 MESH；旧版选择过 dynamic_cover 的用户自动平滑回迁至 MESH，由独立开关控制动态封面）
-    val playerBackgroundStyleFlow: Flow<com.ianmusica.android.domain.PlayerBackgroundStyle> =
-        safeData.map { preferences ->
-            val parsed = preferences[PLAYER_BACKGROUND_STYLE]
+    val playerBackgroundStyleFlow: Flow<com.ianmusica.android.domain.PlayerBackgroundStyle> = safeData
+        .map { preferences -> preferences[PLAYER_BACKGROUND_STYLE] }
+        .distinctUntilChanged()
+        .map { raw ->
+            val parsed = raw
                 ?.let { com.ianmusica.android.domain.PlayerBackgroundStyle.fromKey(it) }
                 ?: com.ianmusica.android.domain.PlayerBackgroundStyle.MESH
             if (parsed == com.ianmusica.android.domain.PlayerBackgroundStyle.DYNAMIC_COVER) {
@@ -305,6 +313,7 @@ class AppPreferences @Inject constructor(
                 parsed
             }
         }
+        .distinctUntilChanged()
 
     val playerBackgroundStyleStateFlow: StateFlow<com.ianmusica.android.domain.PlayerBackgroundStyle> =
         playerBackgroundStyleFlow.stateIn(
@@ -322,9 +331,9 @@ class AppPreferences @Inject constructor(
     }
 
     // 动态歌曲封面开关（独立于播放器背景，默认开启，播放页封面与专辑详情页自适应生效）
-    val dynamicCoverEnabledFlow: Flow<Boolean> = safeData.map { preferences ->
-        preferences[DYNAMIC_COVER_ENABLED] ?: true
-    }
+    val dynamicCoverEnabledFlow: Flow<Boolean> = safeData
+        .map { preferences -> preferences[DYNAMIC_COVER_ENABLED] ?: true }
+        .distinctUntilChanged()
 
     val dynamicCoverEnabledStateFlow: StateFlow<Boolean> =
         dynamicCoverEnabledFlow.stateIn(scope, SharingStarted.Eagerly, true)
@@ -336,9 +345,9 @@ class AppPreferences @Inject constructor(
     }
 
     // 动态封面是否仅在 Wi-Fi / 非计量网络下加载（默认关闭，Wi-Fi 与 5G 蜂窝均可流畅生效；用户可随时手动开启省流）
-    val dynamicCoverWifiOnlyFlow: Flow<Boolean> = safeData.map { preferences ->
-        preferences[DYNAMIC_COVER_WIFI_ONLY] ?: false
-    }
+    val dynamicCoverWifiOnlyFlow: Flow<Boolean> = safeData
+        .map { preferences -> preferences[DYNAMIC_COVER_WIFI_ONLY] ?: false }
+        .distinctUntilChanged()
 
     val dynamicCoverWifiOnlyStateFlow: StateFlow<Boolean> =
         dynamicCoverWifiOnlyFlow.stateIn(scope, SharingStarted.Eagerly, false)
@@ -350,9 +359,9 @@ class AppPreferences @Inject constructor(
     }
 
     // 播放页静态封面是否采用全宽沉浸顶部羽化融合样式（默认关闭，开启后同 Apple Music 沉浸构图）
-    val playerFullBleedStaticCoverFlow: Flow<Boolean> = safeData.map { preferences ->
-        preferences[PLAYER_FULL_BLEED_STATIC_COVER] ?: false
-    }
+    val playerFullBleedStaticCoverFlow: Flow<Boolean> = safeData
+        .map { preferences -> preferences[PLAYER_FULL_BLEED_STATIC_COVER] ?: false }
+        .distinctUntilChanged()
 
     val playerFullBleedStaticCoverStateFlow: StateFlow<Boolean> =
         playerFullBleedStaticCoverFlow.stateIn(scope, SharingStarted.Eagerly, false)
@@ -364,10 +373,11 @@ class AppPreferences @Inject constructor(
     }
 
     // 全局玻璃材质（通透 / 默认 / 高斯模糊 / 实心）
-    val glassEffectModeFlow: Flow<com.ianmusica.android.domain.GlassEffectMode> =
-        safeData.map { preferences ->
-            com.ianmusica.android.domain.GlassEffectMode.fromKey(preferences[GLASS_EFFECT_MODE])
-        }
+    val glassEffectModeFlow: Flow<com.ianmusica.android.domain.GlassEffectMode> = safeData
+        .map { preferences -> preferences[GLASS_EFFECT_MODE] }
+        .distinctUntilChanged()
+        .map { com.ianmusica.android.domain.GlassEffectMode.fromKey(it) }
+        .distinctUntilChanged()
 
     val glassEffectModeStateFlow: StateFlow<com.ianmusica.android.domain.GlassEffectMode> =
         glassEffectModeFlow.stateIn(
@@ -383,10 +393,11 @@ class AppPreferences @Inject constructor(
     }
 
     // 各厂商岛适配（小米 / vivo / ColorOS / 魅族 / Android 16 Live Updates），JSON 存储
-    val vendorIslandSettingsFlow: Flow<com.ianmusica.android.domain.VendorIslandSettings> =
-        safeData.map { preferences ->
-            com.ianmusica.android.domain.VendorIslandSettings.parse(preferences[VENDOR_ISLAND_SETTINGS])
-        }
+    val vendorIslandSettingsFlow: Flow<com.ianmusica.android.domain.VendorIslandSettings> = safeData
+        .map { preferences -> preferences[VENDOR_ISLAND_SETTINGS] }
+        .distinctUntilChanged()
+        .map { com.ianmusica.android.domain.VendorIslandSettings.parse(it) }
+        .distinctUntilChanged()
 
     val vendorIslandSettingsStateFlow: StateFlow<com.ianmusica.android.domain.VendorIslandSettings> =
         vendorIslandSettingsFlow.stateIn(
@@ -402,10 +413,11 @@ class AppPreferences @Inject constructor(
     }
 
     // 独立悬浮窗桌面歌词配置（默认关闭，开启需系统悬浮窗权限）
-    val floatingLyricsSettingsFlow: Flow<com.ianmusica.android.domain.FloatingLyricsSettings> =
-        safeData.map { preferences ->
-            com.ianmusica.android.domain.FloatingLyricsSettings.parse(preferences[FLOATING_LYRICS_SETTINGS])
-        }
+    val floatingLyricsSettingsFlow: Flow<com.ianmusica.android.domain.FloatingLyricsSettings> = safeData
+        .map { preferences -> preferences[FLOATING_LYRICS_SETTINGS] }
+        .distinctUntilChanged()
+        .map { com.ianmusica.android.domain.FloatingLyricsSettings.parse(it) }
+        .distinctUntilChanged()
 
     val floatingLyricsSettingsStateFlow: StateFlow<com.ianmusica.android.domain.FloatingLyricsSettings> =
         floatingLyricsSettingsFlow.stateIn(
@@ -423,13 +435,48 @@ class AppPreferences @Inject constructor(
     }
 
     /** 歌词解析器缓存版本号：用于解析器升级后一次性自动清理历史截断缓存。 */
-    val lyricCacheVersionFlow: Flow<Int> = safeData.map { preferences ->
-        preferences[LYRIC_CACHE_VERSION] ?: 0
-    }
+    val lyricCacheVersionFlow: Flow<Int> = safeData
+        .map { preferences -> preferences[LYRIC_CACHE_VERSION] ?: 0 }
+        .distinctUntilChanged()
 
     suspend fun saveLyricCacheVersion(version: Int) {
         dataStore.edit { preferences ->
             preferences[LYRIC_CACHE_VERSION] = version
+        }
+    }
+
+    /** 在线音频磁盘缓存上限（MB，默认 512MB，设置页可实时切换 200/512/1024/2048MB 免重启生效）。 */
+    val audioCacheLimitMbFlow: Flow<Int> = safeData
+        .map { preferences ->
+            val saved = preferences[AUDIO_CACHE_LIMIT_MB] ?: DEFAULT_AUDIO_CACHE_LIMIT_MB
+            if (saved in AUDIO_CACHE_LIMIT_PRESETS_MB) saved else DEFAULT_AUDIO_CACHE_LIMIT_MB
+        }
+        .distinctUntilChanged()
+
+    val audioCacheLimitMbStateFlow: StateFlow<Int> =
+        audioCacheLimitMbFlow.stateIn(scope, SharingStarted.Eagerly, DEFAULT_AUDIO_CACHE_LIMIT_MB)
+
+    suspend fun saveAudioCacheLimitMb(limitMb: Int) {
+        val sanitized = if (limitMb in AUDIO_CACHE_LIMIT_PRESETS_MB) limitMb else DEFAULT_AUDIO_CACHE_LIMIT_MB
+        dataStore.edit { preferences ->
+            preferences[AUDIO_CACHE_LIMIT_MB] = sanitized
+        }
+    }
+
+    /**
+     * 最近一次成功与云端同步的账号 UIN（持久化落盘，退出登录与进程重启均不丢失）。
+     * 用于严格隔离跨账号待同步队列与本地收藏，杜绝账号 A 退出后登录账号 B 发生数据污染。
+     */
+    val lastSyncedAccountUinFlow: Flow<String> = safeData
+        .map { preferences -> preferences[LAST_SYNCED_ACCOUNT_UIN] ?: "" }
+        .distinctUntilChanged()
+
+    val lastSyncedAccountUinStateFlow: StateFlow<String> =
+        lastSyncedAccountUinFlow.stateIn(scope, SharingStarted.Eagerly, "")
+
+    suspend fun saveLastSyncedAccountUin(uin: String) {
+        dataStore.edit { preferences ->
+            preferences[LAST_SYNCED_ACCOUNT_UIN] = uin.trim()
         }
     }
 }

@@ -334,4 +334,48 @@ class StreamUrlCacheRepositoryTest {
         assertEquals(setOf("lossless", "master"), inserted.map { it.quality }.toSet())
         advanceUntilIdle()
     }
+
+    @Test
+    fun `getStreamUrl - 空串 mediaMid 与 null mediaMid 规范化为同一缓存键且命中 L1 零 Room 查询`() = runTest {
+        val dao = mockk<MusicDao>(relaxed = true)
+        val streamProtocol = mockk<StreamProtocol>(relaxed = true)
+        val prefs = mockk<AppPreferences>(relaxed = true)
+        every { prefs.audioQualityStateFlow } returns MutableStateFlow("high")
+        val repo = StreamUrlCacheRepository(dao, streamProtocol, prefs, this)
+
+        coEvery { dao.getStreamUrlCache("s_blank", "s_blank", "high") } returns null
+        coEvery { streamProtocol.getStreamUrl("s_blank", null) } returns
+            StreamResult("https://cdn.example/M500s_blank.mp3?vkey=1", AudioQuality.HIGH)
+
+        // 第一次传 mediaMid = ""（UI 常见情况）
+        val first = repo.getStreamUrl("s_blank", mediaMid = "")
+        // 第二次传 mediaMid = null（ExoPlayer 占位 URI 常见情况）——必须直接命中 L1 内存缓存
+        val second = repo.getStreamUrl("s_blank", mediaMid = null)
+
+        assertEquals("https://cdn.example/M500s_blank.mp3?vkey=1", first)
+        assertEquals(first, second)
+        coVerify(exactly = 1) { streamProtocol.getStreamUrl("s_blank", null) }
+        coVerify(exactly = 1) { dao.getStreamUrlCache("s_blank", "s_blank", "high") }
+        advanceUntilIdle()
+    }
+
+    @Test
+    fun `prefetchStreamUrl 写入缓存但不篡改当前正在播放曲目的 currentActualQuality`() = runTest {
+        val dao = mockk<MusicDao>(relaxed = true)
+        val streamProtocol = mockk<StreamProtocol>(relaxed = true)
+        val prefs = mockk<AppPreferences>(relaxed = true)
+        every { prefs.audioQualityStateFlow } returns MutableStateFlow("lossless")
+        val repo = StreamUrlCacheRepository(dao, streamProtocol, prefs, this)
+
+        coEvery { dao.getStreamUrlCache(any(), any(), any()) } returns null
+        coEvery { streamProtocol.getStreamUrl("next_song", null) } returns
+            StreamResult("https://cdn.example/C400next_song.m4a?vkey=2", AudioQuality.STANDARD)
+
+        assertEquals(AudioQuality.LOSSLESS, repo.currentActualQuality.value)
+        val prefetched = repo.prefetchStreamUrl("next_song", null)
+        assertEquals("https://cdn.example/C400next_song.m4a?vkey=2", prefetched)
+        // 预取下一首为标准音质时，不得覆盖当前曲目的无损音质状态
+        assertEquals(AudioQuality.LOSSLESS, repo.currentActualQuality.value)
+        advanceUntilIdle()
+    }
 }

@@ -832,6 +832,8 @@
     <string name="settings_storage_breakdown_title">空间明细与清理</string>
     <string name="settings_storage_downloads">离线下载歌曲</string>
     <string name="settings_storage_downloads_desc">共 %1$d 首离线曲目，轻点前往管理</string>
+    <string name="settings_storage_audio_cache_limit">在线音频缓存上限</string>
+    <string name="settings_storage_audio_cache_limit_desc">控制边听边存占用的磁盘上限，修改后即时生效</string>
     <string name="settings_storage_audio_cache">清理音频播放缓存</string>
     <string name="settings_storage_audio_cache_desc">释放边听边存的流媒体缓冲，不影响已下载歌曲</string>
     <string name="settings_storage_visual_cache">清理图片与动态封面缓存</string>
@@ -853,6 +855,15 @@
     <string name="floating_lyrics_style_desc">切换深邃液态磨砂胶囊或无框微光通透文字</string>
     <string name="floating_lyrics_style_frosted">磨砂胶囊</string>
     <string name="floating_lyrics_style_borderless">无框微光</string>
+    <string name="floating_lyrics_follow_theme_color">跟随歌曲主题色</string>
+    <string name="floating_lyrics_follow_theme_color_desc">开启后已唱歌词随封面主色动态变化，关闭可固定自定义颜色</string>
+    <string name="floating_lyrics_custom_color_title">自定义歌词颜色</string>
+    <string name="floating_lyrics_custom_color_desc">轻点预设色或拖动下方滑块自由调色</string>
+    <string name="floating_lyrics_custom_hue">色相调节</string>
+    <string name="floating_lyrics_custom_hue_desc">自由选择自定义歌词主色调</string>
+    <string name="floating_lyrics_custom_brightness">明度调节</string>
+    <string name="floating_lyrics_custom_brightness_desc">平衡浅色与深色壁纸下的对比清晰度</string>
+    <string name="floating_lyrics_color_picker_title">切换歌词颜色</string>
     <string name="floating_lyrics_show_translation">显示译文与下一句</string>
     <string name="floating_lyrics_show_translation_desc">有翻译时显示译文，无翻译时预告下一句歌词</string>
     <string name="floating_lyrics_font_size">桌面歌词字号</string>

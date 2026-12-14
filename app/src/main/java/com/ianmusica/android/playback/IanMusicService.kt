@@ -3,16 +3,23 @@ package com.ianmusica.android.playback
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.HeartRating
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.CacheDataSink
 import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
@@ -27,6 +34,8 @@ import com.ianmusica.android.R
 import com.ianmusica.android.data.repository.MusicRepository
 import com.ianmusica.android.data.repository.QQAccountRepository
 import com.ianmusica.android.domain.PlaylistItem
+import com.ianmusica.android.playback.vendor.VendorCapability
+import com.ianmusica.android.playback.vendor.VendorId
 import com.ianmusica.android.widget.WidgetState
 import com.ianmusica.android.widget.WidgetSync
 import dagger.hilt.android.AndroidEntryPoint
@@ -34,6 +43,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 
 @UnstableApi
@@ -52,6 +63,26 @@ class IanMusicService : MediaSessionService() {
     @Inject lateinit var qqAccountRepository: QQAccountRepository
     @Inject lateinit var vendorCoordinator: com.ianmusica.android.playback.vendor.VendorIslandCoordinator
     @Inject lateinit var floatingLyricsManager: com.ianmusica.android.playback.floating.FloatingLyricsManager
+    @Inject lateinit var nextTrackPreloader: NextTrackPreloader
+
+    /** 仅 vivo / iQOO 机型开启 vivo 锁屏音乐卡片元数据替换，避免其他机型切歌白跑 2 次 replaceMediaItem 与重下封面。 */
+    private val isVivoMusicCardDevice: Boolean by lazy {
+        VendorId.VIVO_MUSIC_CARD in VendorCapability.detect(
+            manufacturer = Build.MANUFACTURER,
+            brand = Build.BRAND,
+            sdkInt = Build.VERSION.SDK_INT,
+        )
+    }
+
+    /** 音频流专用 OkHttpClient（复用 HTTP/2 连接池 + 自动跨协议重定向，不向第三方 CDN 透传 QQ Cookie）。 */
+    private val audioOkHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
 
     private var mediaSession: MediaSession? = null
     private var exoPlayer: ExoPlayer? = null
@@ -95,45 +126,88 @@ class IanMusicService : MediaSessionService() {
          * 512KB 在「减少磁盘碎片」与「及时持久化」之间取平衡。
          */
         private const val CACHE_FRAGMENT_SIZE_BYTES = 512L * 1024L
+        private const val AUDIO_USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    }
+
+    /**
+     * 按 URI 协议分流的数据源：
+     * - 本地/已下载文件（`file://`、`content://`、`asset://`）直走 [localSource]，彻底绕过 `SimpleCache`，
+     *   避免 2 倍磁盘写入与挤占在线音频缓存；
+     * - 在线 HTTP(S) 流走 [onlineSource]（`CacheDataSource` + `OkHttpDataSource`）。
+     */
+    private class SchemeRoutingDataSource(
+        private val localSource: DataSource,
+        private val onlineSource: DataSource,
+    ) : DataSource {
+        private var activeSource: DataSource? = null
+
+        override fun addTransferListener(transferListener: TransferListener) {
+            localSource.addTransferListener(transferListener)
+            onlineSource.addTransferListener(transferListener)
+        }
+
+        override fun open(dataSpec: DataSpec): Long {
+            val target = if (MediaUriResolver.isLocalUri(dataSpec.uri.toString())) {
+                localSource
+            } else {
+                onlineSource
+            }
+            activeSource = target
+            return target.open(dataSpec)
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            return activeSource?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+        }
+
+        override fun getUri(): Uri? = activeSource?.uri
+
+        override fun getResponseHeaders(): Map<String, List<String>> =
+            activeSource?.responseHeaders ?: emptyMap()
+
+        override fun close() {
+            val s = activeSource
+            activeSource = null
+            s?.close()
+        }
     }
 
     override fun onCreate() {
         super.onCreate()
 
-        // 上游用 DefaultDataSource 而不是 DefaultHttpDataSource：
-        // 它是后者的严格超集——http(s) 仍走 DefaultHttpDataSource，
-        // 另外多了 file:// / content:// / asset:// 的支持，本地音乐才能播放。
-        val httpDataSourceFactory = DefaultHttpDataSource.Factory()
-        val dataSourceFactory = androidx.media3.datasource.DefaultDataSource.Factory(
-            this,
-            httpDataSourceFactory
-        )
+        // 在线音频走 OkHttpDataSource：复用 HTTP/2 连接池、原生支持 http↔https 跨协议重定向且不带 QQ Cookie
+        val httpDataSourceFactory = OkHttpDataSource.Factory(audioOkHttpClient)
+            .setUserAgent(AUDIO_USER_AGENT)
+        val localDataSourceFactory = DefaultDataSource.Factory(this, httpDataSourceFactory)
+
         // cache 为 null 时（缓存初始化失败）跳过 CacheDataSource，直接走上游，避免 NPE
-        val upstreamFactory = mediaDownloadCache.cache?.let { cache ->
+        val onlineCacheFactory: DataSource.Factory = mediaDownloadCache.cache?.let { cache ->
             CacheDataSource.Factory()
                 .setCache(cache)
-                // 显式指定 CacheDataSink：默认 sink 会把小于 512KB 的片段先攒在内存里，
-                // 短视频/高码率音频在 loader 被暂停时容易丢掉还没落盘的部分。
-                // 用 512KB 分片在「减少磁盘碎片」与「及时落盘」之间取平衡
-                // （对齐 MeiloX 的 CacheManager 做法）。
                 .setCacheWriteDataSinkFactory(
                     CacheDataSink.Factory()
                         .setCache(cache)
                         .setFragmentSize(CACHE_FRAGMENT_SIZE_BYTES)
                 )
-                .setUpstreamDataSourceFactory(dataSourceFactory)
-                // 显式 cache key：默认用完整 URL（含每次都变的 vkey 与 guid），
-                // 导致同一首歌每次播放都算不同 key，缓存永远命不中、白白占盘。
-                // 这里只取「文件名」部分（即 {prefix}{mediaMid}.{ext}），
-                // vkey 之类的查询参数一律丢弃，让同一歌曲+音质始终命中同一条缓存。
+                .setUpstreamDataSourceFactory(httpDataSourceFactory)
+                // 优先采用 ResolvingDataSource 注入的抗碰撞确定性键（song:<mid>:<quality>），
+                // 杜绝第三方解析 URL 因 lastPathSegment 相同导致播放串歌。
                 .setCacheKeyFactory { dataSpec ->
-                    val path = dataSpec.uri.lastPathSegment.orEmpty()
-                    if (path.isBlank()) dataSpec.uri.toString() else path
+                    dataSpec.key?.takeIf { it.isNotBlank() }
+                        ?: MediaDownloadCache.buildCacheKey("", dataSpec.uri.toString())
                 }
                 .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-        } ?: dataSourceFactory
+        } ?: httpDataSourceFactory
 
-        val resolvingDataSourceFactory = ResolvingDataSource.Factory(upstreamFactory) { dataSpec ->
+        val routingFactory = DataSource.Factory {
+            SchemeRoutingDataSource(
+                localSource = localDataSourceFactory.createDataSource(),
+                onlineSource = onlineCacheFactory.createDataSource(),
+            )
+        }
+
+        val resolvingDataSourceFactory = ResolvingDataSource.Factory(routingFactory) { dataSpec ->
             val uriStr = dataSpec.uri.toString()
             if (streamResolver.isPlaceholderUri(uriStr)) {
                 val songmid = streamResolver.extractSongmid(uriStr)
@@ -143,11 +217,29 @@ class IanMusicService : MediaSessionService() {
                         streamResolver.resolve(songmid, mediaMid)
                     }
                 } ?: throw java.io.IOException("无法解析流地址: $songmid")
-                dataSpec.withUri(android.net.Uri.parse(resolvedUrl))
+                val builder = dataSpec.buildUpon().setUri(Uri.parse(resolvedUrl))
+                if (!MediaUriResolver.isLocalUri(resolvedUrl)) {
+                    builder.setKey(MediaDownloadCache.buildCacheKey(songmid, resolvedUrl))
+                }
+                builder.build()
             } else {
                 dataSpec
             }
         }
+
+        // 极速起播缓冲策略：600ms 起播、1.5s 恢复、15s 回退缓冲（-5s 快退或小幅拖动秒回零重拉）
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 15_000,
+                /* maxBufferMs = */ 50_000,
+                /* bufferForPlaybackMs = */ 600,
+                /* bufferForPlaybackAfterRebufferMs = */ 1_500,
+            )
+            .setBackBuffer(
+                /* backBufferDurationMs = */ 15_000,
+                /* retainBackBufferFromKeyframe = */ false,
+            )
+            .build()
 
         val renderersFactory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
@@ -171,6 +263,7 @@ class IanMusicService : MediaSessionService() {
         }
 
         exoPlayer = ExoPlayer.Builder(this, renderersFactory)
+            .setLoadControl(loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(resolvingDataSourceFactory))
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -376,7 +469,7 @@ class IanMusicService : MediaSessionService() {
      * onMediaItemTransition，没有这个守卫就会无限替换下去。
      */
     private fun refreshVivoMusicCardMetadata() {
-        if (suppressVivoMetadataRefresh) return
+        if (!isVivoMusicCardDevice || suppressVivoMetadataRefresh) return
         val player = exoPlayer ?: return
         val item = player.currentMediaItem ?: return
         val liked = isCurrentTrackFavorite()
@@ -531,6 +624,8 @@ class IanMusicService : MediaSessionService() {
 
     override fun onDestroy() {
         // 先撤厂商通知再释放 session：adapter 清歌词要写 session extras
+        visualizerProcessor.setActive(false)
+        nextTrackPreloader.cancel()
         vendorCoordinator.stop()
         floatingLyricsManager.detach()
         serviceScope.cancel()

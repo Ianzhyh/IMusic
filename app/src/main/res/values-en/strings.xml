@@ -830,6 +830,8 @@
     <string name="settings_storage_breakdown_title">Breakdown &amp; Cleanup</string>
     <string name="settings_storage_downloads">Downloaded Songs</string>
     <string name="settings_storage_downloads_desc">%1$d offline tracks · tap to manage</string>
+    <string name="settings_storage_audio_cache_limit">Audio Cache Limit</string>
+    <string name="settings_storage_audio_cache_limit_desc">Max disk space for streamed audio buffers; applies immediately</string>
     <string name="settings_storage_audio_cache">Clear Audio Stream Cache</string>
     <string name="settings_storage_audio_cache_desc">Frees streamed audio buffers; keeps offline downloads</string>
     <string name="settings_storage_visual_cache">Clear Cover &amp; Video Cache</string>
@@ -851,6 +853,15 @@
     <string name="floating_lyrics_style_desc">Switch between smoked frosted capsule and borderless glowing text</string>
     <string name="floating_lyrics_style_frosted">Frosted Capsule</string>
     <string name="floating_lyrics_style_borderless">Borderless Glow</string>
+    <string name="floating_lyrics_follow_theme_color">Follow Song Theme Color</string>
+    <string name="floating_lyrics_follow_theme_color_desc">Adapt sung lyrics to album artwork, or turn off for a fixed custom color</string>
+    <string name="floating_lyrics_custom_color_title">Custom Lyrics Color</string>
+    <string name="floating_lyrics_custom_color_desc">Tap a curated swatch or fine-tune hue and brightness below</string>
+    <string name="floating_lyrics_custom_hue">Hue</string>
+    <string name="floating_lyrics_custom_hue_desc">Choose any accent color along the spectrum</string>
+    <string name="floating_lyrics_custom_brightness">Brightness</string>
+    <string name="floating_lyrics_custom_brightness_desc">Balance readability over light or dark wallpapers</string>
+    <string name="floating_lyrics_color_picker_title">Lyrics Color</string>
     <string name="floating_lyrics_show_translation">Show Translation &amp; Next Line</string>
     <string name="floating_lyrics_show_translation_desc">Displays translation when available, or previews the upcoming line</string>
     <string name="floating_lyrics_font_size">Floating Lyrics Size</string>
