@@ -4,16 +4,20 @@ import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.ianmusica.android.di.ApplicationScope
 import com.ianmusica.android.domain.PlaylistItem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import javax.inject.Inject
+import javax.inject.Named
 import javax.inject.Singleton
 
 data class PlaybackStateData(
@@ -46,9 +50,16 @@ data class PlaybackStateData(
  */
 @Singleton
 class PlaybackStateStore @Inject constructor(
-    private val dataStore: DataStore<Preferences>,
-    @ApplicationScope private val scope: CoroutineScope
+    @Named("playback_state") private val dataStore: DataStore<Preferences>,
+    private val legacySettingsDataStore: DataStore<Preferences>?,
+    @ApplicationScope private val scope: CoroutineScope,
 ) {
+    /** 供纯 JVM 单测使用的双参重载（不挂载旧 settings DataStore）。 */
+    internal constructor(
+        dataStore: DataStore<Preferences>,
+        scope: CoroutineScope,
+    ) : this(dataStore, null, scope)
+
     companion object {
         private const val TAG = "PlaybackStateStore"
         private val PLAYBACK_STATE = stringPreferencesKey("playback_state")
@@ -67,21 +78,45 @@ class PlaybackStateStore @Inject constructor(
         private const val ITEM_PLAY_COUNT = "playCount"
         private const val ITEM_ARTIST_ID = "artistId"
         private const val ITEM_ALBUM_NAME = "albumName"
+        private const val ITEM_ALBUM_ID = "albumId"
     }
 
-    val playbackStateFlow: Flow<PlaybackStateData?> = dataStore.data.map { preferences ->
-        val raw = preferences[PLAYBACK_STATE] ?: ""
-        val state = decode(raw)
-        // 一次性迁移：读到旧格式（分隔符 / 混淆 key）后立即用新 JSON 写回，
-        // 这样下个版本可以彻底删掉兼容分支。写回失败不影响本次读取。
-        if (state != null && raw.isNotBlank() && needsMigration(raw)) {
-            scope.launch {
-                runCatching { save(state.playlist, state.currentIndex, state.positionMs) }
-                    .onFailure { Log.w(TAG, "播放状态迁移写回失败", it) }
-            }
+    val playbackStateFlow: Flow<PlaybackStateData?> = dataStore.data
+        .catch { e ->
+            Log.e(TAG, "播放状态 DataStore 读取异常，降级为空状态", e)
+            emit(emptyPreferences())
         }
-        state
-    }
+        .map { preferences ->
+            val raw = preferences[PLAYBACK_STATE] ?: ""
+            if (raw.isNotBlank()) {
+                val state = decode(raw)
+                // 一次性迁移：读到旧格式（分隔符 / 混淆 key）后立即用新 JSON 写回
+                if (state != null && needsMigration(raw)) {
+                    scope.launch {
+                        runCatching { save(state.playlist, state.currentIndex, state.positionMs) }
+                            .onFailure { Log.w(TAG, "播放状态迁移写回失败", it) }
+                    }
+                }
+                return@map state
+            }
+            // 新库为空时尝试从历史共享 settings DataStore 一次性无感回读迁移
+            val legacyRaw = legacySettingsDataStore?.data
+                ?.catch { emit(emptyPreferences()) }
+                ?.firstOrNull()
+                ?.get(PLAYBACK_STATE)
+                .orEmpty()
+            if (legacyRaw.isBlank()) return@map null
+            val migrated = decode(legacyRaw)
+            if (migrated != null) {
+                scope.launch {
+                    runCatching {
+                        save(migrated.playlist, migrated.currentIndex, migrated.positionMs)
+                        legacySettingsDataStore?.edit { it.remove(PLAYBACK_STATE) }
+                    }.onFailure { Log.w(TAG, "旧播放状态迁移至独立存储失败", it) }
+                }
+            }
+            migrated
+        }
 
     /** 判断持久化内容是否仍是需要迁移的旧格式。 */
     internal fun needsMigration(raw: String): Boolean {
@@ -122,6 +157,7 @@ class PlaybackStateStore @Inject constructor(
                     put(ITEM_PLAY_COUNT, item.playCount)
                     put(ITEM_ARTIST_ID, item.artistId)
                     put(ITEM_ALBUM_NAME, item.albumName)
+                    if (item.albumId.isNotEmpty()) put(ITEM_ALBUM_ID, item.albumId)
                 }
             )
         }
@@ -187,6 +223,7 @@ class PlaybackStateStore @Inject constructor(
             playCount = obj.intOrNull(ITEM_PLAY_COUNT, "g") ?: 0,
             artistId = obj.stringOrNull(ITEM_ARTIST_ID, "h").orEmpty(),
             albumName = obj.stringOrNull(ITEM_ALBUM_NAME, "i").orEmpty(),
+            albumId = obj.stringOrNull(ITEM_ALBUM_ID, "j").orEmpty(),
         )
     }
 

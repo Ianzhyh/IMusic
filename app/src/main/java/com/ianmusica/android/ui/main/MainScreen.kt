@@ -2299,7 +2299,12 @@ fun MainScreen(
                             )
                         },
                         onSleepTimerClick = { showSleepTimerDialog = true },
-                        onQualityChange = { musicPlayerViewModel.reloadCurrentTrack() },
+                        onQualityChange = { quality ->
+                            musicPlayerViewModel.reloadCurrentTrack(
+                                maxQualityOverride = quality,
+                                bypassCache = true,
+                            )
+                        },
                         onCommentsClick = { showCommentSheet = true },
                         onSongInfoClick = { showSongInfoSheet = true },
                         onRelationsClick = { showRelationsSheet = true },

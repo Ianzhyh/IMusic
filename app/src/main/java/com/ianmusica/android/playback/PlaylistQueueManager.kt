@@ -30,6 +30,8 @@ class PlaylistQueueManager @Inject constructor(
     }
 
     fun playFromPlaylist(controller: MediaController, index: Int) {
+        if (index !in _playlist.value.indices) return
+        controller.prepare()
         controller.seekToDefaultPosition(index)
         controller.playWhenReady = true
     }

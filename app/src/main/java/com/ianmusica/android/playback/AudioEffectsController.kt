@@ -53,6 +53,7 @@ class AudioEffectsController @Inject constructor(
     private val _available = MutableStateFlow(true)
     val available: StateFlow<Boolean> = _available.asStateFlow()
 
+    private val lock = Any()
     private var bassBoost: BassBoost? = null
     private var virtualizer: Virtualizer? = null
     private var loudness: LoudnessEnhancer? = null
@@ -62,22 +63,34 @@ class AudioEffectsController @Inject constructor(
     init {
         scope.launch {
             appPreferences.audioEffectsFlow.collect { stored ->
-                _settings.value = stored
-                apply(stored)
+                synchronized(lock) {
+                    _settings.value = stored
+                    ensureBuiltIfNeededLocked(stored)
+                    applyLocked(stored)
+                }
             }
         }
     }
 
-    /** 绑定播放器 audio session。session 变化时会重建效果链。 */
+    /** 绑定播放器 audio session。session 变化时会重建效果链（仅当用户开启辅助音效时懒创建，避免空耗 AudioFlinger 槽位）。 */
     fun attach(newSessionId: Int) {
-        if (newSessionId <= 0 || newSessionId == sessionId) return
-        release()
-        sessionId = newSessionId
-        buildEffects()
-        apply(_settings.value)
+        synchronized(lock) {
+            if (newSessionId <= 0 || newSessionId == sessionId) return
+            releaseLocked()
+            sessionId = newSessionId
+            val current = _settings.value
+            ensureBuiltIfNeededLocked(current)
+            applyLocked(current)
+        }
     }
 
     fun release() {
+        synchronized(lock) {
+            releaseLocked()
+        }
+    }
+
+    private fun releaseLocked() {
         listOf(bassBoost, virtualizer, loudness).forEach { effect ->
             try {
                 effect?.enabled = false
@@ -94,37 +107,61 @@ class AudioEffectsController @Inject constructor(
 
     /** 更新并落盘。立即生效，避免连点滑条时等待 DataStore 回流。 */
     fun update(newSettings: AudioEffectSettings) {
-        _settings.value = newSettings
-        apply(newSettings)
+        synchronized(lock) {
+            _settings.value = newSettings
+            ensureBuiltIfNeededLocked(newSettings)
+            applyLocked(newSettings)
+        }
         scope.launch { appPreferences.saveAudioEffects(newSettings) }
     }
 
-    private fun buildEffects() {
-        bassBoost = try {
-            BassBoost(0, sessionId).takeIf { it.strengthSupported }
-        } catch (e: Exception) {
-            Log.w(TAG, "该设备不支持低音增强", e)
-            null
+    private fun needsAuxEffects(settings: AudioEffectSettings): Boolean =
+        settings.enabled && (settings.bassBoostPercent > 0 || settings.virtualizerPercent > 0 || settings.loudnessEnabled)
+
+    private fun ensureBuiltIfNeededLocked(settings: AudioEffectSettings) {
+        if (sessionId <= 0 || !needsAuxEffects(settings)) return
+        if (bassBoost == null && settings.bassBoostPercent > 0) {
+            bassBoost = try {
+                val effect = BassBoost(0, sessionId)
+                if (effect.strengthSupported) {
+                    effect
+                } else {
+                    effect.release()
+                    null
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "该设备不支持低音增强", e)
+                null
+            }
         }
 
-        virtualizer = try {
-            Virtualizer(0, sessionId).takeIf { it.strengthSupported }
-        } catch (e: Exception) {
-            Log.w(TAG, "该设备不支持声场扩展", e)
-            null
+        if (virtualizer == null && settings.virtualizerPercent > 0) {
+            virtualizer = try {
+                val effect = Virtualizer(0, sessionId)
+                if (effect.strengthSupported) {
+                    effect
+                } else {
+                    effect.release()
+                    null
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "该设备不支持声场扩展", e)
+                null
+            }
         }
 
-        loudness = try {
-            LoudnessEnhancer(sessionId)
-        } catch (e: Exception) {
-            Log.w(TAG, "该设备不支持响度增强", e)
-            null
+        if (loudness == null && settings.loudnessEnabled) {
+            loudness = try {
+                LoudnessEnhancer(sessionId)
+            } catch (e: Exception) {
+                Log.w(TAG, "该设备不支持响度增强", e)
+                null
+            }
         }
     }
 
     /** 把辅助效果设置应用到系统效果链（EQ 由软件 TenBandEqualizerProcessor 独占）。 */
-    private fun apply(settings: AudioEffectSettings) {
-
+    private fun applyLocked(settings: AudioEffectSettings) {
         try {
             bassBoost?.let { bb ->
                 bb.enabled = settings.enabled && settings.bassBoostPercent > 0

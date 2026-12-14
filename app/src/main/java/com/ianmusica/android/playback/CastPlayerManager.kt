@@ -13,9 +13,12 @@ import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailability
 import com.ianmusica.android.di.ApplicationScope
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -92,23 +95,37 @@ class CastPlayerManager @Inject constructor(
         val playWhenReady = currentPlayer.playWhenReady
 
         if (item != null) {
+            castJob?.cancel()
             castJob = scope.launch {
                 val uriStr = item.localConfiguration?.uri?.toString() ?: ""
                 val finalItem = if (streamResolver.isPlaceholderUri(uriStr)) {
                     val songmid = streamResolver.extractSongmid(uriStr)
-                    val streamUrl = streamResolver.resolve(songmid)
+                    val mediaMid = streamResolver.extractMediaMid(uriStr)
+                    val streamUrl = try {
+                        streamResolver.resolve(songmid, mediaMid)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Cast 解析流地址失败: $songmid", e)
+                        null
+                    }
                     if (streamUrl != null) {
                         item.buildUpon().setUri(streamUrl).build()
                     } else item
                 } else item
 
-                cast.setMediaItem(finalItem)
-                cast.seekTo(pos)
-                cast.playWhenReady = playWhenReady
-                cast.prepare()
+                // Media3 CastPlayer / ExoPlayer / MediaSession 必须在主线程操作，否则触发 verifyApplicationThread 闪退
+                withContext(Dispatchers.Main.immediate) {
+                    val activeSession = mediaSession ?: return@withContext
+                    val activeCast = castPlayer ?: return@withContext
+                    activeCast.setMediaItem(finalItem)
+                    activeCast.seekTo(pos)
+                    activeCast.playWhenReady = playWhenReady
+                    activeCast.prepare()
 
-                currentPlayer.pause()
-                session.player = cast
+                    currentPlayer.pause()
+                    activeSession.player = activeCast
+                }
             }
         } else {
             currentPlayer.pause()

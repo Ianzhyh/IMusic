@@ -26,6 +26,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -79,6 +80,7 @@ class MusicPlayerViewModelTest {
         appPreferences = mockk(relaxed = true)
         every { appPreferences.showTranslationFlow } returns flowOf(false)
         every { appPreferences.audioQualityFlow } returns flowOf("无损")
+        every { appPreferences.audioQualityStateFlow } returns MutableStateFlow("无损")
         every { appPreferences.bgDriftSpeedFlow } returns flowOf(1f)
         every { appPreferences.bgColorIntensityFlow } returns flowOf(1f)
         radioModeState.value = false
@@ -145,6 +147,8 @@ class MusicPlayerViewModelTest {
             mockk(relaxed = true),
             mockk(relaxed = true),
             com.ianmusica.android.network.LyricParser(),
+            mockk(relaxed = true),
+            mockk(relaxed = true),
             mockk(relaxed = true),
         )
 
@@ -323,11 +327,30 @@ class MusicPlayerViewModelTest {
         coEvery { streamUrlCacheRepository.getStreamUrl(any(), any()) } returns "https://cdn.example/x.mp3"
 
         viewModel.playSong("Song 1", "A1", "cover", "s1")
+        // 让第一首起播协程启动并完成；墙钟仍在 600ms 防连点窗口内，切不同 songmid 不得被拦截
+        runCurrent()
         viewModel.playSong("Song 2", "A2", "cover", "s2")
         advanceUntilIdle()
 
         io.mockk.coVerify(exactly = 1) { musicRepository.incrementPlayCount("s1") }
         io.mockk.coVerify(exactly = 1) { musicRepository.incrementPlayCount("s2") }
+    }
+
+    @Test
+    fun `快速连切两首歌时取消上一首未完成的取流任务避免反向覆盖`() = runTest(testDispatcher) {
+        coEvery { streamUrlCacheRepository.getStreamUrl("s1", any()) } coAnswers {
+            kotlinx.coroutines.delay(500)
+            "https://cdn.example/s1.mp3"
+        }
+        coEvery { streamUrlCacheRepository.getStreamUrl("s2", any()) } returns "https://cdn.example/s2.mp3"
+
+        viewModel.playSong("Song 1", "A1", "cover", "s1")
+        viewModel.playSong("Song 2", "A2", "cover", "s2")
+        advanceUntilIdle()
+
+        io.mockk.coVerify(exactly = 0) { musicRepository.incrementPlayCount("s1") }
+        io.mockk.coVerify(exactly = 1) { musicRepository.incrementPlayCount("s2") }
+        assertEquals("s2", queueManager.playlist.value.singleOrNull()?.songmid)
     }
 
     @Test
@@ -377,6 +400,8 @@ class MusicPlayerViewModelTest {
             mockk(relaxed = true),
             mockk(relaxed = true),
             com.ianmusica.android.network.LyricParser(),
+            mockk(relaxed = true),
+            mockk(relaxed = true),
             mockk(relaxed = true),
         )
         val uiStateField = MusicPlayerViewModel::class.java.getDeclaredField("_uiState").apply { isAccessible = true }

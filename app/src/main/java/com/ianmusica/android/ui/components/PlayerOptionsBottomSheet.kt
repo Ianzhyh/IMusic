@@ -68,7 +68,7 @@ fun PlayerOptionsBottomSheet(
     onDismiss: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onSleepTimerClick: () -> Unit,
-    onQualityChange: () -> Unit,
+    onQualityChange: (AudioQuality) -> Unit,
     onCommentsClick: () -> Unit = {},
     onSongInfoClick: () -> Unit = {},
     onRelationsClick: () -> Unit = {},
@@ -487,7 +487,7 @@ fun PlayerOptionsBottomSheet(
                                         close()
                                         coroutineScope.launch {
                                             appPreferences.saveAudioQuality(quality.prefKey)
-                                            onQualityChange()
+                                            onQualityChange(quality)
                                         }
                                     },
                                 )

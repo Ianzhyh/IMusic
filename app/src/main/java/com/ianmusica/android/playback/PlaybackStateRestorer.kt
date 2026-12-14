@@ -36,15 +36,17 @@ class PlaybackStateRestorer @Inject constructor(
         onPositionRestored: (Long) -> Unit
     ): Boolean {
         if (state.playlist.isEmpty()) return false
+        val targetIndex = state.currentIndex.coerceIn(0, state.playlist.lastIndex)
+        val targetPos = state.positionMs.coerceAtLeast(0L)
         onPlaylistRestored(state.playlist)
-        onPositionRestored(state.positionMs)
-        player.setMediaItems(state.playlist.map { it.toMediaItem() })
+        onPositionRestored(targetPos)
+        // 直接带 startIndex 与 startPositionMs 一次性设置队列，杜绝先对第 0 首发起无效网络解析再 seek 的浪费
+        player.setMediaItems(
+            state.playlist.map { it.toMediaItem() },
+            targetIndex,
+            targetPos,
+        )
         player.prepare()
-        if (state.positionMs > 0) {
-            player.seekTo(state.currentIndex, state.positionMs)
-        } else {
-            player.seekToDefaultPosition(state.currentIndex)
-        }
         return true
     }
 

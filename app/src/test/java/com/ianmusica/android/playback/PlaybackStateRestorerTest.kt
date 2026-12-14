@@ -80,6 +80,7 @@ class PlaybackStateRestorerTest {
         assertFalse(result)
         assertFalse(playlistCallbackCalled)
         assertFalse(positionCallbackCalled)
+        verify(exactly = 0) { player.setMediaItems(any(), any<Int>(), any<Long>()) }
         verify(exactly = 0) { player.setMediaItems(any()) }
         verify(exactly = 0) { player.prepare() }
         verify(exactly = 0) { player.seekTo(any(), any()) }
@@ -87,7 +88,7 @@ class PlaybackStateRestorerTest {
     }
 
     @Test
-    fun `applyTo - positionMs 大于 0 时调用 seekTo`() {
+    fun `applyTo - positionMs 大于 0 时通过单次 setMediaItems 直达目标曲目与进度`() {
         val store = mockk<PlaybackStateStore>()
         val restorer = PlaybackStateRestorer(store)
         val player = mockk<Player>(relaxed = true)
@@ -102,12 +103,12 @@ class PlaybackStateRestorerTest {
         )
 
         assertTrue(result)
-        verify { player.seekTo(1, 12345L) }
-        verify(exactly = 0) { player.seekToDefaultPosition(any()) }
+        verify(exactly = 1) { player.setMediaItems(match { it.size == 3 }, 1, 12345L) }
+        verify(exactly = 1) { player.prepare() }
     }
 
     @Test
-    fun `applyTo - positionMs 等于 0 时调用 seekToDefaultPosition`() {
+    fun `applyTo - positionMs 等于 0 时通过单次 setMediaItems 直达目标曲目起点`() {
         val store = mockk<PlaybackStateStore>()
         val restorer = PlaybackStateRestorer(store)
         val player = mockk<Player>(relaxed = true)
@@ -122,8 +123,8 @@ class PlaybackStateRestorerTest {
         )
 
         assertTrue(result)
-        verify { player.seekToDefaultPosition(2) }
-        verify(exactly = 0) { player.seekTo(any(), any()) }
+        verify(exactly = 1) { player.setMediaItems(match { it.size == 3 }, 2, 0L) }
+        verify(exactly = 1) { player.prepare() }
     }
 
     @Test
@@ -164,7 +165,7 @@ class PlaybackStateRestorerTest {
             onPositionRestored = {}
         )
 
-        verify(exactly = 1) { player.setMediaItems(any()) }
+        verify(exactly = 1) { player.setMediaItems(any(), 0, 0L) }
         verify(exactly = 1) { player.prepare() }
     }
 
@@ -187,7 +188,7 @@ class PlaybackStateRestorerTest {
         verify {
             player.setMediaItems(match {
                 it.size == 4
-            })
+            }, 0, 0L)
         }
     }
 
@@ -221,7 +222,7 @@ class PlaybackStateRestorerTest {
         assertNotEquals(expiredUrl, uri)
         assertTrue(uri.startsWith(PlaybackConstants.PLACEHOLDER_URI_SCHEME))
 
-        verify(exactly = 1) { player.setMediaItems(any()) }
+        verify(exactly = 1) { player.setMediaItems(any(), 0, 0L) }
         verify(exactly = 1) { player.prepare() }
     }
 

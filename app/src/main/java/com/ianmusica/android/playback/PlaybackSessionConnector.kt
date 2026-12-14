@@ -3,14 +3,15 @@ package com.ianmusica.android.playback
 import android.content.ComponentName
 import android.content.Context
 import android.util.Log
+import androidx.core.content.ContextCompat
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
-import com.google.common.util.concurrent.MoreExecutors
 import com.ianmusica.android.di.ApplicationScope
 import com.ianmusica.android.domain.PlaylistItem
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -20,6 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.abs
 
 /**
  * 统一管理 MediaController 会话生命周期：
@@ -41,46 +43,48 @@ class PlaybackSessionConnector @Inject constructor(
     companion object {
         private const val TAG = "PlaybackSessionConnector"
         private const val PLAYBACK_STATE_SAVE_INTERVAL_MS = 5000L
+        /** 同一曲目进度变化小于 10 秒时不触发定时落盘（暂停/切歌/退出时由显式 saveState 立即保存）。 */
+        private const val MIN_POSITION_DELTA_FOR_PERIODIC_SAVE_MS = 10_000L
     }
 
     private var mediaController: MediaController? = null
     private var saveJob: Job? = null
+    @Volatile
+    private var isConnecting: Boolean = false
 
-    /**
-     * 连接到 MediaSession。若已连接则直接返回。
-     *
-     * @param onConnected controller 就绪时回调（调用方应在此注册 listener、启动 positionTracker）
-     * @param onPlaylistRestored 恢复播放列表时回调（调用方应更新内部 _playlist）
-     * @param onPositionRestored 恢复播放进度时回调（调用方应更新 positionTracker）
-     * @param onStateChanged 恢复成功后回调（调用方应同步 UI 状态）
-     * @param stateProvider 定时保存时调用，返回当前需要持久化的状态；返回 null 表示本次跳过
-     */
     fun connect(
         onConnected: (MediaController) -> Unit,
         onPlaylistRestored: (List<PlaylistItem>) -> Unit,
         onPositionRestored: (Long) -> Unit,
         onStateChanged: () -> Unit,
-        stateProvider: () -> PlaybackStateData?
+        stateProvider: () -> PlaybackStateData?,
+        shouldRestore: () -> Boolean = { true },
+        onConnectFailed: () -> Unit = {},
     ) {
-        if (mediaController != null) return
+        if (mediaController != null || isConnecting) return
+        isConnecting = true
         val sessionToken = SessionToken(context, ComponentName(context, IanMusicService::class.java))
         val future = MediaController.Builder(context, sessionToken).buildAsync()
         future.addListener({
-            // future.get() 在 MediaController 绑定失败时会抛 ExecutionException，
-            // 用 try-catch 保护避免应用崩溃，mediaController 保持 null。
+            isConnecting = false
             val controller = try {
                 future.get()
             } catch (e: Exception) {
                 Log.e(TAG, "MediaController buildAsync failed", e)
+                onConnectFailed()
                 return@addListener
             }
             mediaController = controller
             onConnected(controller)
             onStateChanged()
             scope.launch {
-                val state = stateRestorer.restore() ?: return@launch
+                val state = runCatching { stateRestorer.restore() }.getOrNull() ?: return@launch
                 val player = mediaController ?: return@launch
                 withContext(Dispatchers.Main) {
+                    // 若后台 Service 已在播放，或用户冷启动刚点歌，绝不用历史快照覆盖正在播放的内容！
+                    if (player.mediaItemCount > 0 || player.isPlaying || !shouldRestore()) {
+                        return@withContext
+                    }
                     val applied = stateRestorer.applyTo(
                         player = player,
                         state = state,
@@ -93,7 +97,7 @@ class PlaybackSessionConnector @Inject constructor(
                 }
             }
             startSaveTimer(stateProvider)
-        }, MoreExecutors.directExecutor())
+        }, ContextCompat.getMainExecutor(context))
     }
 
     private fun startSaveTimer(stateProvider: () -> PlaybackStateData?) {
@@ -103,9 +107,21 @@ class PlaybackSessionConnector @Inject constructor(
             while (isActive) {
                 delay(PLAYBACK_STATE_SAVE_INTERVAL_MS)
                 val state = stateProvider() ?: continue
-                if (state != lastSaved && state.playlist.isNotEmpty()) {
-                    playbackStateStore.save(state.playlist, state.currentIndex, state.positionMs)
-                    lastSaved = state
+                if (state.playlist.isEmpty()) continue
+                val prev = lastSaved
+                val changedSignificantly = prev == null ||
+                    prev.currentIndex != state.currentIndex ||
+                    prev.playlist != state.playlist ||
+                    abs(state.positionMs - prev.positionMs) >= MIN_POSITION_DELTA_FOR_PERIODIC_SAVE_MS
+                if (changedSignificantly) {
+                    try {
+                        playbackStateStore.save(state.playlist, state.currentIndex, state.positionMs)
+                        lastSaved = state
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "定时持久化播放状态失败", e)
+                    }
                 }
             }
         }
@@ -116,7 +132,8 @@ class PlaybackSessionConnector @Inject constructor(
      */
     fun saveState(playlist: List<PlaylistItem>, currentIndex: Int, positionMs: Long) {
         scope.launch {
-            playbackStateStore.save(playlist, currentIndex, positionMs)
+            runCatching { playbackStateStore.save(playlist, currentIndex, positionMs) }
+                .onFailure { Log.w(TAG, "保存播放状态失败", it) }
         }
     }
 
@@ -124,6 +141,7 @@ class PlaybackSessionConnector @Inject constructor(
      * 释放 MediaController 和定时器。调用方应在 onCleared 中调用。
      */
     fun release(listener: Player.Listener) {
+        isConnecting = false
         saveJob?.cancel()
         saveJob = null
         mediaController?.removeListener(listener)

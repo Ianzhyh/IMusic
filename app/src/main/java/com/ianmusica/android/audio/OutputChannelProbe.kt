@@ -1,10 +1,12 @@
 package com.ianmusica.android.audio
 
 import android.content.Context
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -40,6 +42,8 @@ class OutputChannelProbe @Inject constructor(
     @Volatile
     private var cached: Int? = null
 
+    private val callbackRegistered = AtomicBoolean(false)
+
     /**
      * 当前输出设备的最大声道数。
      *
@@ -59,12 +63,32 @@ class OutputChannelProbe @Inject constructor(
         cached = null
     }
 
+    private fun ensureDeviceCallbackRegistered(am: AudioManager) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        if (!callbackRegistered.compareAndSet(false, true)) return
+        runCatching {
+            am.registerAudioDeviceCallback(
+                object : AudioDeviceCallback() {
+                    override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                        invalidate()
+                    }
+
+                    override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                        invalidate()
+                    }
+                },
+                null,
+            )
+        }
+    }
+
     private fun probe(): Int {
         val ctx = context ?: return DEFAULT_CHANNELS
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             ?: return DEFAULT_CHANNELS
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return DEFAULT_CHANNELS
 
+        ensureDeviceCallbackRegistered(am)
         val devices = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
         if (devices.isEmpty()) return DEFAULT_CHANNELS
 

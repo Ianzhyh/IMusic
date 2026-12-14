@@ -25,22 +25,36 @@ class IanMusicForwardingPlayer(
     }
 
     override fun hasNextMediaItem(): Boolean {
-        return super.hasNextMediaItem() || repeatMode != Player.REPEAT_MODE_OFF
+        return super.hasNextMediaItem() || (mediaItemCount > 0 && repeatMode != Player.REPEAT_MODE_OFF)
     }
 
     override fun hasPreviousMediaItem(): Boolean {
-        return super.hasPreviousMediaItem() || repeatMode != Player.REPEAT_MODE_OFF
+        return super.hasPreviousMediaItem() || (mediaItemCount > 0 && repeatMode != Player.REPEAT_MODE_OFF)
+    }
+
+    override fun seekToNext() {
+        if (mediaItemCount <= 0 || !super.hasNextMediaItem()) {
+            return
+        }
+        super.seekToNext()
+    }
+
+    override fun seekToPrevious() {
+        if (mediaItemCount <= 0 || !super.hasPreviousMediaItem()) {
+            return
+        }
+        super.seekToPrevious()
     }
 
     override fun seekToNextMediaItem() {
-        if (!super.hasNextMediaItem()) {
+        if (mediaItemCount <= 0 || !super.hasNextMediaItem()) {
             return
         }
         super.seekToNextMediaItem()
     }
 
     override fun seekToPreviousMediaItem() {
-        if (!super.hasPreviousMediaItem()) {
+        if (mediaItemCount <= 0 || !super.hasPreviousMediaItem()) {
             return
         }
         super.seekToPreviousMediaItem()

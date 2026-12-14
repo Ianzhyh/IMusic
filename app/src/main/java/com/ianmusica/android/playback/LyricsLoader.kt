@@ -4,6 +4,7 @@ import android.util.Log
 import com.ianmusica.android.data.repository.LyricsCacheRepository
 import com.ianmusica.android.di.ApplicationScope
 import com.ianmusica.android.domain.LyricLine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -24,6 +25,8 @@ class LyricsLoader @Inject constructor(
         if (songmid.isEmpty()) return emptyList()
         return try {
             lyricsCacheRepository.getLyrics(songmid)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "加载歌词失败: $songmid", e)
             emptyList()
@@ -35,6 +38,8 @@ class LyricsLoader @Inject constructor(
         scope.launch {
             try {
                 lyricsCacheRepository.getLyrics(songmid)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(TAG, "预取歌词失败: $songmid", e)
             }

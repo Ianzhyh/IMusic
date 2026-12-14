@@ -53,11 +53,20 @@ class VisualizerProcessor @Inject constructor(
     private val _rhythmEnergy = MutableStateFlow(0f)
     val rhythmEnergy: StateFlow<Float> = _rhythmEnergy.asStateFlow()
 
+    @Volatile
     private var encoding = C.ENCODING_INVALID
+    @Volatile
     private var sampleRateHz = 44100
+    @Volatile
+    private var channelCount = 2
+    @Volatile
+    private var active = false
 
-    // 环形缓冲区
+    // 环形缓冲区与复用 FFT 工作区（全在 ExoPlayer 音频线程独占使用，零每帧堆分配）
     private val ringBuffer = FloatArray(FFT_SIZE)
+    private val fftReal = FloatArray(FFT_SIZE)
+    private val fftImag = FloatArray(FFT_SIZE)
+    private val magnitudes = FloatArray(HALF_FFT)
     private var ringWritePos = 0
     private var ringFilled = 0
 
@@ -66,22 +75,47 @@ class VisualizerProcessor @Inject constructor(
         (0.5 * (1.0 - cos(2.0 * Math.PI * i / (FFT_SIZE - 1)))).toFloat()
     }
 
-    // 平滑处理
+    // 位反转查表（预计算）
+    private val bitReverseTable = IntArray(FFT_SIZE).apply {
+        var j = 0
+        for (i in 0 until FFT_SIZE) {
+            this[i] = j
+            var k = FFT_SIZE shr 1
+            while (k in 1..j) {
+                j -= k
+                k = k shr 1
+            }
+            j += k
+        }
+    }
+
+    // Cooley-Tukey 旋转因子查表（W_N^k = cos(-2*pi*k/N) + j*sin(-2*pi*k/N)，消除音频线程三角函数开销）
+    private val twiddleCos = FloatArray(HALF_FFT) { k ->
+        cos(-2.0 * Math.PI * k / FFT_SIZE).toFloat()
+    }
+    private val twiddleSin = FloatArray(HALF_FFT) { k ->
+        sin(-2.0 * Math.PI * k / FFT_SIZE).toFloat()
+    }
+
+    // 平滑处理（音频线程写、平滑协程读，声明 @Volatile 保证可见性）
+    @Volatile
     private var targetBass = 0f
+    @Volatile
     private var targetMid = 0f
+    @Volatile
     private var targetTreble = 0f
+    @Volatile
     private var targetEnergy = 0f
 
-    // 平滑循环只在「有消费者 + 正在播放」时跑。
-    //
-    // 旧实现是 init 里直接 while(true) + delay(16)：只要 Service 建起来就常驻 60fps
-    // 唤醒 + 两个 StateFlow 每秒 120 次写。即便没人读 audioSpectrumFlow、
-    // 即便播放已暂停，也照跑不误 —— 冷启动时这段是纯浪费的 CPU 唤醒源。
     private var smoothingJob: kotlinx.coroutines.Job? = null
     private val tickIntervalMs = 33L
 
+    private fun hasActiveConsumers(): Boolean =
+        _audioSpectrum.subscriptionCount.value > 0 || _rhythmEnergy.subscriptionCount.value > 0
+
     /** 由 [IanMusicService] 在播放状态变化时调用；重复调用安全。 */
     fun setActive(active: Boolean) {
+        this.active = active
         if (active) startSmoothing() else stopSmoothing()
     }
 
@@ -90,6 +124,7 @@ class VisualizerProcessor @Inject constructor(
         smoothingJob = processorScope.launch {
             while (true) {
                 delay(tickIntervalMs)
+                if (!hasActiveConsumers()) continue
                 val current = _audioSpectrum.value
 
                 fun smooth(currentVal: Float, targetVal: Float): Float {
@@ -134,7 +169,8 @@ class VisualizerProcessor @Inject constructor(
 
     override fun flush(sampleRateHz: Int, channelCount: Int, encoding: Int) {
         this.encoding = encoding
-        this.sampleRateHz = sampleRateHz
+        this.sampleRateHz = sampleRateHz.coerceAtLeast(8000)
+        this.channelCount = channelCount.coerceAtLeast(1)
         ringWritePos = 0
         ringFilled = 0
         ringBuffer.fill(0f)
@@ -147,48 +183,76 @@ class VisualizerProcessor @Inject constructor(
     }
 
     override fun handleBuffer(buffer: ByteBuffer) {
-        if (buffer.remaining() == 0 || encoding != C.ENCODING_PCM_16BIT) return
+        // 无 UI 订阅者或未处于播放状态时完全跳过 FFT（后台/熄屏 0 CPU 占用）
+        if (!active || !hasActiveConsumers() || buffer.remaining() == 0) return
 
+        val enc = encoding
+        val channels = channelCount
         val position = buffer.position()
         val remaining = buffer.remaining()
-        val sampleCount = remaining / 2
 
-        // 归一化 PCM 样本并追加到环形缓冲区
-        for (i in 0 until sampleCount) {
-            val sample = buffer.getShort(position + i * 2).toInt()
-            val normalized = sample / 32768.0f
-            ringBuffer[ringWritePos] = normalized
-            ringWritePos = (ringWritePos + 1) % FFT_SIZE
-            ringFilled = min(ringFilled + 1, FFT_SIZE)
+        when (enc) {
+            C.ENCODING_PCM_16BIT -> {
+                val bytesPerFrame = channels * 2
+                if (bytesPerFrame <= 0) return
+                val frameCount = remaining / bytesPerFrame
+                val invScale = 1.0f / (32768.0f * channels)
+                for (f in 0 until frameCount) {
+                    var sum = 0f
+                    val frameOffset = position + f * bytesPerFrame
+                    for (c in 0 until channels) {
+                        sum += buffer.getShort(frameOffset + c * 2).toInt()
+                    }
+                    ringBuffer[ringWritePos] = sum * invScale
+                    ringWritePos = (ringWritePos + 1) and (FFT_SIZE - 1)
+                    if (ringFilled < FFT_SIZE) ringFilled++
+                }
+            }
+            C.ENCODING_PCM_FLOAT -> {
+                val bytesPerFrame = channels * 4
+                if (bytesPerFrame <= 0) return
+                val frameCount = remaining / bytesPerFrame
+                val invChannels = 1.0f / channels
+                for (f in 0 until frameCount) {
+                    var sum = 0f
+                    val frameOffset = position + f * bytesPerFrame
+                    for (c in 0 until channels) {
+                        sum += buffer.getFloat(frameOffset + c * 4)
+                    }
+                    ringBuffer[ringWritePos] = (sum * invChannels).coerceIn(-1f, 1f)
+                    ringWritePos = (ringWritePos + 1) and (FFT_SIZE - 1)
+                    if (ringFilled < FFT_SIZE) ringFilled++
+                }
+            }
+            else -> return
         }
 
-        // 累积够 FFT_SIZE 个样本时执行 FFT
+        // 累积够 FFT_SIZE 个单声道帧时执行 FFT
         if (ringFilled >= FFT_SIZE) {
             performFFT()
-            // 执行后重置计数，下次需重新累积满一圈
             ringFilled = 0
         }
     }
 
     private fun performFFT() {
-        // 从环形缓冲区按写入顺序拷贝，加 Hann 窗
-        val real = FloatArray(FFT_SIZE)
-        val imag = FloatArray(FFT_SIZE)
-        val readStart = ringWritePos // ringWritePos 指向最旧样本的下一个位置
+        // 从环形缓冲区按写入顺序拷贝，加 Hann 窗，复用预分配工作区（0 堆分配）
+        val readStart = ringWritePos
+        val mask = FFT_SIZE - 1
+        var sumSquare = 0.0
         for (i in 0 until FFT_SIZE) {
-            val idx = (readStart + i) % FFT_SIZE
-            real[i] = ringBuffer[idx] * hannWindow[i]
-            imag[i] = 0f
+            val sample = ringBuffer[(readStart + i) and mask]
+            sumSquare += sample.toDouble() * sample.toDouble()
+            fftReal[i] = sample * hannWindow[i]
+            fftImag[i] = 0f
         }
 
-        // Cooley-Tukey 基2 FFT（就地计算）
-        fft(real, imag, FFT_SIZE)
+        // Cooley-Tukey 基2 FFT（就地查表计算）
+        fft(fftReal, fftImag, FFT_SIZE)
 
         // 计算幅度谱（只用前 HALF_FFT 个 bin）
-        val magnitudes = FloatArray(HALF_FFT)
         for (i in 0 until HALF_FFT) {
-            val r = real[i]
-            val im = imag[i]
+            val r = fftReal[i]
+            val im = fftImag[i]
             magnitudes[i] = sqrt(r * r + im * im)
         }
 
@@ -203,12 +267,6 @@ class VisualizerProcessor @Inject constructor(
         val bassRms = bandRms(magnitudes, bassStartBin, bassEndBin)
         val midRms = bandRms(magnitudes, bassEndBin + 1, midEndBin)
         val trebleRms = bandRms(magnitudes, midEndBin + 1, trebleEndBin)
-
-        // 整体 RMS（从全缓冲区直接计算，与旧逻辑一致）
-        var sumSquare = 0.0
-        for (i in 0 until FFT_SIZE) {
-            sumSquare += ringBuffer[i].toDouble() * ringBuffer[i].toDouble()
-        }
         val overallRms = sqrt(sumSquare / FFT_SIZE).toFloat()
 
         // 缩放并 clamp
@@ -237,42 +295,36 @@ class VisualizerProcessor @Inject constructor(
     }
 
     /**
-     * Cooley-Tukey 基2 FFT 就地计算
-     * real/imag 数组长度必须为 n，n 必须为 2 的幂
+     * Cooley-Tukey 基2 FFT 就地计算（使用预计算位反转与旋转因子 LUT，零三角函数开销）
      */
     private fun fft(real: FloatArray, imag: FloatArray, n: Int) {
         // 位反转排列
-        var j = 0
-        for (i in 0 until n - 1) {
+        for (i in 0 until n) {
+            val j = bitReverseTable[i]
             if (i < j) {
                 val tmpR = real[i]; real[i] = real[j]; real[j] = tmpR
                 val tmpI = imag[i]; imag[i] = imag[j]; imag[j] = tmpI
             }
-            var k = n shr 1
-            while (k <= j) {
-                j -= k
-                k = k shr 1
-            }
-            j += k
         }
 
         // Butterfly 运算
         var length = 2
         while (length <= n) {
             val halfLen = length shr 1
-            val angleStep = -2.0 * Math.PI / length
+            val twiddleStep = n / length
             for (i in 0 until halfLen) {
-                val angle = angleStep * i
-                val wReal = cos(angle).toFloat()
-                val wImag = sin(angle).toFloat()
+                val twIdx = i * twiddleStep
+                val wReal = twiddleCos[twIdx]
+                val wImag = twiddleSin[twIdx]
 
                 var k = i
                 while (k < n) {
-                    val tReal = wReal * real[k + halfLen] - wImag * imag[k + halfLen]
-                    val tImag = wReal * imag[k + halfLen] + wImag * real[k + halfLen]
+                    val partner = k + halfLen
+                    val tReal = wReal * real[partner] - wImag * imag[partner]
+                    val tImag = wReal * imag[partner] + wImag * real[partner]
 
-                    real[k + halfLen] = real[k] - tReal
-                    imag[k + halfLen] = imag[k] - tImag
+                    real[partner] = real[k] - tReal
+                    imag[partner] = imag[k] - tImag
                     real[k] += tReal
                     imag[k] += tImag
 

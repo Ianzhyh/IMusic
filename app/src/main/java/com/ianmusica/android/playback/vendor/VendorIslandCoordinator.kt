@@ -95,7 +95,12 @@ class VendorIslandCoordinator @Inject constructor(
         lyricsJob?.cancel()
         lyricsJob = null
         adapters.forEach { adapter -> runCatching { adapter.clear() } }
+        adapters.clear()
+        disabledForSession.clear()
         lastPublishedAt.clear()
+        player = null
+        session = null
+        favoriteProvider = { emptySet() }
         lyricsMediaId = ""
         lyrics = emptyList()
         sequence = 0L
@@ -141,9 +146,14 @@ class VendorIslandCoordinator @Inject constructor(
         lyrics = emptyList()
         lyricsJob?.cancel()
         lyricsJob = scope.launch {
-            val loaded = runCatching { lyricsCacheRepository.getLyrics(mediaId) }
-                .onFailure { VendorLog.w(VendorId.VIVO_MUSIC_CARD, "歌词加载失败: $mediaId", it) }
-                .getOrDefault(emptyList())
+            val loaded = try {
+                lyricsCacheRepository.getLyrics(mediaId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                VendorLog.w(VendorId.VIVO_MUSIC_CARD, "歌词加载失败: $mediaId", e)
+                emptyList()
+            }
             if (mediaId == lyricsMediaId) {
                 lyrics = loaded
                 VendorLog.d(VendorId.VIVO_MUSIC_CARD, "歌词已载入: $mediaId, ${loaded.size} 行")
