@@ -4,8 +4,13 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.Log
+import com.ianmusica.android.domain.LocalTrackIds
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import org.json.JSONArray
@@ -15,6 +20,8 @@ import java.io.FileOutputStream
 import java.net.URI
 import java.net.URLEncoder
 import java.util.LinkedHashMap
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -784,6 +791,10 @@ class DynamicCoverProtocol @Inject constructor(
             .build()
     }
 
+    /** 同 key 并发去重（播放器与歌曲信息页同时查询只抓取一次 Apple/QQ）。 */
+    private val inFlightLookups = ConcurrentHashMap<String, CompletableDeferred<DynamicCoverLookupResult>>()
+    private val downloadLock = Any()
+
     private fun cacheKey(
         songMid: String,
         albumMid: String,
@@ -860,15 +871,58 @@ class DynamicCoverProtocol @Inject constructor(
             return@withContext DynamicCoverLookupResult(null, "已跳过（已开启仅 Wi-Fi 加载）")
         }
 
+        val newDeferred = CompletableDeferred<DynamicCoverLookupResult>()
+        val existing = inFlightLookups.putIfAbsent(key, newDeferred)
+        if (existing != null) {
+            return@withContext existing.await()
+        }
+
+        try {
+            val resolved = resolveCoverUncached(
+                key = key,
+                now = now,
+                cleanSongMid = cleanSongMid,
+                resolvedAlbumMid = resolvedAlbumMid,
+                initialTitle = effectiveTitle,
+                initialAlbumName = effectiveAlbumName,
+                initialArtist = effectiveArtist,
+                preferSquare = preferSquare,
+            )
+            newDeferred.complete(resolved)
+            resolved
+        } catch (t: Throwable) {
+            newDeferred.completeExceptionally(t)
+            throw t
+        } finally {
+            inFlightLookups.remove(key, newDeferred)
+        }
+    }
+
+    private suspend fun resolveCoverUncached(
+        key: String,
+        now: Long,
+        cleanSongMid: String,
+        resolvedAlbumMid: String,
+        initialTitle: String,
+        initialAlbumName: String,
+        initialArtist: String,
+        preferSquare: Boolean,
+    ): DynamicCoverLookupResult {
+        var effectiveTitle = initialTitle
+        var effectiveAlbumName = initialAlbumName
+        var effectiveArtist = initialArtist
+
         // 若外部仅传入 songMid 而缺少歌名/专辑名，先向单曲详情补全元数据再检索 Apple Music 国区
         var prefetchedQqLookup: SongCoverLookup? = null
-        if (effectiveTitle.isEmpty() && effectiveAlbumName.isEmpty() && cleanSongMid.isNotEmpty() && !cleanSongMid.startsWith("local_")) {
+        if (effectiveTitle.isEmpty() && effectiveAlbumName.isEmpty() && cleanSongMid.isNotEmpty() && !LocalTrackIds.isLocalTrackId(cleanSongMid)) {
             val lookup = fetchSongCoverMetadata(cleanSongMid)
             prefetchedQqLookup = lookup
             effectiveTitle = lookup.songTitle
             effectiveAlbumName = lookup.albumName
             if (effectiveArtist.isEmpty()) effectiveArtist = lookup.artist
         }
+
+        currentCoroutineContext().ensureActive()
 
         // 1. Apple Music 优先（国区 music.apple.com/cn 直连搜索 + 专辑页优先，未命中再降级 iTunes 国际区）
         val appleOutcome = fetchAppleMusicDynamicCover(
@@ -884,8 +938,10 @@ class DynamicCoverProtocol @Inject constructor(
                 memoryCache[key] = CacheEntry(result, now + MAX_POSITIVE_TTL_SECONDS * 1000L)
             }
             Log.i(TAG, "命中 $status album=$effectiveAlbumName title=$effectiveTitle")
-            return@withContext result
+            return result
         }
+
+        currentCoroutineContext().ensureActive()
 
         // 2. 官方 MP4 通道兜底（同时回填单曲详情里可能补出的完整专辑名）
         val qqResult = fetchBestQqSourceWithMetadata(
@@ -914,8 +970,10 @@ class DynamicCoverProtocol @Inject constructor(
             val ttlMs = minOf(qqSource.expireSeconds.toLong(), MAX_POSITIVE_TTL_SECONDS) * 1000L
             synchronized(memoryCache) { memoryCache[key] = CacheEntry(result, now + ttlMs) }
             Log.i(TAG, "命中 $status songMid=$cleanSongMid")
-            return@withContext result
+            return result
         }
+
+        currentCoroutineContext().ensureActive()
 
         // 3. 若原先 UI 未提供专辑名而曲库详情补出了新专辑名，用补全后的专辑名再试一次 Apple Music CN
         val enrichedAlbum = qqResult.fetchedAlbumName.trim()
@@ -935,7 +993,7 @@ class DynamicCoverProtocol @Inject constructor(
                     memoryCache[key] = CacheEntry(result, now + MAX_POSITIVE_TTL_SECONDS * 1000L)
                 }
                 Log.i(TAG, "二次补全专辑名命中 $status album=$enrichedAlbum")
-                return@withContext result
+                return result
             }
         }
 
@@ -944,7 +1002,7 @@ class DynamicCoverProtocol @Inject constructor(
         val ttlMs = if (appleOutcome.hadNetworkError) TRANSIENT_FAILURE_CACHE_TTL_MS else NEGATIVE_CACHE_TTL_MS
         synchronized(memoryCache) { memoryCache[key] = CacheEntry(missResult, now + ttlMs) }
         Log.i(TAG, "未命中动态封面: $missStatus title=$effectiveTitle artist=$effectiveArtist")
-        missResult
+        return missResult
     }
 
     private fun formatHitStatus(cover: ResolvedDynamicCover): String {
@@ -1001,7 +1059,7 @@ class DynamicCoverProtocol @Inject constructor(
         var fetchedTitle = ""
         var fetchedArtist = ""
 
-        if (songMid.isNotEmpty() && !songMid.startsWith("local_")) {
+        if (songMid.isNotEmpty() && !LocalTrackIds.isLocalTrackId(songMid)) {
             val lookup = prefetchedSongLookup ?: fetchSongCoverMetadata(songMid)
             lookup.vids.forEach { if (seenVids.add(it.vid)) candidates.add(it) }
             if (effectiveAlbumMid.isEmpty() && lookup.albumMid.isNotEmpty()) {
@@ -1039,7 +1097,7 @@ class DynamicCoverProtocol @Inject constructor(
         )
     }
 
-    private fun fetchAppleMusicDynamicCover(
+    private suspend fun fetchAppleMusicDynamicCover(
         albumName: String,
         songTitle: String,
         artist: String,
@@ -1090,23 +1148,24 @@ class DynamicCoverProtocol @Inject constructor(
             }
         }
 
-        fun tryResolveFromUrls(urls: Collection<String>, cnFirst: Boolean, maxInspect: Int): ResolvedDynamicCover? {
+        suspend fun tryResolveFromUrls(urls: Collection<String>, cnFirst: Boolean, maxInspect: Int): ResolvedDynamicCover? {
             var triedCount = 0
             for (albumPageUrl in urls) {
+                currentCoroutineContext().ensureActive()
                 if (triedCount >= maxInspect) break
                 val idKey = extractAppleAlbumIdKey(albumPageUrl)
                 if (!triedAlbumIds.add(idKey)) continue
                 triedCount++
                 inspectedPages++
-                val (html, usedCn, netErr) = if (cnFirst) {
-                    fetchApplePageHtmlCnFirst(albumPageUrl)
+                val (videos, usedCn, netErr) = if (cnFirst) {
+                    fetchAppleEditorialVideosCnFirst(albumPageUrl)
                 } else {
                     val (h, err) = fetchApplePageHtml(albumPageUrl)
-                    Triple(h, albumPageUrl.contains("/cn/album/"), err)
+                    val parsed = if (h.isNullOrBlank()) AppleEditorialVideos() else parseAppleMusicEditorialVideos(h)
+                    Triple(parsed, albumPageUrl.contains("/cn/album/"), err)
                 }
                 if (netErr) hadNetworkError = true
-                if (html.isNullOrBlank()) continue
-                val videos = parseAppleMusicEditorialVideos(html)
+                if (videos.isEmpty) continue
                 pickVideo(videos, if (usedCn) "apple_cn" else "apple_intl")?.let { return it }
             }
             return null
@@ -1121,6 +1180,7 @@ class DynamicCoverProtocol @Inject constructor(
             cnQueries.add("$albumName $queryArtist".trim())
         }
         for (q in cnQueries) {
+            currentCoroutineContext().ensureActive()
             val (urls, netErr) = searchAppleMusicCnAlbumUrls(
                 term = q,
                 albumName = albumName,
@@ -1144,6 +1204,7 @@ class DynamicCoverProtocol @Inject constructor(
             val songQuery = "$songTitle $queryArtist".trim()
             val songUrls = LinkedHashSet<String>()
             for (country in storefronts) {
+                currentCoroutineContext().ensureActive()
                 val (urls, netErr) = searchAppleAlbumPageUrls(
                     term = songQuery,
                     entity = "song",
@@ -1165,6 +1226,7 @@ class DynamicCoverProtocol @Inject constructor(
             val albumQuery = "$albumName $queryArtist".trim()
             val albumUrls = LinkedHashSet<String>()
             for (country in storefronts) {
+                currentCoroutineContext().ensureActive()
                 val (urls, netErr) = searchAppleAlbumPageUrls(
                     term = albumQuery,
                     entity = "album",
@@ -1190,7 +1252,7 @@ class DynamicCoverProtocol @Inject constructor(
         return AppleFetchOutcome(null, hadNetworkError = hadNetworkError, diagnosticNote = note)
     }
 
-    private fun searchAppleMusicCnAlbumUrls(
+    private suspend fun searchAppleMusicCnAlbumUrls(
         term: String,
         albumName: String,
         songTitle: String,
@@ -1209,7 +1271,7 @@ class DynamicCoverProtocol @Inject constructor(
         ) to false
     }
 
-    private fun searchAppleAlbumPageUrls(
+    private suspend fun searchAppleAlbumPageUrls(
         term: String,
         entity: String,
         country: String,
@@ -1217,6 +1279,7 @@ class DynamicCoverProtocol @Inject constructor(
         songTitle: String,
         artist: String,
     ): Pair<List<String>, Boolean> {
+        currentCoroutineContext().ensureActive()
         val encoded = runCatching { URLEncoder.encode(term, "UTF-8") }.getOrNull() ?: return emptyList<String>() to false
         val url = "https://itunes.apple.com/search?term=$encoded&entity=$entity&limit=8&country=$country"
         return try {
@@ -1225,35 +1288,48 @@ class DynamicCoverProtocol @Inject constructor(
                 .header("User-Agent", APPLE_DESKTOP_UA)
                 .get()
                 .build()
-            appleClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return emptyList<String>() to (resp.code >= 500 || resp.code == 429)
-                val raw = resp.body?.string().orEmpty()
-                if (raw.isBlank()) return emptyList<String>() to false
-                pickTopItunesAlbumUrls(JSONObject(raw), albumName, songTitle, artist, maxResults = 3) to false
+            val call = appleClient.newCall(req)
+            val cancelHandle = currentCoroutineContext()[kotlinx.coroutines.Job]?.invokeOnCompletion { call.cancel() }
+            try {
+                call.execute().use { resp ->
+                    if (!resp.isSuccessful) return emptyList<String>() to (resp.code >= 500 || resp.code == 429)
+                    val raw = resp.body?.string().orEmpty()
+                    if (raw.isBlank()) return emptyList<String>() to false
+                    pickTopItunesAlbumUrls(JSONObject(raw), albumName, songTitle, artist, maxResults = 3) to false
+                }
+            } finally {
+                cancelHandle?.dispose()
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.d(TAG, "iTunes 兜底检索跳过 country=$country: ${e.message}")
             emptyList<String>() to true
         }
     }
 
-    /** 优先走国区 `/cn/album/...` CDN（国内免代理快），若无内容再回退原始国际区页面。 */
-    private fun fetchApplePageHtmlCnFirst(albumPageUrl: String): Triple<String?, Boolean, Boolean> {
+    /** 优先走国区 `/cn/album/...` CDN 并直接返回解析结果（消除对 2.5MB HTML 的二次重复扫描）。 */
+    private suspend fun fetchAppleEditorialVideosCnFirst(albumPageUrl: String): Triple<AppleEditorialVideos, Boolean, Boolean> {
         val cnUrl = APPLE_STOREFRONT_REGEX.replace(albumPageUrl, "$1/cn$2")
         if (cnUrl != albumPageUrl && sanitizeAppleAlbumPageUrl(cnUrl) != null) {
             val (cnHtml, cnErr) = fetchApplePageHtml(cnUrl)
-            if (!cnHtml.isNullOrBlank() && parseAppleMusicEditorialVideos(cnHtml).isEmpty.not()) {
-                return Triple(cnHtml, true, false)
+            val cnVideos = if (cnHtml.isNullOrBlank()) AppleEditorialVideos() else parseAppleMusicEditorialVideos(cnHtml)
+            if (!cnVideos.isEmpty) {
+                return Triple(cnVideos, true, false)
             }
+            currentCoroutineContext().ensureActive()
             val (origHtml, origErr) = fetchApplePageHtml(albumPageUrl)
-            if (!origHtml.isNullOrBlank()) return Triple(origHtml, false, false)
-            return Triple(cnHtml, true, cnErr || origErr)
+            val origVideos = if (origHtml.isNullOrBlank()) AppleEditorialVideos() else parseAppleMusicEditorialVideos(origHtml)
+            if (!origVideos.isEmpty) return Triple(origVideos, false, false)
+            return Triple(AppleEditorialVideos(), true, cnErr || origErr)
         }
         val (html, err) = fetchApplePageHtml(albumPageUrl)
-        return Triple(html, albumPageUrl.contains("/cn/album/"), err)
+        val videos = if (html.isNullOrBlank()) AppleEditorialVideos() else parseAppleMusicEditorialVideos(html)
+        return Triple(videos, albumPageUrl.contains("/cn/album/"), err)
     }
 
-    private fun fetchApplePageHtml(albumPageUrl: String): Pair<String?, Boolean> {
+    private suspend fun fetchApplePageHtml(albumPageUrl: String): Pair<String?, Boolean> {
+        currentCoroutineContext().ensureActive()
         return try {
             val req = Request.Builder()
                 .url(albumPageUrl)
@@ -1261,14 +1337,22 @@ class DynamicCoverProtocol @Inject constructor(
                 .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
                 .get()
                 .build()
-            appleClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null to (resp.code >= 500 || resp.code == 429)
-                val source = resp.body?.source() ?: return null to false
-                source.request(APPLE_HTML_MAX_BYTES.toLong())
-                val snapshot = source.buffer.clone()
-                val size = minOf(snapshot.size, APPLE_HTML_MAX_BYTES.toLong())
-                snapshot.readUtf8(size) to false
+            val call = appleClient.newCall(req)
+            val cancelHandle = currentCoroutineContext()[kotlinx.coroutines.Job]?.invokeOnCompletion { call.cancel() }
+            try {
+                call.execute().use { resp ->
+                    if (!resp.isSuccessful) return null to (resp.code >= 500 || resp.code == 429)
+                    val source = resp.body?.source() ?: return null to false
+                    source.request(APPLE_HTML_MAX_BYTES.toLong())
+                    val snapshot = source.buffer.clone()
+                    val size = minOf(snapshot.size, APPLE_HTML_MAX_BYTES.toLong())
+                    snapshot.readUtf8(size) to false
+                }
+            } finally {
+                cancelHandle?.dispose()
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.d(TAG, "Apple Music 页面抓取跳过 url=$albumPageUrl: ${e.message}")
             null to true
@@ -1361,8 +1445,8 @@ class DynamicCoverProtocol @Inject constructor(
     }
 
     private fun downloadToCache(source: DynamicCoverSource, target: File): File? {
-        val tmp = File(target.parentFile, "${target.name}.tmp")
-        return runCatching {
+        val tmp = File(target.parentFile, "${target.name}.${UUID.randomUUID()}.tmp")
+        return try {
             val req = Request.Builder().url(source.url).get().build()
             httpTransport.okHttpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return null
@@ -1377,17 +1461,20 @@ class DynamicCoverProtocol @Inject constructor(
                 tmp.delete()
                 return null
             }
-            if (target.exists()) target.delete()
-            if (!tmp.renameTo(target)) {
-                tmp.delete()
-                return null
+            synchronized(downloadLock) {
+                if (target.exists()) target.delete()
+                if (!tmp.renameTo(target)) {
+                    tmp.delete()
+                    return null
+                }
+                trimDiskCache(target.parentFile)
             }
-            trimDiskCache(target.parentFile)
             target
-        }.onFailure {
+        } catch (e: Exception) {
             runCatching { tmp.delete() }
-            Log.w(TAG, "动态封面落盘失败 vid=${source.vid}", it)
-        }.getOrNull()
+            Log.w(TAG, "动态封面落盘失败 vid=${source.vid}", e)
+            null
+        }
     }
 
     private fun trimDiskCache(dir: File?) {

@@ -9,16 +9,24 @@ import com.ianmusica.android.data.local.MusicDao
 import com.ianmusica.android.di.ApplicationScope
 import com.ianmusica.android.domain.LyricLine
 import com.ianmusica.android.network.LyricsProtocol
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * 歌词缓存仓库：从 Room 缓存读取歌词，缓存过期或解析器升级时自动自愈刷新；缓存缺失时网络获取并写入。
+ * 歌词缓存仓库：
+ * - L1 64 曲内存 LRU + Single-Flight 并发去重（播放器 / 厂商岛 / 桌面歌词同时读取只触发 1 次 Room/网络 IO）；
+ * - L2 Room 缓存统一在 `Dispatchers.IO` 执行查询与 Gson 反序列化，零主线程卡顿；
+ * - 缓存过期或解析器升级时自动后台刷新与自愈。
  */
 @Singleton
 class LyricsCacheRepository internal constructor(
@@ -42,25 +50,28 @@ class LyricsCacheRepository internal constructor(
         private const val LYRICS_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000L
         /** v2：修复引号截断正则、XML 内普通 LRC 识别与经典 LRC 回退后的一次性旧缓存迁移版本。 */
         private const val CURRENT_LYRIC_CACHE_VERSION = 2
+        private const val MAX_L1_LYRICS_ENTRIES = 64
         private val QRC_LEAK_REGEX = Regex("""\(\d+,\d+\)""")
 
-        /**
-         * 泛型 Type 必须做成常量并提前解析。
-         *
-         * 之前写在方法体里 `object : TypeToken<List<LyricLine>>() {}.type`：R8 full mode
-         * 会剥掉匿名子类的泛型父类签名（同 PlaybackStateStore 的崩溃成因），
-         * `LyricLine.chars: List<LyricChar>` 会退化成 `LinkedTreeMap`，读到带逐字
-         * 歌词的缓存时直接 ClassCastException。配合 proguard-rules 里对
-         * `com.ianmusica.android.domain.**` 的 keep，这里能稳定拿到真实泛型。
-         */
         private val LYRICS_LIST_TYPE: java.lang.reflect.Type =
             object : TypeToken<List<LyricLine>>() {}.type
     }
+
+    private data class CachedLyricsEntry(
+        val lyrics: List<LyricLine>,
+        val fetchedAt: Long,
+    )
 
     private val gson = Gson()
     private val migrationMutex = Mutex()
     @Volatile
     private var cacheMigrationChecked = false
+
+    private val memoryCache = object : LinkedHashMap<String, CachedLyricsEntry>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedLyricsEntry>?): Boolean =
+            size > MAX_L1_LYRICS_ENTRIES
+    }
+    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<List<LyricLine>>>()
 
     private suspend fun ensureCacheVersionMigrated() {
         if (cacheMigrationChecked) return
@@ -70,22 +81,56 @@ class LyricsCacheRepository internal constructor(
         }
         migrationMutex.withLock {
             if (cacheMigrationChecked) return
-            runCatching {
+            try {
                 val stored = prefs.lyricCacheVersionFlow.first()
                 if (stored < CURRENT_LYRIC_CACHE_VERSION) {
                     dao.clearAllLyrics()
+                    synchronized(memoryCache) { memoryCache.clear() }
                     prefs.saveLyricCacheVersion(CURRENT_LYRIC_CACHE_VERSION)
                     Log.i("LyricsCacheRepository", "歌词解析器升级至 v$CURRENT_LYRIC_CACHE_VERSION，已清理历史旧缓存")
                 }
-            }.onFailure {
-                Log.w("LyricsCacheRepository", "歌词缓存版本检查跳过", it)
+                cacheMigrationChecked = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("LyricsCacheRepository", "歌词缓存版本检查失败，稍后重试", e)
             }
-            cacheMigrationChecked = true
         }
     }
 
     suspend fun getLyrics(songmid: String): List<LyricLine> {
+        if (songmid.isBlank()) return emptyList()
         ensureCacheVersionMigrated()
+
+        // 1. L1 内存命中（0 SQLite / 0 Gson）
+        val memHit = synchronized(memoryCache) { memoryCache[songmid] }
+        if (memHit != null) {
+            if (memHit.fetchedAt > 0 && System.currentTimeMillis() - memHit.fetchedAt > LYRICS_CACHE_TTL_MS) {
+                scope.launch { fetchAndCacheLyrics(songmid) }
+            }
+            return memHit.lyrics
+        }
+
+        // 2. Single-Flight 并发去重（多消费者同取一首只查一次 Room/网络）
+        val newDeferred = CompletableDeferred<List<LyricLine>>()
+        val existing = inFlight.putIfAbsent(songmid, newDeferred)
+        if (existing != null) {
+            return existing.await()
+        }
+
+        return try {
+            val resolved = loadFromDiskOrNetwork(songmid)
+            newDeferred.complete(resolved)
+            resolved
+        } catch (t: Throwable) {
+            newDeferred.completeExceptionally(t)
+            throw t
+        } finally {
+            inFlight.remove(songmid, newDeferred)
+        }
+    }
+
+    private suspend fun loadFromDiskOrNetwork(songmid: String): List<LyricLine> = withContext(Dispatchers.IO) {
         val cached = dao.getLyric(songmid)
         if (cached != null) {
             val lyrics = try {
@@ -97,15 +142,20 @@ class LyricsCacheRepository internal constructor(
             // 自愈旧版解析器残留的数字标（如 ((2960,370)Gary Cao)）或缺失 endTimeMs 的旧 QRC 缓存
             if (isStaleOrCorruptedCache(lyrics)) {
                 val refreshed = fetchAndCacheLyrics(songmid)
-                if (refreshed.isNotEmpty()) return refreshed
+                if (refreshed.isNotEmpty()) return@withContext refreshed
+            }
+            if (lyrics.isNotEmpty()) {
+                synchronized(memoryCache) {
+                    memoryCache[songmid] = CachedLyricsEntry(lyrics, cached.fetchedAt)
+                }
             }
             // 缓存过期：后台刷新
             if (cached.fetchedAt > 0 && System.currentTimeMillis() - cached.fetchedAt > LYRICS_CACHE_TTL_MS) {
                 scope.launch { fetchAndCacheLyrics(songmid) }
             }
-            return lyrics
+            return@withContext lyrics
         }
-        return fetchAndCacheLyrics(songmid)
+        fetchAndCacheLyrics(songmid)
     }
 
     private fun isStaleOrCorruptedCache(lyrics: List<LyricLine>): Boolean {
@@ -120,17 +170,22 @@ class LyricsCacheRepository internal constructor(
         return missingEndTime
     }
 
-    private suspend fun fetchAndCacheLyrics(songmid: String): List<LyricLine> {
+    private suspend fun fetchAndCacheLyrics(songmid: String): List<LyricLine> = withContext(Dispatchers.IO) {
         val fetched = lyricsProtocol.getLyrics(songmid)
         if (fetched.isNotEmpty()) {
+            val now = System.currentTimeMillis()
             val json = gson.toJson(fetched)
-            dao.insertLyric(LyricEntity(songmid, json, System.currentTimeMillis()))
+            dao.insertLyric(LyricEntity(songmid, json, now))
+            synchronized(memoryCache) {
+                memoryCache[songmid] = CachedLyricsEntry(fetched, now)
+            }
         }
-        return fetched
+        fetched
     }
 
     /** 清除所有歌词缓存（用于翻译功能修复后强制刷新）。 */
     suspend fun clearLyricsCache() {
+        synchronized(memoryCache) { memoryCache.clear() }
         dao.clearAllLyrics()
     }
 }

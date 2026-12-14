@@ -25,9 +25,19 @@ class PendingCloudOpTest {
     // ==================== dedupeKey ====================
 
     @Test
-    fun `dedupeKey 由类型与目标组成`() {
+    fun `dedupeKey 由类型与目标组成且同歌单增删共享键、不喜欢按分类隔离`() {
         assertEquals("LIKE|mid1", op().dedupeKey)
-        assertEquals("PLAYLIST_ADD|201:mid1", op(PendingOpType.PLAYLIST_ADD, "201:mid1").dedupeKey)
+        assertEquals("PLAYLIST_TRACK|201:mid1", op(PendingOpType.PLAYLIST_ADD, "201:mid1").dedupeKey)
+        assertEquals(
+            "同歌单曲目加后又删应合并覆盖只留最后一次意图",
+            op(PendingOpType.PLAYLIST_ADD, "201:mid1").dedupeKey,
+            op(PendingOpType.PLAYLIST_REMOVE, "201:mid1", enabled = false).dedupeKey,
+        )
+        assertFalse(
+            "歌曲不喜欢与歌手不喜欢同数字 ID 不应撞键",
+            op(PendingOpType.DISLIKE, "100", payload = DislikeCategory.SONGS.name).dedupeKey ==
+                op(PendingOpType.DISLIKE, "100", payload = DislikeCategory.ARTISTS.name).dedupeKey,
+        )
     }
 
     @Test

@@ -4,14 +4,17 @@ package com.ianmusica.android.data.repository
 
 import javax.inject.Inject
 import javax.inject.Singleton
+import com.ianmusica.android.data.local.CustomPlaylistSummary
 import com.ianmusica.android.data.local.IanMusicDatabase
 import com.ianmusica.android.data.local.PlaylistEntity
 import com.ianmusica.android.data.local.PlaylistSongCrossRef
 import com.ianmusica.android.data.local.SongEntity
-import com.ianmusica.android.data.local.PlaylistWithCover
 import com.ianmusica.android.data.local.PendingCloudOpEntity
+import com.ianmusica.android.domain.LocalTrackIds
+import com.ianmusica.android.domain.PendingCloudOp
 import com.ianmusica.android.domain.PendingOpType
 import com.ianmusica.android.domain.PlaylistItem
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -20,6 +23,8 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import com.ianmusica.android.domain.PlaylistCard
@@ -59,22 +64,47 @@ class MusicRepository @Inject constructor(
 
     private val _favoritesPlaylistId = MutableStateFlow(0L)
     private val _recentPlaylistId = MutableStateFlow(0L)
+    private val systemPlaylistMutex = Mutex()
 
-    private val initJob = scope.launch {
-        val systemPlaylists = dao.getPlaylistsByNames(listOf(PLAYLIST_FAVORITES, PLAYLIST_RECENT))
-        var fav = systemPlaylists.find { it.name == PLAYLIST_FAVORITES }
-        if (fav == null) {
-            val id = dao.insertPlaylist(PlaylistEntity(name = PLAYLIST_FAVORITES, isSystemPlaylist = true))
-            fav = PlaylistEntity(id = id, name = PLAYLIST_FAVORITES, isSystemPlaylist = true)
-        }
-        _favoritesPlaylistId.value = fav.id
+    /** 当前活跃登录账号的 UIN（空串表示未登录游客态），自动写入离线待同步队列以防跨号污染。 */
+    @Volatile
+    private var activeAccountUin: String = ""
 
-        var rec = systemPlaylists.find { it.name == PLAYLIST_RECENT }
-        if (rec == null) {
-            val id = dao.insertPlaylist(PlaylistEntity(name = PLAYLIST_RECENT, isSystemPlaylist = true))
-            rec = PlaylistEntity(id = id, name = PLAYLIST_RECENT, isSystemPlaylist = true)
+    fun setActiveAccountUin(uin: String) {
+        activeAccountUin = uin.trim()
+    }
+
+    init {
+        scope.launch {
+            try {
+                ensureSystemPlaylistsInitialized()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // 启动期异常时不锁死状态，后续任意读写会按需重试初始化
+            }
         }
-        _recentPlaylistId.value = rec.id
+    }
+
+    private suspend fun ensureSystemPlaylistsInitialized() {
+        if (_favoritesPlaylistId.value > 0L && _recentPlaylistId.value > 0L) return
+        systemPlaylistMutex.withLock {
+            if (_favoritesPlaylistId.value > 0L && _recentPlaylistId.value > 0L) return
+            val systemPlaylists = dao.getPlaylistsByNames(listOf(PLAYLIST_FAVORITES, PLAYLIST_RECENT))
+            var fav = systemPlaylists.find { it.name == PLAYLIST_FAVORITES }
+            if (fav == null) {
+                val id = dao.insertPlaylist(PlaylistEntity(name = PLAYLIST_FAVORITES, isSystemPlaylist = true))
+                fav = PlaylistEntity(id = id, name = PLAYLIST_FAVORITES, isSystemPlaylist = true)
+            }
+            _favoritesPlaylistId.value = fav.id
+
+            var rec = systemPlaylists.find { it.name == PLAYLIST_RECENT }
+            if (rec == null) {
+                val id = dao.insertPlaylist(PlaylistEntity(name = PLAYLIST_RECENT, isSystemPlaylist = true))
+                rec = PlaylistEntity(id = id, name = PLAYLIST_RECENT, isSystemPlaylist = true)
+            }
+            _recentPlaylistId.value = rec.id
+        }
     }
 
     val favoriteSongsFlow: Flow<List<PlaylistItem>> = _favoritesPlaylistId
@@ -97,7 +127,7 @@ class MusicRepository @Inject constructor(
 
     /** 切换本地收藏状态并返回切换后是否已收藏（true=已收藏，false=已取消）。 */
     suspend fun toggleFavoriteSong(item: PlaylistItem): Boolean {
-        initJob.join()
+        ensureSystemPlaylistsInitialized()
         val id = _favoritesPlaylistId.value
         var nowFavorite = false
 
@@ -107,7 +137,8 @@ class MusicRepository @Inject constructor(
                 dao.removeSongFromPlaylist(id, item.songmid)
                 nowFavorite = false
             } else {
-                dao.insertPlaylistSongCrossRef(PlaylistSongCrossRef(id, item.songmid))
+                val nextPos = dao.getMaxPositionInPlaylist(id) + 1
+                dao.insertPlaylistSongCrossRef(PlaylistSongCrossRef(id, item.songmid, nextPos))
                 nowFavorite = true
             }
         }
@@ -117,7 +148,7 @@ class MusicRepository @Inject constructor(
     /** 将云端「我喜欢」合并到本地收藏缓存（去重、分批事务写入，支持 1000+ 首无压力）。 */
     suspend fun mergeFavoriteSongs(items: List<PlaylistItem>) {
         if (items.isEmpty()) return
-        initJob.join()
+        ensureSystemPlaylistsInitialized()
         val id = _favoritesPlaylistId.value
         db.withTransaction {
             val existing = dao.getSongsInPlaylist(id).map { it.songmid }.toSet()
@@ -125,7 +156,7 @@ class MusicRepository @Inject constructor(
                 .filter { it.songmid.isNotBlank() && it.songmid !in existing }
                 .distinctBy { it.songmid }
             if (toInsert.isEmpty()) return@withTransaction
-            val basePos = existing.size
+            val basePos = dao.getMaxPositionInPlaylist(id) + 1
             toInsert.chunked(SQLITE_BATCH_SIZE).forEachIndexed { chunkIdx, chunk ->
                 dao.insertSongsIfAbsent(chunk.map { it.toEntity() })
                 val offset = basePos + chunkIdx * SQLITE_BATCH_SIZE
@@ -134,6 +165,56 @@ class MusicRepository @Inject constructor(
                         PlaylistSongCrossRef(id, item.songmid, offset + idx)
                     }
                 )
+            }
+        }
+    }
+
+    /**
+     * 以完整云端「我喜欢」列表对齐本地在线收藏缓存：
+     * - 始终保留本地歌曲（`local_*` / `local:`）；
+     * - 若 [preservePendingLikes] 为 true，额外保留离线队列里待推送的「喜欢」意图；
+     * - 移除已不在云端的旧在线红心（解决他端取消喜欢后本地反复复活，或切换账号后残留上一账号红心的问题）；
+     * - 仅在云端分页完整拉取成功时调用，弱网半截页严禁调用本方法。
+     */
+    suspend fun reconcileFavoriteSongs(
+        cloudItems: List<PlaylistItem>,
+        preservePendingLikes: Boolean = true,
+    ) {
+        ensureSystemPlaylistsInitialized()
+        val id = _favoritesPlaylistId.value
+        val cloudClean = cloudItems.filter { it.songmid.isNotBlank() }.distinctBy { it.songmid }
+        val cloudIds = cloudClean.mapTo(HashSet(cloudClean.size)) { it.songmid }
+        db.withTransaction {
+            val pendingLikedIds = if (preservePendingLikes) {
+                dao.getAllPendingLikeSync()
+                    .filter { it.liked }
+                    .mapTo(HashSet()) { it.songmid }
+            } else {
+                emptySet()
+            }
+            val existingIds = dao.getSongsInPlaylist(id).map { it.songmid }.toSet()
+            val toRemove = existingIds.filter { mid ->
+                !LocalTrackIds.isLocalTrackId(mid) &&
+                    mid !in cloudIds &&
+                    mid !in pendingLikedIds
+            }
+            if (toRemove.isNotEmpty()) {
+                toRemove.chunked(SQLITE_BATCH_SIZE).forEach { chunk ->
+                    dao.removeSongsFromPlaylist(id, chunk)
+                }
+            }
+            val toInsert = cloudClean.filter { it.songmid !in existingIds }
+            if (toInsert.isNotEmpty()) {
+                val basePos = dao.getMaxPositionInPlaylist(id) + 1
+                toInsert.chunked(SQLITE_BATCH_SIZE).forEachIndexed { chunkIdx, chunk ->
+                    dao.insertSongsIfAbsent(chunk.map { it.toEntity() })
+                    val offset = basePos + chunkIdx * SQLITE_BATCH_SIZE
+                    dao.insertPlaylistSongCrossRefs(
+                        chunk.mapIndexed { idx, item ->
+                            PlaylistSongCrossRef(id, item.songmid, offset + idx)
+                        }
+                    )
+                }
             }
         }
     }
@@ -149,7 +230,7 @@ class MusicRepository @Inject constructor(
         timestampsMs: Map<String, Long> = emptyMap(),
     ) {
         if (items.isEmpty()) return
-        initJob.join()
+        ensureSystemPlaylistsInitialized()
         val id = _recentPlaylistId.value
         db.withTransaction {
             val cloudClean = items.filter { it.songmid.isNotBlank() }.distinctBy { it.songmid }
@@ -203,32 +284,40 @@ class MusicRepository @Inject constructor(
         }
     }
 
+    /**
+     * O(1) 记录最近播放：单条索引 UPSERT 把目标曲目置顶到 `MAX(position) + 1`，
+     * 仅在总数超上限 [MAX_RECENT_SONGS] 时裁剪尾部，彻底消除每次切歌重写 5000 行的 SQLite 写放大。
+     */
     suspend fun addRecentSong(item: PlaylistItem) {
-        initJob.join()
+        if (item.songmid.isBlank()) return
+        ensureSystemPlaylistsInitialized()
         val id = _recentPlaylistId.value
         val now = System.currentTimeMillis()
 
         db.withTransaction {
             dao.insertSongIfAbsent(item.toEntity(addedAt = now))
             dao.updateSongTimestampAtLeast(item.songmid, now)
-            val remaining = dao.getSongsInPlaylist(id)
-                .map { it.songmid }
-                .filter { it != item.songmid }
-                .toMutableList()
-            remaining.add(item.songmid)
-            val trimmed = if (remaining.size > MAX_RECENT_SONGS) {
-                remaining.takeLast(MAX_RECENT_SONGS)
+            val nextPos = dao.getMaxPositionInPlaylist(id) + 1
+            if (nextPos > 1_000_000_000) {
+                // 极端长期运行防 Int 溢出：顺手重排紧凑索引
+                val existing = dao.getSongsInPlaylist(id)
+                    .map { it.songmid }
+                    .filter { it != item.songmid } + item.songmid
+                val trimmed = if (existing.size > MAX_RECENT_SONGS) existing.takeLast(MAX_RECENT_SONGS) else existing
+                dao.clearPlaylist(id)
+                trimmed.chunked(SQLITE_BATCH_SIZE).forEachIndexed { chunkIdx, chunk ->
+                    val offset = chunkIdx * SQLITE_BATCH_SIZE
+                    dao.insertPlaylistSongCrossRefs(
+                        chunk.mapIndexed { idx, mid ->
+                            PlaylistSongCrossRef(id, mid, position = offset + idx)
+                        }
+                    )
+                }
             } else {
-                remaining
-            }
-            dao.clearPlaylist(id)
-            trimmed.chunked(SQLITE_BATCH_SIZE).forEachIndexed { chunkIdx, chunk ->
-                val offset = chunkIdx * SQLITE_BATCH_SIZE
-                dao.insertPlaylistSongCrossRefs(
-                    chunk.mapIndexed { idx, mid ->
-                        PlaylistSongCrossRef(id, mid, position = offset + idx)
-                    }
-                )
+                dao.insertPlaylistSongCrossRef(PlaylistSongCrossRef(id, item.songmid, position = nextPos))
+                if (dao.getPlaylistSongCount(id) > MAX_RECENT_SONGS) {
+                    dao.trimPlaylistToLatest(id, MAX_RECENT_SONGS)
+                }
             }
         }
     }
@@ -236,8 +325,8 @@ class MusicRepository @Inject constructor(
     // Custom Playlists
     val customPlaylistsFlow: Flow<List<PlaylistEntity>> = dao.getCustomPlaylistsFlow()
         .flowOn(Dispatchers.IO)
-    val customPlaylistsWithCoverFlow: Flow<List<PlaylistCard>> = dao.getCustomPlaylistsWithCoverFlow()
-        .map { entities -> entities.map { it.toDomain() } }
+    val customPlaylistsWithCoverFlow: Flow<List<PlaylistCard>> = dao.getCustomPlaylistsSummaryFlow()
+        .map { rows -> rows.map { it.toDomain() } }
         .flowOn(Dispatchers.IO)
 
     suspend fun createCustomPlaylist(name: String): Long {
@@ -250,35 +339,43 @@ class MusicRepository @Inject constructor(
         dao.bindPlaylistToCloud(playlistId, dirId, dissId)
     }
 
+    /** 切换账号时解除旧账号的云端歌单绑定，避免新账号把操作写到旧账号的 dirId。 */
+    suspend fun clearAllCloudPlaylistBindings() {
+        dao.clearAllCloudPlaylistBindings()
+    }
+
     suspend fun getPlaylistEntity(id: Long): PlaylistEntity? = dao.getPlaylist(id)
 
     suspend fun deleteCustomPlaylist(id: Long) {
-        dao.clearPlaylist(id)
-        dao.deletePlaylist(id)
+        db.withTransaction {
+            dao.clearPlaylist(id)
+            dao.deletePlaylist(id)
+        }
     }
 
     suspend fun addSongToPlaylist(playlistId: Long, item: PlaylistItem) {
-        dao.insertSongIfAbsent(item.toEntity())
-        dao.removeSongFromPlaylist(playlistId, item.songmid)
-        val songs = dao.getSongsInPlaylist(playlistId)
-        val position = songs.size
-        dao.insertPlaylistSongCrossRef(PlaylistSongCrossRef(playlistId, item.songmid, position))
+        if (item.songmid.isBlank()) return
+        db.withTransaction {
+            dao.insertSongIfAbsent(item.toEntity())
+            val nextPos = dao.getMaxPositionInPlaylist(playlistId) + 1
+            dao.insertPlaylistSongCrossRef(PlaylistSongCrossRef(playlistId, item.songmid, nextPos))
+        }
     }
 
     suspend fun addSongsToPlaylist(playlistId: Long, items: List<PlaylistItem>) {
-        if (items.isEmpty()) return
+        val clean = items.filter { it.songmid.isNotBlank() }.distinctBy { it.songmid }
+        if (clean.isEmpty()) return
         db.withTransaction {
-            val songEntities = items.map { it.toEntity() }
-            dao.insertSongsIfAbsent(songEntities)
-            items.forEach { item ->
-                dao.removeSongFromPlaylist(playlistId, item.songmid)
+            val basePos = dao.getMaxPositionInPlaylist(playlistId) + 1
+            clean.chunked(SQLITE_BATCH_SIZE).forEachIndexed { chunkIdx, chunk ->
+                dao.insertSongsIfAbsent(chunk.map { it.toEntity() })
+                val offset = basePos + chunkIdx * SQLITE_BATCH_SIZE
+                dao.insertPlaylistSongCrossRefs(
+                    chunk.mapIndexed { idx, item ->
+                        PlaylistSongCrossRef(playlistId, item.songmid, offset + idx)
+                    }
+                )
             }
-            val currentSongs = dao.getSongsInPlaylist(playlistId)
-            val startPosition = currentSongs.size
-            val crossRefs = items.mapIndexed { index, item ->
-                PlaylistSongCrossRef(playlistId, item.songmid, startPosition + index)
-            }
-            dao.insertPlaylistSongCrossRefs(crossRefs)
         }
     }
 
@@ -287,14 +384,19 @@ class MusicRepository @Inject constructor(
     }
 
     /**
-     * 批量从歌单移除（多选批量操作，对齐桌面端 `removeSongs`）。
+     * 批量从歌单移除（分批事务，支持 >999 首不触碰 SQLite 变量上限）。
      *
      * @return 实际移除的条数
      */
     suspend fun removeSongsFromPlaylist(playlistId: Long, songmids: List<String>): Int {
         if (songmids.isEmpty()) return 0
-        val distinct = songmids.distinct()
-        dao.removeSongsFromPlaylist(playlistId, distinct)
+        val distinct = songmids.filter { it.isNotBlank() }.distinct()
+        if (distinct.isEmpty()) return 0
+        db.withTransaction {
+            distinct.chunked(SQLITE_BATCH_SIZE).forEach { chunk ->
+                dao.removeSongsFromPlaylist(playlistId, chunk)
+            }
+        }
         return distinct.size
     }
 
@@ -304,13 +406,13 @@ class MusicRepository @Inject constructor(
      * @return 实际处理的条数
      */
     suspend fun removeFavorites(songmids: List<String>): Int {
-        initJob.join()
+        ensureSystemPlaylistsInitialized()
         return removeSongsFromPlaylist(_favoritesPlaylistId.value, songmids)
     }
 
     /** 批量从「最近播放」移除。 */
     suspend fun removeRecentSongs(songmids: List<String>): Int {
-        initJob.join()
+        ensureSystemPlaylistsInitialized()
         return removeSongsFromPlaylist(_recentPlaylistId.value, songmids)
     }
 
@@ -324,7 +426,7 @@ class MusicRepository @Inject constructor(
     suspend fun seedCloudPlayCounts(entries: List<Pair<com.ianmusica.android.domain.Song, Int>>) {
         val valid = entries.filter { it.first.id.isNotBlank() && it.second > 0 }
         if (valid.isEmpty()) return
-        initJob.join()
+        ensureSystemPlaylistsInitialized()
         db.withTransaction {
             valid.chunked(SQLITE_BATCH_SIZE).forEach { chunk ->
                 dao.insertSongsIfAbsent(
@@ -348,7 +450,7 @@ class MusicRepository @Inject constructor(
     /** 批量合并云端播放量至本地歌曲表（仅当云端次数更大时提升，不覆盖更高本地播放量）。 */
     suspend fun mergePlayCounts(counts: Map<String, Int>) {
         if (counts.isEmpty()) return
-        initJob.join()
+        ensureSystemPlaylistsInitialized()
         val positiveEntries = counts.entries.filter { it.key.isNotBlank() && it.value > 0 }
         if (positiveEntries.isEmpty()) return
         db.withTransaction {
@@ -390,13 +492,14 @@ class MusicRepository @Inject constructor(
 
     /** 记录一条待写回云端「我喜欢」的意图；同一首歌以最后一次点击为准。 */
     suspend fun enqueuePendingLikeSync(songmid: String, liked: Boolean) {
-        if (songmid.isBlank() || songmid.startsWith("local_")) return
+        if (songmid.isBlank() || LocalTrackIds.isLocalTrackId(songmid)) return
         dao.upsertPendingLikeSync(
             PendingLikeSyncEntity(
                 songmid = songmid,
                 liked = liked,
                 attempts = 0,
                 updatedAt = System.currentTimeMillis(),
+                accountUin = activeAccountUin,
             )
         )
     }
@@ -433,8 +536,8 @@ class MusicRepository @Inject constructor(
         enabled: Boolean,
         payload: String = "",
     ) {
-        if (targetId.isBlank() || targetId.startsWith("local_")) return
-        val opKey = "${type.name}|$targetId"
+        if (targetId.isBlank() || LocalTrackIds.isLocalTrackId(targetId)) return
+        val opKey = PendingCloudOp.buildOpKey(type, targetId, payload)
         dao.upsertPendingCloudOp(
             PendingCloudOpEntity(
                 opKey = opKey,
@@ -444,8 +547,19 @@ class MusicRepository @Inject constructor(
                 payload = payload,
                 attempts = 0,
                 updatedAt = System.currentTimeMillis(),
+                accountUin = activeAccountUin,
             )
         )
+    }
+
+    /** 在线写回成功后清理可能遗留的相反意图离线条目，防止后续补推把最新状态写反。 */
+    suspend fun removePendingCloudOpFor(
+        type: PendingOpType,
+        targetId: String,
+        payload: String = "",
+    ) {
+        if (targetId.isBlank()) return
+        dao.deletePendingCloudOp(PendingCloudOp.buildOpKey(type, targetId, payload))
     }
 
     /** 取一批待派发条目（按入队顺序，已超限的被跳过）。 */
@@ -471,12 +585,12 @@ class MusicRepository @Inject constructor(
     /** 换账号时清空通用队列（把 A 的操作写进 B 是灾难）。 */
     suspend fun clearPendingCloudOpsOnAccountSwitch() = dao.clearPendingCloudOps()
 
-    private fun PlaylistWithCover.toDomain() = PlaylistCard(
-        id = playlist.id,
-        name = playlist.name,
+    private fun CustomPlaylistSummary.toDomain() = PlaylistCard(
+        id = id,
+        name = name,
         coverUrl = coverUrl ?: "",
-        songCount = songs.size,
-        cloudDirId = playlist.cloudDirId,
-        cloudDissId = playlist.cloudDissId,
+        songCount = songCount,
+        cloudDirId = cloudDirId,
+        cloudDissId = cloudDissId,
     )
 }

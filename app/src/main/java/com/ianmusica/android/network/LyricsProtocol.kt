@@ -1,7 +1,9 @@
 package com.ianmusica.android.network
 
 import android.util.Log
+import com.ianmusica.android.domain.LocalTrackIds
 import com.ianmusica.android.domain.LyricLine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -24,17 +26,22 @@ class LyricsProtocol @Inject constructor(
     }
 
     suspend fun getLyrics(songmid: String): List<LyricLine> = withContext(Dispatchers.IO) {
-        if (songmid.isBlank()) return@withContext emptyList()
+        if (songmid.isBlank() || LocalTrackIds.isLocalTrackId(songmid)) return@withContext emptyList()
         try {
             val cachedSongId = jsonParser.getCachedSongId(songmid)
             var primary = fetchPlayLyricInfo(songmid = songmid, songId = cachedSongId)
 
-            // 未命中缓存 songId 且直传 songMid 结果不足时，补查一次单曲详情获取数字 songId 再试
+            // 未命中缓存 songId 且直传 songMid 结果不足时，补查一次单曲详情获取数字 songId 再试并写回缓存
             if (primary.size < MIN_COMPLETE_LYRIC_LINES && cachedSongId == null) {
-                val resolvedSongId = runCatching {
+                val resolvedSongId = try {
                     transport.apiService.getPlaySingleSong(songmid).data?.firstOrNull()?.id
-                }.getOrNull()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
                 if (resolvedSongId != null && resolvedSongId > 0) {
+                    jsonParser.cacheSongId(songmid, resolvedSongId)
                     val byId = fetchPlayLyricInfo(songmid = songmid, songId = resolvedSongId)
                     primary = lyricParser.chooseRicherLyrics(primary, byId)
                 }
@@ -46,13 +53,16 @@ class LyricsProtocol @Inject constructor(
                 primary = lyricParser.chooseRicherLyrics(primary, classic)
             }
             primary
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "getLyrics error songmid=$songmid", e)
-            runCatching { fetchClassicLrcFallback(songmid) }.getOrDefault(emptyList())
+            fetchClassicLrcFallback(songmid)
         }
     }
 
     suspend fun getLyrics(songmid: String, songId: Int): List<LyricLine> = withContext(Dispatchers.IO) {
+        if (LocalTrackIds.isLocalTrackId(songmid)) return@withContext emptyList()
         try {
             var primary = fetchPlayLyricInfo(songmid = songmid, songId = songId.takeIf { it > 0 })
             if (primary.size < MIN_COMPLETE_LYRIC_LINES && songmid.isNotBlank()) {
@@ -60,10 +70,12 @@ class LyricsProtocol @Inject constructor(
                 primary = lyricParser.chooseRicherLyrics(primary, classic)
             }
             primary
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "getLyrics error songId=$songId", e)
             if (songmid.isNotBlank()) {
-                runCatching { fetchClassicLrcFallback(songmid) }.getOrDefault(emptyList())
+                fetchClassicLrcFallback(songmid)
             } else {
                 emptyList()
             }
@@ -118,8 +130,8 @@ class LyricsProtocol @Inject constructor(
     }
 
     private suspend fun fetchClassicLrcFallback(songmid: String): List<LyricLine> {
-        if (songmid.isBlank() || songmid.startsWith("local_")) return emptyList()
-        return runCatching {
+        if (songmid.isBlank() || LocalTrackIds.isLocalTrackId(songmid)) return emptyList()
+        return try {
             val raw = transport.apiService.getClassicLyricRaw(songmid).string()
             val jsonStart = raw.indexOf('{')
             val jsonEnd = raw.lastIndexOf('}')
@@ -129,8 +141,11 @@ class LyricsProtocol @Inject constructor(
             val transB64 = obj.optString("trans", "")
             if (lyricB64.isBlank()) return emptyList()
             lyricParser.parse(qrcRaw = null, lyricRaw = lyricB64, transRaw = transB64)
-        }.onFailure {
-            Log.d(TAG, "经典 LRC 兜底跳过 songmid=$songmid: ${it.message}")
-        }.getOrDefault(emptyList())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.d(TAG, "经典 LRC 兜底跳过 songmid=$songmid: ${e.message}")
+            emptyList()
+        }
     }
 }

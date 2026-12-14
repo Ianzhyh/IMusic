@@ -5,6 +5,7 @@ import com.ianmusica.android.domain.AiDictEntry
 import com.ianmusica.android.domain.LyricEnhanceRepository
 import com.ianmusica.android.domain.MultiStyleTranslation
 import com.ianmusica.android.domain.SingingAnnotation
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -32,6 +33,7 @@ class LyricEnhanceProtocol @Inject constructor(
     companion object {
         private const val TAG = "LyricEnhance"
         private const val MODULE = "music.musichallSong.PlayLyricInfo"
+        private val TIMESTAMP_REGEX = Regex("""^(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?$""")
     }
 
     override suspend fun getMultiStyleTranslations(songId: Int): List<MultiStyleTranslation> =
@@ -80,9 +82,14 @@ class LyricEnhanceProtocol @Inject constructor(
             put("comm", jsonParser.buildAndroidCommJson())
             put("req_0", musicuClient.module(MODULE, method, param))
         }
-        return runCatching {
+        return try {
             musicuClient.postForData(payload, "req_0", MusicuClient.Channel.SIGNED, MusicuClient.TimeoutTier.READ)
-        }.onFailure { Log.w(TAG, "$method 获取失败", it) }.getOrDefault(JSONObject())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "$method 获取失败", e)
+            JSONObject()
+        }
     }
 
     // ==================== 纯解析（可单测） ====================
@@ -208,7 +215,7 @@ class LyricEnhanceProtocol @Inject constructor(
         val trimmed = raw.trim().removePrefix("[").removeSuffix("]")
         if (trimmed.isEmpty()) return 0L
         trimmed.toLongOrNull()?.let { return it }
-        val match = Regex("""^(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?$""").find(trimmed) ?: return 0L
+        val match = TIMESTAMP_REGEX.find(trimmed) ?: return 0L
         val min = match.groupValues[1].toLongOrNull() ?: return 0L
         val sec = match.groupValues[2].toLongOrNull() ?: return 0L
         val frac = match.groupValues[3]

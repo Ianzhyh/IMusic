@@ -6,6 +6,7 @@ import com.ianmusica.android.domain.MvFilter
 import com.ianmusica.android.domain.MvPreview
 import com.ianmusica.android.domain.MvRepository
 import com.ianmusica.android.domain.MvStreamUrls
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -69,9 +70,14 @@ class MvProtocol @Inject constructor(
                 },
             )
         }
-        val data = runCatching {
+        val data = try {
             musicuClient.postForData(payload, "req_0", MusicuClient.Channel.SIGNED, MusicuClient.TimeoutTier.READ)
-        }.onFailure { Log.w(TAG, "MV 列表获取失败", it) }.getOrDefault(JSONObject())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "MV 列表获取失败", e)
+            JSONObject()
+        }
 
         parseMvList(data)
     }
@@ -89,9 +95,14 @@ class MvProtocol @Inject constructor(
                 },
             )
         }
-        val data = runCatching {
+        val data = try {
             musicuClient.postForData(payload, "req_0", MusicuClient.Channel.SIGNED, MusicuClient.TimeoutTier.READ)
-        }.onFailure { Log.w(TAG, "MV 详情获取失败", it) }.getOrDefault(JSONObject())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "MV 详情获取失败", e)
+            JSONObject()
+        }
 
         parseMvDetail(data, clean)
     }
@@ -114,9 +125,14 @@ class MvProtocol @Inject constructor(
                 },
             )
         }
-        val data = runCatching {
+        val data = try {
             musicuClient.postForData(payload, "req_0", MusicuClient.Channel.SIGNED, MusicuClient.TimeoutTier.READ)
-        }.onFailure { Log.w(TAG, "MV 播放地址获取失败 vid=$cleanVid", it) }.getOrDefault(JSONObject())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "MV 播放地址获取失败 vid=$cleanVid", e)
+            JSONObject()
+        }
 
         parseMvStreamUrls(data, cleanVid)
     }

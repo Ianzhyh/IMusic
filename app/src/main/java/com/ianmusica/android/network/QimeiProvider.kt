@@ -6,21 +6,23 @@ import android.provider.Settings
 import android.util.Log
 import com.ianmusica.android.di.ApplicationScope
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
-import java.io.OutputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -330,9 +332,17 @@ class QimeiProvider @Inject constructor(
     }
 
     private val prefs by lazy { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
+    private val httpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
 
     private val lock = Mutex()
-    private val refreshing = AtomicBoolean(false)
+
+    @Volatile
+    private var prefsLoaded = false
 
     @Volatile
     private var cachedQ16: String = ""
@@ -355,11 +365,19 @@ class QimeiProvider @Inject constructor(
     val q36: String get() = cachedQ36
 
     init {
-        // 同步读缓存（SharedPreferences 在构造期读一次，微秒级），随后异步补拉。
+        // 避免构造期同步读取磁盘 SharedPreferences 阻塞主线程：统一切后台 IO 加载并按需刷新
+        scope.launch(Dispatchers.IO) {
+            loadPrefsIfNeeded()
+            refreshIfNeeded()
+        }
+    }
+
+    private fun loadPrefsIfNeeded() {
+        if (prefsLoaded) return
         cachedQ16 = prefs.getString(KEY_Q16, "").orEmpty()
         cachedQ36 = prefs.getString(KEY_Q36, "").orEmpty()
         cachedAtSeconds = prefs.getLong(KEY_TS, 0L)
-        scope.launch { refreshIfNeeded() }
+        prefsLoaded = true
     }
 
     /** 缓存是否仍然有效（24h）。 */
@@ -369,26 +387,37 @@ class QimeiProvider @Inject constructor(
     /**
      * 确保 QIMEI 可用：缓存失效时拉取一次。
      *
-     * 并发安全（Mutex + AtomicBoolean），失败静默返回旧值，绝不向调用方抛异常。
+     * 真 Single-Flight（Mutex 等待而非提前空返回）：`AndroidSessionProvider` 调用时会真正等到 QIMEI 落盘，
+     * 避免冷启动发出无指纹的 `GetSession`。失败静默保留旧值，不向调用方抛异常。
      */
     suspend fun refreshIfNeeded() {
+        if (!prefsLoaded) {
+            withContext(Dispatchers.IO) { loadPrefsIfNeeded() }
+        }
         if (isCacheFresh()) return
-        if (!refreshing.compareAndSet(false, true)) return
-        try {
-            lock.withLock {
-                if (isCacheFresh()) return
-                runCatching { fetchQimei() }
-                    .onFailure { Log.w(TAG, "QIMEI 获取失败, 保留旧值", it) }
+        lock.withLock {
+            if (isCacheFresh()) return
+            try {
+                fetchQimei()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "QIMEI 获取失败, 保留旧值", e)
             }
-        } finally {
-            refreshing.set(false)
         }
     }
 
     /** 强制刷新（登录成功后调用，确保新会话带新指纹）。 */
     suspend fun forceRefresh() {
-        runCatching { lock.withLock { fetchQimei() } }
-            .onFailure { Log.w(TAG, "QIMEI 强制刷新失败", it) }
+        lock.withLock {
+            try {
+                fetchQimei()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "QIMEI 强制刷新失败", e)
+            }
+        }
     }
 
     private suspend fun fetchQimei() = withContext(Dispatchers.IO) {
@@ -397,8 +426,6 @@ class QimeiProvider @Inject constructor(
         val headers = buildQimeiHeaders(timestampMs / 1000L)
         val raw = post(QIMEI_URL, headers, body.toString())
         if (com.ianmusica.android.BuildConfig.DEBUG) {
-            // 仅 debug 构建打印原始报文：QIMEI 响应层级在不同版本间变过两次，
-            // 解析写错时 q16/q36 会退化成同一个值，必须能看到真报文才定位得了。
             Log.d(TAG, "QIMEI raw response: ${raw.take(1200)}")
         }
         val outer = JSONObject(raw)
@@ -420,25 +447,19 @@ class QimeiProvider @Inject constructor(
     }
 
     private fun post(url: String, headers: Map<String, String>, body: String): String {
-        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 10_000
-            readTimeout = 15_000
-            doOutput = true
-            headers.forEach { (key, value) -> setRequestProperty(key, value) }
-        }
-        try {
-            connection.outputStream.use { output: OutputStream ->
-                output.write(body.toByteArray(Charsets.UTF_8))
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+        headers.forEach { (key, value) ->
+            if (!key.equals("Content-Type", ignoreCase = true) && !key.equals("Host", ignoreCase = true)) {
+                reqBuilder.header(key, value)
             }
-            val code = connection.responseCode
-            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            if (code !in 200..299) throw IllegalStateException("QIMEI HTTP $code")
+        }
+        httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+            val text = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) throw IllegalStateException("QIMEI HTTP ${resp.code}")
             if (text.isBlank()) throw IllegalStateException("QIMEI 响应为空")
             return text
-        } finally {
-            connection.disconnect()
         }
     }
 

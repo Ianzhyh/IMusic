@@ -50,6 +50,9 @@ class CookieCipher @Inject constructor() {
         fun encodeWithPrefix(value: String): String = "$PREFIX$value"
     }
 
+    @Volatile
+    private var cachedKey: SecretKey? = null
+
     /** 加密；失败或 Keystore 不可用时返回明文（调用方无需区分）。 */
     fun encrypt(plain: String): String {
         if (plain.isEmpty()) return ""
@@ -64,6 +67,7 @@ class CookieCipher @Inject constructor() {
             body.copyInto(packed, iv.size)
             PREFIX + Base64.getEncoder().encodeToString(packed)
         } catch (e: Exception) {
+            cachedKey = null
             Log.w(TAG, "Cookie 加密失败, 降级为明文存储", e)
             plain
         }
@@ -83,6 +87,7 @@ class CookieCipher @Inject constructor() {
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, iv))
             String(cipher.doFinal(body), Charsets.UTF_8)
         } catch (e: Exception) {
+            cachedKey = null
             // 典型场景：用户清了应用数据 / 恢复备份导致 Keystore 密钥丢失。
             // 此时密文不可恢复，只能丢弃并要求重新登录，绝不能把乱码当 Cookie 用。
             Log.w(TAG, "Cookie 解密失败, 视为无凭证", e)
@@ -90,13 +95,20 @@ class CookieCipher @Inject constructor() {
         }
     }
 
-    private fun obtainKey(): SecretKey? = try {
-        val keyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
-        (keyStore.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry)?.secretKey
-            ?: generateKey()
-    } catch (e: Exception) {
-        Log.w(TAG, "Keystore 不可用, 使用明文存储", e)
-        null
+    /** 串行化 Keystore 首次建钥与查询，杜绝并发首启时互相覆盖 AES 密钥导致密文永久损坏。 */
+    @Synchronized
+    private fun obtainKey(): SecretKey? {
+        cachedKey?.let { return it }
+        return try {
+            val keyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
+            val key = (keyStore.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry)?.secretKey
+                ?: generateKey()
+            cachedKey = key
+            key
+        } catch (e: Exception) {
+            Log.w(TAG, "Keystore 不可用, 使用明文存储", e)
+            null
+        }
     }
 
     private fun generateKey(): SecretKey {

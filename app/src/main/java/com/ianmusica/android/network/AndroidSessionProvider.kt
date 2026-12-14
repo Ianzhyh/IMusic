@@ -4,33 +4,32 @@ import android.content.Context
 import android.util.Log
 import com.ianmusica.android.di.ApplicationScope
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
  * Android 设备匿名会话（`uid` + `sid`）管理器。
  *
- * 对齐 `qqmusic_api/utils/android_session.py::AndroidSessionManager`：
  * - 首次请求用 `caller=2`，跨自然日保活刷新用 `caller=1`；
- * - 会话按自然日过期（不是 24 小时滚动），跨日后刷新一次；
- * - 落 SharedPreferences 持久化，进程重启后仍可复用；
- * - 刷新并发安全（Mutex + 双检），失败静默返回旧值。
- *
- * 这个东西是「听歌流水上报能不能被官方记到账」的关键之一：`stat6` 侧用 `uid`
- * 关联本次播放行为，缺了它服务端只能看到一条无归属的流水。
+ * - 会话按自然日过期，跨日后刷新一次；
+ * - 落 SharedPreferences 持久化（异步 IO 懒读，不阻塞冷启动主线程）；
+ * - 刷新走真 Single-Flight Mutex 等待 + OkHttpClient 连接复用 + HTTP 2xx 严格校验。
  */
 @Singleton
 class AndroidSessionProvider @Inject constructor(
@@ -70,13 +69,29 @@ class AndroidSessionProvider @Inject constructor(
     }
 
     private val prefs by lazy { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
+    private val httpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
     private val lock = Mutex()
-    private val refreshing = AtomicBoolean(false)
+
+    @Volatile
+    private var prefsLoaded = false
 
     @Volatile
     private var cached: AndroidSession? = null
 
     init {
+        scope.launch(Dispatchers.IO) {
+            loadPrefsIfNeeded()
+            ensure()
+        }
+    }
+
+    private fun loadPrefsIfNeeded() {
+        if (prefsLoaded) return
         val uid = prefs.getString(KEY_UID, "").orEmpty()
         val sid = prefs.getString(KEY_SID, "").orEmpty()
         val savedAt = prefs.getLong(KEY_SAVED_AT, 0L)
@@ -84,7 +99,7 @@ class AndroidSessionProvider @Inject constructor(
             cached = AndroidSession(uid, sid, savedAt)
             jsonParser.updateAndroidSession(uid, sid)
         }
-        scope.launch { ensure() }
+        prefsLoaded = true
     }
 
     /** 最近一次可用的会话（可能为 null，例如首次启动且网络不可用）。 */
@@ -94,31 +109,33 @@ class AndroidSessionProvider @Inject constructor(
     val uidOrEmpty: String get() = cached?.uid.orEmpty()
 
     /**
-     * 确保会话可用：当天缓存直接复用，跨日刷新一次。
+     * 确保会话可用：当天缓存直接复用，跨日刷新一次（真 Single-Flight Mutex 等待，不提前返回 null）。
      *
      * 失败时返回旧值（可能为 null），不抛异常。
      */
     suspend fun ensure(): AndroidSession? {
+        if (!prefsLoaded) {
+            withContext(Dispatchers.IO) { loadPrefsIfNeeded() }
+        }
         cached?.takeIf { it.savedToday() }?.let { return it }
-        if (!refreshing.compareAndSet(false, true)) return cached
-        try {
-            lock.withLock {
-                cached?.takeIf { it.savedToday() }?.let { return it }
-                val stale = cached
-                return runCatching {
-                    fetch(stale, if (stale == null) CALLER_FIRST else CALLER_REFRESH)
-                }.onFailure { Log.w(TAG, "会话刷新失败, 沿用旧值", it) }
-                    .getOrNull() ?: stale
+        return lock.withLock {
+            cached?.takeIf { it.savedToday() }?.let { return@withLock it }
+            val stale = cached
+            try {
+                fetch(stale, if (stale == null) CALLER_FIRST else CALLER_REFRESH)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "会话刷新失败, 沿用旧值", e)
+                stale
             }
-        } finally {
-            refreshing.set(false)
         }
     }
 
     private suspend fun fetch(stale: AndroidSession?, caller: Int): AndroidSession =
         withContext(Dispatchers.IO) {
-            // 与上游 android_session.py:131 一致：冷启动先等待 QIMEI 刷新，避免无指纹发 GetSession。
-            runCatching { qimeiProvider.refreshIfNeeded() }
+            // 真等待 QIMEI 刷新完成后再发 GetSession，确保带上真实设备指纹
+            qimeiProvider.refreshIfNeeded()
             val device = qimeiProvider.device
             val body = JSONObject().apply {
                 put(
@@ -145,21 +162,17 @@ class AndroidSessionProvider @Inject constructor(
                 })
             }
 
-            val connection = (URL(SESSION_URL).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 10_000
-                readTimeout = 15_000
-                doOutput = true
-                setRequestProperty("User-Agent", device.userAgent)
-                setRequestProperty("Referer", "https://y.qq.com/")
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            }
-            val text = try {
-                connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-                val stream = if (connection.responseCode in 200..299) connection.inputStream else connection.errorStream
-                stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            } finally {
-                connection.disconnect()
+            val req = Request.Builder()
+                .url(SESSION_URL)
+                .header("User-Agent", device.userAgent)
+                .header("Referer", "https://y.qq.com/")
+                .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+
+            val text = httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) throw IllegalStateException("GetSession HTTP ${resp.code}")
+                raw
             }
             if (text.isBlank()) throw IllegalStateException("GetSession 响应为空")
 
@@ -194,4 +207,3 @@ class AndroidSessionProvider @Inject constructor(
             }
         }
 }
-

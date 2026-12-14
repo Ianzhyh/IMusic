@@ -5,6 +5,7 @@ import com.ianmusica.android.data.local.PendingCloudOpEntity
 import com.ianmusica.android.domain.DislikeCategory
 import com.ianmusica.android.domain.PendingOpType
 import com.ianmusica.android.network.QQUserCloudProtocol
+import kotlinx.coroutines.CancellationException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -68,6 +69,8 @@ class PendingCloudOpDispatcher @Inject constructor(
 
                 PendingOpType.DISLIKE -> dispatchDislike(op)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "派发失败 type=${op.type} target=${op.targetId}", e)
             false

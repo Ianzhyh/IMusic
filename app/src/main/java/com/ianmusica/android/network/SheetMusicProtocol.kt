@@ -5,7 +5,11 @@ import com.ianmusica.android.domain.SheetMusic
 import com.ianmusica.android.domain.SheetMusicAvailability
 import com.ianmusica.android.domain.SheetMusicRepository
 import com.ianmusica.android.domain.SheetSource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import javax.inject.Inject
@@ -54,9 +58,14 @@ class SheetMusicProtocol @Inject constructor(
                 put("comm", h5Comm())
                 put("req_0", musicuClient.module(MODULE, "HasSheetMusic") { put("songMid", mid) })
             }
-            val data = runCatching {
+            val data = try {
                 musicuClient.postForData(payload, "req_0", MusicuClient.Channel.SIGNED, MusicuClient.TimeoutTier.READ)
-            }.onFailure { Log.w(TAG, "HasSheetMusic 失败 mid=$mid", it) }.getOrDefault(JSONObject())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "HasSheetMusic 失败 mid=$mid", e)
+                JSONObject()
+            }
             SheetMusicAvailability(
                 hasGuitar = firstBool(data, "has_guitar", "hasGuitar", "guitar"),
                 hasChongChong = firstBool(data, "has_chong_chong", "hasChongChong", "chongchong"),
@@ -69,14 +78,25 @@ class SheetMusicProtocol @Inject constructor(
             val mid = songMid.trim()
             if (mid.isEmpty() || sources.isEmpty()) return@withContext emptyList()
 
-            // 顺序拉取并按 scoreMid 去重：同一份谱可能同时出现在多个来源，
-            // 先到的（用户上传优先）保留，避免三个来源的重复项把列表刷满。
+            // 并发拉取多个曲谱来源，再按排序后的来源优先级去重合并（兼顾速度与用户上传优先顺序）
+            val sortedSources = sources.sorted()
+            val resultsBySource = coroutineScope {
+                sortedSources.map { source ->
+                    async {
+                        try {
+                            fetchSource(mid, source)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w(TAG, "曲谱来源 $source 获取失败 mid=$mid", e)
+                            emptyList()
+                        }
+                    }
+                }.awaitAll()
+            }
             val seen = LinkedHashSet<String>()
             val merged = ArrayList<SheetMusic>()
-            for (source in sources.sorted()) {
-                val items = runCatching { fetchSource(mid, source) }
-                    .onFailure { Log.w(TAG, "曲谱来源 $source 获取失败 mid=$mid", it) }
-                    .getOrDefault(emptyList())
+            for (items in resultsBySource) {
                 for (item in items) {
                     val key = item.scoreMid.ifEmpty { "${item.scoreName}#${item.previewUrl}" }
                     if (seen.add(key)) merged.add(item)
@@ -103,10 +123,12 @@ class SheetMusicProtocol @Inject constructor(
                 },
             )
         }
-        val response = runCatching {
+        val response = try {
             musicuClient.post(payload, MusicuClient.Channel.SIGNED, MusicuClient.TimeoutTier.READ_HEAVY)
-        }.getOrElse {
-            Log.w(TAG, "$method 请求失败", it)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "$method 请求失败", e)
             return emptyList()
         }
         val item = response.optJSONObject("req_0") ?: return emptyList()

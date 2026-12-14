@@ -6,8 +6,10 @@ import com.ianmusica.android.domain.CommentPage
 import com.ianmusica.android.domain.CommentRepository
 import com.ianmusica.android.domain.CommentSortType
 import com.ianmusica.android.domain.CommentVerifyRequiredException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
@@ -43,6 +45,13 @@ class CommentProtocol @Inject constructor(
         private const val CURSOR_REC_PREFIX = "rec:"
         private const val CURSOR_HOT_PREFIX = "hot:"
         private const val CURSOR_NEW_PREFIX = "new:"
+    }
+
+    private val fastClient: OkHttpClient by lazy {
+        transport.okHttpClient.newBuilder()
+            .connectTimeout(3500, TimeUnit.MILLISECONDS)
+            .readTimeout(4500, TimeUnit.MILLISECONDS)
+            .build()
     }
 
     override val isLoggedIn: Boolean
@@ -89,6 +98,8 @@ class CommentProtocol @Inject constructor(
             val raw = getFast(url)
             if (raw.isNotBlank()) CommentJson.parseComments(JSONObject(raw))
             else CommentPage(emptyList(), 0)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "getComments 失败: $songmid ($sortType)", e)
             CommentPage(emptyList(), 0)
@@ -205,7 +216,11 @@ class CommentProtocol @Inject constructor(
                     })
                 })
             }
-            val root = transport.postSignedMusicu(payload)
+            val root = transport.postSignedMusicu(
+                payload = payload,
+                client = transport.okHttpClient,
+                allowPlainFallback = false,
+            )
             val req = root.optJSONObject("social")
             val code = req?.optInt("code", -1) ?: -1
             val data = req?.optJSONObject("data")
@@ -221,6 +236,8 @@ class CommentProtocol @Inject constructor(
                 }
                 Result.failure(IllegalStateException(msg))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "likeComment failed: $commentId", e)
             Result.failure(IllegalStateException("网络异常，点赞失败"))
@@ -257,8 +274,14 @@ class CommentProtocol @Inject constructor(
                     })
                 })
             }
-            val root = transport.postSignedMusicu(payload)
+            val root = transport.postSignedMusicu(
+                payload = payload,
+                client = transport.okHttpClient,
+                allowPlainFallback = false,
+            )
             parseAddCommentResult(root, trimmed)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "postComment failed: $songmid", e)
             Result.failure(IllegalStateException("网络异常，评论发送失败"))
@@ -375,6 +398,8 @@ class CommentProtocol @Inject constructor(
             val raw = getFast(url)
             if (raw.isNotBlank()) CommentJson.parseComments(JSONObject(raw))
             else CommentPage(emptyList(), 0)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "getReplies failed: $parentCommentId", e)
             CommentPage(emptyList(), 0)
@@ -432,8 +457,14 @@ class CommentProtocol @Inject constructor(
                     })
                 })
             }
-            val root = transport.postSignedMusicu(payload)
+            val root = transport.postSignedMusicu(
+                payload = payload,
+                client = transport.okHttpClient,
+                allowPlainFallback = false,
+            )
             parseDeleteCommentResult(root)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "deleteComment failed: $commentId", e)
             Result.failure(IllegalStateException("网络异常，删除评论失败"))
@@ -566,8 +597,10 @@ class CommentProtocol @Inject constructor(
             val raw = getFast(url)
             if (raw.isBlank()) return null
             val id = CommentJson.parseNumericSongId(JSONObject(raw))
-            if (id != null) jsonParser.cacheSongId(songmid, id.toInt())
+            id?.toIntOrNull()?.let { jsonParser.cacheSongId(songmid, it) }
             id
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "转换数字歌曲 ID 失败（忽略）: $songmid", e)
             null
@@ -575,12 +608,8 @@ class CommentProtocol @Inject constructor(
     }
 
     private fun getFast(url: String): String {
-        val client = transport.okHttpClient.newBuilder()
-            .connectTimeout(3500, TimeUnit.MILLISECONDS)
-            .readTimeout(4500, TimeUnit.MILLISECONDS)
-            .build()
         val request = okhttp3.Request.Builder().url(url).build()
-        client.newCall(request).execute().use { response ->
+        fastClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return ""
             return response.body?.string().orEmpty()
         }

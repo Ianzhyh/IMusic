@@ -91,7 +91,7 @@ class SearchProtocol @Inject constructor(
 
     override suspend fun suggestions(query: String): List<String> = withContext(Dispatchers.IO) {
         if (query.isBlank()) return@withContext emptyList()
-        runCatching {
+        try {
             val payload = JSONObject().apply {
                 put("comm", jsonParser.buildCommJson(ct = 24, cv = 4747474))
                 put("smartbox", JSONObject().apply {
@@ -107,7 +107,7 @@ class SearchProtocol @Inject constructor(
             }
             val data = transport.postSignedMusicu(payload)
                 .optJSONObject("smartbox")?.optJSONObject("data")
-            val items = data?.optJSONArray("items") ?: return@runCatching emptyList()
+            val items = data?.optJSONArray("items") ?: return@withContext emptyList()
             (0 until items.length()).mapNotNull { index ->
                 val item = items.optJSONObject(index) ?: return@mapNotNull null
                 item.optString("hint")
@@ -116,13 +116,16 @@ class SearchProtocol @Inject constructor(
                     .replace("</em>", "")
                     .takeIf { it.isNotBlank() }
             }.distinct().take(SERVER_ALL)
-        }.onFailure {
-            Log.w(TAG, "suggestions 失败: $query", it)
-        }.getOrDefault(emptyList())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "suggestions 失败: $query", e)
+            emptyList()
+        }
     }
 
     override suspend fun hotSearchWords(): List<String> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val payload = JSONObject().apply {
                 put("comm", jsonParser.buildCommJson(ct = 24, cv = 4747474))
                 put("hotkey", JSONObject().apply {
@@ -133,7 +136,7 @@ class SearchProtocol @Inject constructor(
             }
             val data = transport.postSignedMusicu(payload)
                 .optJSONObject("hotkey")?.optJSONObject("data")
-            val array = data?.optJSONArray("vec_hotkey") ?: return@runCatching emptyList()
+            val array = data?.optJSONArray("vec_hotkey") ?: return@withContext emptyList()
             (0 until array.length()).mapNotNull { index ->
                 val item = array.optJSONObject(index) ?: return@mapNotNull null
                 item.optString("query")
@@ -141,9 +144,12 @@ class SearchProtocol @Inject constructor(
                     .ifBlank { item.optString("hotkey") }
                     .takeIf { it.isNotBlank() }
             }.distinct().take(SERVER_ALL)
-        }.onFailure {
-            Log.w(TAG, "hotSearchWords 失败", it)
-        }.getOrDefault(emptyList())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "hotSearchWords 失败", e)
+            emptyList()
+        }
     }
 
     override suspend fun search(query: String): List<Song> = runSearch(query, type = null) { response ->

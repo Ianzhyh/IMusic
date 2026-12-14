@@ -10,6 +10,7 @@ import com.ianmusica.android.domain.DislikeCategory
 import com.ianmusica.android.domain.DislikeEntry
 import com.ianmusica.android.domain.DislikeOverview
 import com.ianmusica.android.domain.ListenRankEntry
+import com.ianmusica.android.domain.LocalTrackIds
 import com.ianmusica.android.domain.PendingOpType
 import com.ianmusica.android.domain.PlaylistItem
 import com.ianmusica.android.domain.QQUserProfile
@@ -19,6 +20,8 @@ import com.ianmusica.android.domain.UserMusicGeneSummary
 import com.ianmusica.android.domain.toPlaylistItem
 import com.ianmusica.android.network.QQMusicJsonParser
 import com.ianmusica.android.network.QQUserCloudProtocol
+import com.ianmusica.android.network.StreamProtocol
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -26,34 +29,73 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * QQ 音乐账号与云端曲库双向同步协调器（云端为主 + 本地缓存离线可用 + 双向写回）：
- * - 监听 Cookie 变化：登录后自动拉取用户资料/头像/VIP、云端「我喜欢」（合并入本地 Favorites 缓存离线可读）、
- *   云端自建/收藏歌单、收藏专辑、关注歌手与最近播放；
- * - 双向写回：收藏红心、歌单创建/删除/收藏时自动写回 QQ 音乐云端，同时本地立即可见；
- * - 退出登录时自动清空云端状态并无缝回退纯本地曲库。
+ * QQ 音乐账号与云端曲库双向同步协调器（云端为主 + 本地缓存离线可用 + 双向写回 + 跨号严格隔离）：
+ * - 监听 Cookie 变化：登录后自动拉取用户资料/头像/VIP、云端「我喜欢」、自建/收藏歌单、专辑、歌手与听歌统计；
+ * - 严格跨账号隔离：持久化 `lastSyncedAccountUin`，游客首次登录才合并本地红心与歌单，切换至不同账号时丢弃旧账号离线队列且绝不回推旧账号红心/歌单；
+ * - 同账号多端一致：完整拉取到云端「我喜欢」后按云端对齐本地，他端取消喜欢不再被本地复活；
+ * - 退出登录时清空云端状态、重置 VIP 取流提示并清掉旧权限下的流地址缓存。
  */
 @Singleton
-class QQAccountRepository @Inject constructor(
+class QQAccountRepository private constructor(
     private val appPreferences: AppPreferences,
     private val cloudProtocol: QQUserCloudProtocol,
     private val musicRepository: MusicRepository,
     private val jsonParser: QQMusicJsonParser,
-    @ApplicationScope private val scope: CoroutineScope,
-    /**
-     * 通用写回队列派发器。
-     *
-     * 带默认值：既有单测的构造调用（5 参数）无需同步修改，
-     * 且它依赖的 cloudProtocol/musicRepository 都在上面已注入。
-     */
-    private val pendingOpDispatcher: PendingCloudOpDispatcher = PendingCloudOpDispatcher(cloudProtocol),
+    private val scope: CoroutineScope,
+    private val pendingOpDispatcher: PendingCloudOpDispatcher,
+    private val streamUrlCacheRepository: StreamUrlCacheRepository?,
+    private val streamProtocol: StreamProtocol?,
+    @Suppress("UNUSED_PARAMETER") marker: Unit,
 ) {
+    @Inject
+    constructor(
+        appPreferences: AppPreferences,
+        cloudProtocol: QQUserCloudProtocol,
+        musicRepository: MusicRepository,
+        jsonParser: QQMusicJsonParser,
+        @ApplicationScope scope: CoroutineScope,
+        pendingOpDispatcher: PendingCloudOpDispatcher,
+        streamUrlCacheRepository: StreamUrlCacheRepository,
+        streamProtocol: StreamProtocol,
+    ) : this(
+        appPreferences = appPreferences,
+        cloudProtocol = cloudProtocol,
+        musicRepository = musicRepository,
+        jsonParser = jsonParser,
+        scope = scope,
+        pendingOpDispatcher = pendingOpDispatcher,
+        streamUrlCacheRepository = streamUrlCacheRepository,
+        streamProtocol = streamProtocol,
+        marker = Unit,
+    )
+
+    internal constructor(
+        appPreferences: AppPreferences,
+        cloudProtocol: QQUserCloudProtocol,
+        musicRepository: MusicRepository,
+        jsonParser: QQMusicJsonParser,
+        scope: CoroutineScope,
+        pendingOpDispatcher: PendingCloudOpDispatcher = PendingCloudOpDispatcher(cloudProtocol),
+    ) : this(
+        appPreferences = appPreferences,
+        cloudProtocol = cloudProtocol,
+        musicRepository = musicRepository,
+        jsonParser = jsonParser,
+        scope = scope,
+        pendingOpDispatcher = pendingOpDispatcher,
+        streamUrlCacheRepository = null,
+        streamProtocol = null,
+        marker = Unit,
+    )
     private val _profile = MutableStateFlow<QQUserProfile?>(null)
     val profile: StateFlow<QQUserProfile?> = _profile.asStateFlow()
 
@@ -122,42 +164,48 @@ class QQAccountRepository @Inject constructor(
 
     /** 保证「常听种子」补拉不会并发触发（首页与下拉刷新可能同时进来）。 */
     private val rankSeedMutex = Mutex()
+    private val syncMutex = Mutex()
+    private val flushMutex = Mutex()
+    private val insightsMutex = Mutex()
+    private val dislikesMutex = Mutex()
 
     @Volatile
     private var lastRankSeedFetchAtMs = 0L
 
-    /**
-     * 上一次同步归属的账号 uin。
-     *
-     * 用途：待同步红心队列是**跨账号共享**的一张表，若用户在 A 账号离线点了红心、随后换登 B 账号，
-     * 补推就会把 A 的喜欢写进 B 的云端。因此 uin 一变就清空队列。
-     */
+    /** 进程内缓存的上次归属 UIN（与持久化 `AppPreferences.LAST_SYNCED_ACCOUNT_UIN` 联动）。 */
     @Volatile
     private var lastSyncedUin: String = ""
+
+    /** 记录本次由内部 token 续期写回的 Cookie，防止 cookieStateFlow 再次回调触发重复全量同步。 */
+    @Volatile
+    private var lastSelfRefreshedCookie: String = ""
 
     val isLoggedIn: Boolean
         get() = jsonParser.isLoggedIn()
 
     init {
         scope.launch {
-            var isInitialBootEmission = true
+            var hasTriggeredBootSync = false
             appPreferences.cookieStateFlow
-                .collect { cookie ->
-                    val bootDelay = isInitialBootEmission
-                    isInitialBootEmission = false
+                .collectLatest { cookie ->
+                    if (cookie.isNotBlank() && cookie == lastSelfRefreshedCookie) {
+                        return@collectLatest
+                    }
                     if (cookie.isBlank() || !jsonParser.isLoggedIn()) {
                         clearCloudState()
                     } else {
+                        val isFirstLoggedInEmission = !hasTriggeredBootSync
+                        hasTriggeredBootSync = true
                         syncAllFromCloud(
                             attemptRefresh = true,
-                            deferHeavySyncMs = if (bootDelay) 1800L else 0L,
+                            deferHeavySyncMs = if (isFirstLoggedInEmission) 1800L else 0L,
                         )
                     }
                 }
         }
     }
 
-    /** 拉取账号全部云端数据并与本地缓存合并。 */
+    /** 拉取账号全部云端数据并与本地缓存合并/对齐。 */
     suspend fun syncAllFromCloud(
         attemptRefresh: Boolean = false,
         deferHeavySyncMs: Long = 0L,
@@ -166,18 +214,44 @@ class QQAccountRepository @Inject constructor(
             clearCloudState()
             return false
         }
-        if (_isSyncing.value) return false
+        if (!syncMutex.tryLock()) return false
         _isSyncing.value = true
         return try {
+            val currentUin = jsonParser.extractUin()
+            val prevPersistedUin = readPersistedLastSyncedUin()
+            val switchedFromOtherAccount = prevPersistedUin.isNotEmpty() &&
+                currentUin.isNotEmpty() &&
+                currentUin != prevPersistedUin
+            val isGuestFirstLogin = prevPersistedUin.isEmpty() && currentUin.isNotEmpty()
+
+            musicRepository.setActiveAccountUin(currentUin)
+            if (switchedFromOtherAccount) {
+                musicRepository.clearPendingLikeSync()
+                musicRepository.clearPendingCloudOps()
+                musicRepository.clearAllCloudPlaylistBindings()
+                streamUrlCacheRepository?.clearAllUrlCache()
+                Log.i(TAG, "检测到跨账号登录 ${prevPersistedUin}→$currentUin，已清空旧账号离线队列与歌单云绑定")
+            } else if (isGuestFirstLogin) {
+                streamUrlCacheRepository?.clearAllUrlCache()
+            }
+
             var loadedProfile = cloudProtocol.fetchUserProfile()
             if (loadedProfile == null && attemptRefresh) {
                 val refreshedCookie = cloudProtocol.refreshCredentialIfPossible()
                 if (!refreshedCookie.isNullOrBlank()) {
+                    lastSelfRefreshedCookie = refreshedCookie
                     appPreferences.saveCookie(refreshedCookie)
                     loadedProfile = cloudProtocol.fetchUserProfile()
                 }
             }
             _profile.value = loadedProfile
+            if (loadedProfile != null) {
+                val previousVip = streamProtocol?.isAccountVipHint
+                streamProtocol?.isAccountVipHint = loadedProfile.isVip
+                if (previousVip != null && previousVip != loadedProfile.isVip) {
+                    streamUrlCacheRepository?.clearAllUrlCache()
+                }
+            }
             val euin = loadedProfile?.encryptUin.orEmpty()
 
             // 冷启动首次自动同步时先展示头像，延后 1.8s 再跑重型千曲 Room 合并，避免首屏掉帧
@@ -185,20 +259,26 @@ class QQAccountRepository @Inject constructor(
                 delay(deferHeavySyncMs)
             }
 
-            // 登录 / 重连优先把离线期间积累的最新红心意图推上云端，再拉取云端最新快照，确保最新数据胜出
+            // 确认当前账号归属并先将离线待写回队列补推上云
+            if (currentUin.isNotEmpty()) {
+                lastSyncedUin = currentUin
+                if (currentUin != prevPersistedUin) {
+                    runCatching { appPreferences.saveLastSyncedAccountUin(currentUin) }
+                }
+            }
             flushPendingLikesQuietly()
 
             coroutineScope {
-                val likedDef = async { cloudProtocol.fetchCloudLikedSongs(encryptUin = euin, limit = CloudLimits.LIKED) }
+                val likedDef = async { cloudProtocol.fetchCloudLikedSongsResult(encryptUin = euin, limit = CloudLimits.LIKED) }
                 val createdDef = async { cloudProtocol.fetchCloudCreatedPlaylists() }
                 val collectedDef = async { cloudProtocol.fetchCloudCollectedPlaylists() }
                 val albumsDef = async { cloudProtocol.fetchCloudCollectedAlbums() }
                 val artistsDef = async { cloudProtocol.fetchCloudFollowedArtists() }
                 val recentMetaDef = async { cloudProtocol.fetchCloudRecentSongsWithMetadata(limit = CloudLimits.RECENT) }
-                val cloudPlayCountsDef = async { cloudProtocol.fetchCloudPlayCounts() }
-                val listenRankDef = async { cloudProtocol.fetchListenRankSongs() }
+                val listenStatsDef = async { cloudProtocol.fetchCloudListenStats() }
 
-                val likedSongs = likedDef.await()
+                val likedResult = likedDef.await()
+                val likedSongs = likedResult.songs
                 val createdPlaylists = createdDef.await()
                 val collectedPlaylists = collectedDef.await()
                 val albums = albumsDef.await()
@@ -206,22 +286,44 @@ class QQAccountRepository @Inject constructor(
                 val recentMeta = recentMetaDef.await()
                 val recentSongs = recentMeta.songs
                 val recentCounts = recentMeta.playCounts
-                val rankPlayCounts = cloudPlayCountsDef.await()
-                val (weekRank, monthRank) = listenRankDef.await()
+                val listenStats = listenStatsDef.await()
+                val rankPlayCounts = listenStats.playCounts
 
                 _cloudCreatedPlaylists.value = createdPlaylists
                 _cloudCollectedPlaylists.value = collectedPlaylists
                 _cloudAlbums.value = albums
                 _cloudArtists.value = artists
-                _weekListenRank.value = weekRank
-                _monthListenRank.value = monthRank
+                _weekListenRank.value = listenStats.weekRank
+                _monthListenRank.value = listenStats.monthRank
 
-                // 双向合并「我喜欢」：先把云端最新红心合并入本地，再把仅存在于本地的在线红心补推上云
-                val cloudLikedIds = likedSongs.mapTo(HashSet(likedSongs.size)) { it.id }
-                if (likedSongs.isNotEmpty()) {
-                    musicRepository.mergeFavoriteSongs(likedSongs.map { it.toPlaylistItem() })
+                // 按登录场景执行「我喜欢」合并/对齐：
+                // - 切换账号：绝不把旧账号红心回推到新账号；完整拉取时以新账号云端对齐（保留本地曲目）；
+                // - 游客首次登录：合并游客红心并回推本地独有在线红心至云端；
+                // - 同账号再次同步：完整拉取时以云端最新列表对齐（尊重他端取消喜欢），不完整时仅增量合并。
+                val cloudLikedItems = likedSongs.map { it.toPlaylistItem() }
+                when {
+                    switchedFromOtherAccount -> {
+                        if (likedResult.complete) {
+                            musicRepository.reconcileFavoriteSongs(cloudLikedItems, preservePendingLikes = false)
+                        } else if (cloudLikedItems.isNotEmpty()) {
+                            musicRepository.mergeFavoriteSongs(cloudLikedItems)
+                        }
+                    }
+                    isGuestFirstLogin -> {
+                        val cloudLikedIds = likedSongs.mapTo(HashSet(likedSongs.size)) { it.id }
+                        if (cloudLikedItems.isNotEmpty()) {
+                            musicRepository.mergeFavoriteSongs(cloudLikedItems)
+                        }
+                        backfillLocalOnlyFavoritesToCloud(cloudLikedIds)
+                    }
+                    else -> {
+                        if (likedResult.complete) {
+                            musicRepository.reconcileFavoriteSongs(cloudLikedItems, preservePendingLikes = true)
+                        } else if (cloudLikedItems.isNotEmpty()) {
+                            musicRepository.mergeFavoriteSongs(cloudLikedItems)
+                        }
+                    }
                 }
-                backfillLocalOnlyFavoritesToCloud(cloudLikedIds)
 
                 // 按真实最新播放时间戳合并云端与本地「最近播放」
                 if (recentSongs.isNotEmpty()) {
@@ -231,13 +333,20 @@ class QQAccountRepository @Inject constructor(
                     )
                 }
 
-                // 合并本地自建歌单与云端自建歌单：同名绑定并补推本地曲目，有变更时立即刷新云端歌单快照
-                val cloudPlaylistsUpdated = repairLocalPlaylistCloudBindings(createdPlaylists)
-                if (cloudPlaylistsUpdated) {
-                    val refreshedCreated = runCatching { cloudProtocol.fetchCloudCreatedPlaylists() }
-                        .getOrDefault(emptyList())
-                    if (refreshedCreated.isNotEmpty()) {
-                        _cloudCreatedPlaylists.value = refreshedCreated
+                // 仅在非跨账号切换时合并本地未绑定自建歌单到云端（防止把旧账号本地歌单误推到新账号）
+                if (!switchedFromOtherAccount) {
+                    val cloudPlaylistsUpdated = repairLocalPlaylistCloudBindings(createdPlaylists)
+                    if (cloudPlaylistsUpdated) {
+                        val refreshedCreated = try {
+                            cloudProtocol.fetchCloudCreatedPlaylists()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            emptyList()
+                        }
+                        if (refreshedCreated.isNotEmpty()) {
+                            _cloudCreatedPlaylists.value = refreshedCreated
+                        }
                     }
                 }
 
@@ -255,12 +364,26 @@ class QQAccountRepository @Inject constructor(
             // 同步完成后预热音响力、勋章墙与音乐基因
             refreshAccountInsights()
             true
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Log.w("QQAccountRepository", "syncAllFromCloud failed", e)
+            Log.w(TAG, "syncAllFromCloud failed", e)
             false
         } finally {
             _isSyncing.value = false
+            syncMutex.unlock()
         }
+    }
+
+    private suspend fun readPersistedLastSyncedUin(): String {
+        val persisted = try {
+            appPreferences.lastSyncedAccountUinFlow.first()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            ""
+        }
+        return persisted.ifBlank { lastSyncedUin }
     }
 
     /**
@@ -299,7 +422,7 @@ class QQAccountRepository @Inject constructor(
             val localSongs = runCatching { musicRepository.getSongsInPlaylistFlow(local.id).first() }
                 .getOrDefault(emptyList())
                 .map { it.songmid }
-                .filter { it.isNotBlank() && !it.startsWith("local_") }
+                .filter { it.isNotBlank() && !LocalTrackIds.isLocalTrackId(it) }
                 .distinct()
             // 首次绑定时把本地曲目合并进云端歌单（AddSonglist 对已存在曲目天然幂等）
             if (localSongs.isNotEmpty()) {
@@ -318,21 +441,38 @@ class QQAccountRepository @Inject constructor(
      */
     private suspend fun guardPendingQueuesForCurrentAccount() {
         val currentUin = jsonParser.extractUin()
-        if (lastSyncedUin.isNotEmpty() && currentUin.isNotEmpty() && currentUin != lastSyncedUin) {
+        val prevUin = readPersistedLastSyncedUin()
+        musicRepository.setActiveAccountUin(currentUin)
+        if (prevUin.isNotEmpty() && currentUin.isNotEmpty() && currentUin != prevUin) {
             musicRepository.clearPendingLikeSync()
             musicRepository.clearPendingCloudOps()
-            Log.i("QQAccountRepository", "账号切换 ${lastSyncedUin}→$currentUin，已同时清空红心与通用离线写回队列")
+            musicRepository.clearAllCloudPlaylistBindings()
+            streamUrlCacheRepository?.clearAllUrlCache()
+            Log.i(TAG, "账号切换 ${prevUin}→$currentUin，已同时清空红心与通用离线写回队列")
         }
         if (currentUin.isNotEmpty()) {
             lastSyncedUin = currentUin
+            if (currentUin != prevUin) {
+                runCatching { appPreferences.saveLastSyncedAccountUin(currentUin) }
+            }
         }
     }
 
     private suspend fun flushPendingLikesQuietly() {
-        runCatching { flushPendingLikeSync() }
-            .onFailure { Log.w("QQAccountRepository", "flushPendingLikeSync 异常", it) }
-        runCatching { flushPendingCloudOps() }
-            .onFailure { Log.w("QQAccountRepository", "flushPendingCloudOps 异常", it) }
+        try {
+            flushPendingLikeSync()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "flushPendingLikeSync 异常", e)
+        }
+        try {
+            flushPendingCloudOps()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "flushPendingCloudOps 异常", e)
+        }
     }
 
     /** 红心喜欢/取消喜欢双向同步：先更新本地缓存，登录态下异步通过 ag-1 签名通道写回 QQ 音乐云端 dirId=201。 */
@@ -341,7 +481,7 @@ class QQAccountRepository @Inject constructor(
         liked: Boolean,
         onResult: ((Boolean) -> Unit)? = null,
     ) {
-        if (songmid.startsWith("local_") || songmid.isBlank()) {
+        if (LocalTrackIds.isLocalTrackId(songmid) || songmid.isBlank()) {
             onResult?.invoke(false)
             return
         }
@@ -358,7 +498,7 @@ class QQAccountRepository @Inject constructor(
             if (!ok) {
                 // 云端写回失败（弱网 / 凭据临期）：同样落盘，等下一次自动补推
                 musicRepository.enqueuePendingLikeSync(songmid, liked)
-                Log.w("QQAccountRepository", "pushLikeChangeToCloud 失败已入队: $songmid liked=$liked")
+                Log.w(TAG, "pushLikeChangeToCloud 失败已入队: $songmid liked=$liked")
             } else {
                 musicRepository.removePendingLikeSync(songmid)
             }
@@ -373,68 +513,65 @@ class QQAccountRepository @Inject constructor(
      */
     suspend fun flushPendingLikeSync(): Int {
         if (!jsonParser.isLoggedIn()) return 0
-        guardPendingQueuesForCurrentAccount()
-        var synced = 0
-        while (true) {
-            val batch = musicRepository.takePendingLikeSync()
-            if (batch.isEmpty()) break
-            var progressed = false
-            for (entry in batch) {
-                val ok = cloudProtocol.syncLikeSong(entry.songmid, entry.liked)
-                if (ok) {
-                    musicRepository.removePendingLikeSync(entry.songmid)
-                    synced++
-                    progressed = true
-                } else {
-                    musicRepository.bumpPendingLikeSyncAttempt(entry.songmid)
+        return flushMutex.withLock {
+            guardPendingQueuesForCurrentAccount()
+            var synced = 0
+            while (true) {
+                val batch = musicRepository.takePendingLikeSync()
+                if (batch.isEmpty()) break
+                var progressed = false
+                for (entry in batch) {
+                    val ok = cloudProtocol.syncLikeSong(entry.songmid, entry.liked)
+                    if (ok) {
+                        musicRepository.removePendingLikeSync(entry.songmid)
+                        synced++
+                        progressed = true
+                    } else {
+                        musicRepository.bumpPendingLikeSyncAttempt(entry.songmid)
+                    }
                 }
+                // 整批都没推成功说明云端仍不可用，直接退出等待下次触发，避免空转
+                if (!progressed) break
             }
-            // 整批都没推成功说明云端仍不可用，直接退出等待下次触发，避免空转
-            if (!progressed) break
+            if (synced > 0) {
+                Log.i(TAG, "flushPendingLikeSync 已补推 $synced 条红心")
+                _lastSyncTimeMs.value = System.currentTimeMillis()
+            }
+            synced
         }
-        if (synced > 0) {
-            Log.i("QQAccountRepository", "flushPendingLikeSync 已补推 $synced 条红心")
-            _lastSyncTimeMs.value = System.currentTimeMillis()
-        }
-        return synced
     }
 
     /**
      * 补推通用写回队列（歌单增删 / 收藏专辑·歌单 / 关注歌手 / 不喜欢）。
-     *
-     * 与 [flushPendingLikeSync] 同样的策略：
-     * - 换账号先清空（绝不把 A 的操作写进 B）；
-     * - 成功出队、失败累加计数、超过上限丢弃，避免坏数据堵住队列；
-     * - 整批都没推成功就退出，等下次触发，不空转。
-     *
-     * @return 本次成功推回的条数
      */
     suspend fun flushPendingCloudOps(): Int {
         if (!jsonParser.isLoggedIn()) return 0
-        guardPendingQueuesForCurrentAccount()
+        return flushMutex.withLock {
+            guardPendingQueuesForCurrentAccount()
 
-        var synced = 0
-        while (true) {
-            val batch = musicRepository.takePendingCloudOps()
-            if (batch.isEmpty()) break
-            var progressed = false
-            for (entry in batch) {
-                val ok = pendingOpDispatcher.dispatch(entry)
-                if (ok) {
-                    musicRepository.removePendingCloudOp(entry.opKey)
-                    synced++
-                    progressed = true
-                } else {
-                    musicRepository.bumpPendingCloudOpAttempt(entry.opKey)
+            var synced = 0
+            while (true) {
+                val batch = musicRepository.takePendingCloudOps()
+                if (batch.isEmpty()) break
+                var progressed = false
+                for (entry in batch) {
+                    val ok = pendingOpDispatcher.dispatch(entry)
+                    if (ok) {
+                        musicRepository.removePendingCloudOp(entry.opKey)
+                        synced++
+                        progressed = true
+                    } else {
+                        musicRepository.bumpPendingCloudOpAttempt(entry.opKey)
+                    }
                 }
+                if (!progressed) break
             }
-            if (!progressed) break
+            if (synced > 0) {
+                Log.i(TAG, "flushPendingCloudOps 已补推 $synced 条操作")
+                _lastSyncTimeMs.value = System.currentTimeMillis()
+            }
+            synced
         }
-        if (synced > 0) {
-            Log.i("QQAccountRepository", "flushPendingCloudOps 已补推 $synced 条操作")
-            _lastSyncTimeMs.value = System.currentTimeMillis()
-        }
-        return synced
     }
 
     /**
@@ -459,7 +596,7 @@ class QQAccountRepository @Inject constructor(
             .map { it.songmid }
             .filter {
                 it.isNotBlank() &&
-                    !it.startsWith("local_") &&
+                    !LocalTrackIds.isLocalTrackId(it) &&
                     it !in cloudLikedIds &&
                     it !in pendingUnlikes
             }
@@ -480,7 +617,7 @@ class QQAccountRepository @Inject constructor(
         liked: Boolean,
         onResult: ((Boolean) -> Unit)? = null,
     ) {
-        val onlineIds = songmids.filter { it.isNotBlank() && !it.startsWith("local_") }.distinct()
+        val onlineIds = songmids.filter { it.isNotBlank() && !LocalTrackIds.isLocalTrackId(it) }.distinct()
         if (onlineIds.isEmpty()) {
             onResult?.invoke(false)
             return
@@ -519,7 +656,7 @@ class QQAccountRepository @Inject constructor(
         add: Boolean,
         onResult: ((Boolean) -> Unit)? = null,
     ) {
-        val onlineIds = songmids.filter { it.isNotBlank() && !it.startsWith("local_") }.distinct()
+        val onlineIds = songmids.filter { it.isNotBlank() && !LocalTrackIds.isLocalTrackId(it) }.distinct()
         if (onlineIds.isEmpty() || localPlaylistId <= 0L) {
             onResult?.invoke(false)
             return
@@ -541,7 +678,11 @@ class QQAccountRepository @Inject constructor(
                 return@launch
             }
             val ok = cloudProtocol.syncPlaylistTracks(dirId = dirId, songmids = onlineIds, add = add)
-            if (!ok) {
+            if (ok) {
+                onlineIds.forEach { mid ->
+                    musicRepository.removePendingCloudOpFor(opType, "$dirId:$mid")
+                }
+            } else {
                 onlineIds.forEach { mid ->
                     musicRepository.enqueuePendingCloudOp(opType, "$dirId:$mid", add)
                 }
@@ -578,7 +719,7 @@ class QQAccountRepository @Inject constructor(
 
     /** 播放记录静默上报至 QQ 音乐云端最近播放。 */
     fun reportRecentPlay(songmid: String) {
-        if (!jsonParser.isLoggedIn() || songmid.isBlank() || songmid.startsWith("local_")) return
+        if (!jsonParser.isLoggedIn() || songmid.isBlank() || LocalTrackIds.isLocalTrackId(songmid)) return
         scope.launch {
             cloudProtocol.reportRecentPlay(songmid)
         }
@@ -649,6 +790,7 @@ class QQAccountRepository @Inject constructor(
         scope.launch {
             val ok = cloudProtocol.favPlaylistCloud(dissId, save)
             if (ok) {
+                musicRepository.removePendingCloudOpFor(PendingOpType.PLAYLIST_FAV, dissId)
                 _cloudCollectedPlaylists.value = cloudProtocol.fetchCloudCollectedPlaylists()
             } else {
                 musicRepository.enqueuePendingCloudOp(PendingOpType.PLAYLIST_FAV, dissId, save)
@@ -700,7 +842,7 @@ class QQAccountRepository @Inject constructor(
         item: PlaylistItem,
         onDone: (Boolean) -> Unit = {},
     ) {
-        if (dirId <= 0 || item.songmid.isBlank() || item.songmid.startsWith("local_")) {
+        if (dirId <= 0 || item.songmid.isBlank() || LocalTrackIds.isLocalTrackId(item.songmid)) {
             onDone(false)
             return
         }
@@ -718,6 +860,7 @@ class QQAccountRepository @Inject constructor(
         scope.launch {
             val ok = cloudProtocol.syncPlaylistTracks(dirId = dirId, songmids = listOf(item.songmid), add = true)
             if (ok) {
+                musicRepository.removePendingCloudOpFor(PendingOpType.PLAYLIST_ADD, "$dirId:${item.songmid}")
                 val locals = runCatching { musicRepository.customPlaylistsFlow.first() }
                     .getOrDefault(emptyList())
                 locals.firstOrNull { it.cloudDirId == dirId }?.let { boundLocal ->
@@ -741,8 +884,6 @@ class QQAccountRepository @Inject constructor(
     /** 关注 / 取消关注云端歌手并刷新关注歌手列表。 */
     fun toggleFollowArtist(singerMid: String, follow: Boolean, onResult: (Boolean) -> Unit = {}) {
         if (!jsonParser.isLoggedIn() || singerMid.isBlank()) {
-            // 即使未登录也把意图落盘：用户可能只是临时掉线/凭证过期，
-            // 下次登录补推比「点了没反应」友好得多。
             if (singerMid.isNotBlank()) {
                 scope.launch {
                     musicRepository.enqueuePendingCloudOp(
@@ -756,6 +897,7 @@ class QQAccountRepository @Inject constructor(
         scope.launch {
             val ok = cloudProtocol.setArtistFollowed(singerMid, follow)
             if (ok) {
+                musicRepository.removePendingCloudOpFor(PendingOpType.ARTIST_FOLLOW, singerMid)
                 _cloudArtists.value = cloudProtocol.fetchCloudFollowedArtists()
             } else {
                 musicRepository.enqueuePendingCloudOp(PendingOpType.ARTIST_FOLLOW, singerMid, follow)
@@ -782,6 +924,7 @@ class QQAccountRepository @Inject constructor(
         scope.launch {
             val ok = cloudProtocol.favAlbumCloud(albumId, save)
             if (ok) {
+                musicRepository.removePendingCloudOpFor(PendingOpType.ALBUM_FAV, albumId.toString())
                 _cloudAlbums.value = cloudProtocol.fetchCloudCollectedAlbums()
             } else {
                 musicRepository.enqueuePendingCloudOp(PendingOpType.ALBUM_FAV, albumId.toString(), save)
@@ -803,10 +946,11 @@ class QQAccountRepository @Inject constructor(
 
     /** 懒加载账号主页洞察数据（音响力等级、今日听歌时长、勋章与音乐基因）。 */
     fun refreshAccountInsights() {
-        if (!jsonParser.isLoggedIn() || _isLoadingInsights.value) return
+        if (!jsonParser.isLoggedIn()) return
         val encUin = _profile.value?.encryptUin.orEmpty()
             .ifBlank { jsonParser.extractEncryptUin() }
         scope.launch {
+            if (!insightsMutex.tryLock()) return@launch
             _isLoadingInsights.value = true
             try {
                 coroutineScope {
@@ -817,14 +961,16 @@ class QQAccountRepository @Inject constructor(
                 }
             } finally {
                 _isLoadingInsights.value = false
+                insightsMutex.unlock()
             }
         }
     }
 
     /** 拉取「不喜欢 / 推荐屏蔽」列表（category 为 null 时并发拉取全部三类）。 */
     fun refreshDislikeList(category: DislikeCategory? = null) {
-        if (!jsonParser.isLoggedIn() || _isLoadingDislikes.value) return
+        if (!jsonParser.isLoggedIn()) return
         scope.launch {
+            if (!dislikesMutex.tryLock()) return@launch
             _isLoadingDislikes.value = true
             try {
                 if (category == null) {
@@ -849,6 +995,7 @@ class QQAccountRepository @Inject constructor(
                 }
             } finally {
                 _isLoadingDislikes.value = false
+                dislikesMutex.unlock()
             }
         }
     }
@@ -879,6 +1026,7 @@ class QQAccountRepository @Inject constructor(
         scope.launch {
             val ok = cloudProtocol.setDislike(category, listOf(id), dislike)
             if (ok) {
+                musicRepository.removePendingCloudOpFor(PendingOpType.DISLIKE, id.toString(), category.name)
                 val cur = _dislikeOverview.value
                 if (!dislike) {
                     _dislikeOverview.value = when (category) {
@@ -908,7 +1056,7 @@ class QQAccountRepository @Inject constructor(
 
     /** 按 songmid 将歌曲标记为「不喜欢 / 减少推荐」（协议层先解析 numeric songId）。 */
     fun dislikeSongByMid(songmid: String, onResult: (Boolean) -> Unit = {}) {
-        if (!jsonParser.isLoggedIn() || songmid.isBlank() || songmid.startsWith("local_")) {
+        if (!jsonParser.isLoggedIn() || songmid.isBlank() || LocalTrackIds.isLocalTrackId(songmid)) {
             onResult(false)
             return
         }
@@ -954,10 +1102,12 @@ class QQAccountRepository @Inject constructor(
         }
     }
 
-    /** 退出登录：先通知服务端吊销登录态（失败不阻塞），再清除本地 Cookie 并重置云端状态。 */
+    /** 退出登录：先通知服务端吊销登录态（失败不阻塞），再清除本地 Cookie、流缓存并重置云端状态（保留 lastSyncedAccountUin 以识别换号）。 */
     suspend fun logout() {
         runCatching { cloudProtocol.logoutOnServer() }
+        lastSelfRefreshedCookie = ""
         appPreferences.saveCookie("")
+        streamUrlCacheRepository?.clearAllUrlCache()
         clearCloudState()
     }
 
@@ -976,9 +1126,9 @@ class QQAccountRepository @Inject constructor(
         _isLoadingInsights.value = false
         _dislikeOverview.value = DislikeOverview()
         _isLoadingDislikes.value = false
-        // 退出登录不清队列（用户可能只是临时登出，重新登录还是同一账号即可继续补推），
-        // 但要把账号标记清掉，让下次登录重新判定归属并再次触发本地与云端合并。
-        lastSyncedUin = ""
+        streamProtocol?.isAccountVipHint = null
+        musicRepository.setActiveAccountUin("")
+        // 故意保留持久化 `lastSyncedAccountUin`（不擦除），以便退出 A 后登录 B 时仍能准确识别跨账号切换并隔离本地数据。
         favoritesMergedForUin = ""
     }
 }

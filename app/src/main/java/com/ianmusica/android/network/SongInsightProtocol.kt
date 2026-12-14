@@ -1,11 +1,13 @@
 package com.ianmusica.android.network
 
 import android.util.Log
+import com.ianmusica.android.domain.LocalTrackIds
 import com.ianmusica.android.domain.PlaylistPreview
 import com.ianmusica.android.domain.ProducerCredit
 import com.ianmusica.android.domain.Song
 import com.ianmusica.android.domain.SongInsight
 import com.ianmusica.android.domain.SongInsightRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -36,7 +38,7 @@ class SongInsightProtocol @Inject constructor(
     }
 
     override suspend fun getInsight(songmid: String): SongInsight = withContext(Dispatchers.IO) {
-        if (songmid.isBlank()) return@withContext SongInsight()
+        if (songmid.isBlank() || LocalTrackIds.isLocalTrackId(songmid)) return@withContext SongInsight()
         val songId = resolveSongId(songmid) ?: return@withContext SongInsight(songmid = songmid)
         try {
             val payload = JSONObject().apply {
@@ -89,6 +91,8 @@ class SongInsightProtocol @Inject constructor(
                 otherVersions = parseOtherVersions(root.optJSONObject("otherVersion")?.optJSONObject("data")),
                 relatedPlaylists = parseRelatedPlaylists(root.optJSONObject("related")?.optJSONObject("data")),
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "getInsight 失败: $songmid", e)
             SongInsight(songmid = songmid)
@@ -104,7 +108,7 @@ class SongInsightProtocol @Inject constructor(
 
     private suspend fun resolveSongId(songmid: String): Int? {
         jsonParser.getCachedSongId(songmid)?.let { return it }
-        runCatching {
+        try {
             val payload = JSONObject().apply {
                 put("comm", jsonParser.buildWebSocialCommJson())
                 put("req_1", JSONObject().apply {
@@ -120,7 +124,11 @@ class SongInsightProtocol @Inject constructor(
                 jsonParser.cacheSongId(songmid, id, trackInfo?.optInt("type", 0))
                 return id
             }
-        }.onFailure { Log.w(TAG, "数字 ID 解析失败: $songmid", it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "数字 ID 解析失败: $songmid", e)
+        }
         return null
     }
 

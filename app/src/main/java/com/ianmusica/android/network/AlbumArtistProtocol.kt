@@ -9,6 +9,8 @@ import com.ianmusica.android.domain.ArtistPreview
 import com.ianmusica.android.domain.ArtistWikiFact
 import com.ianmusica.android.domain.ArtistWikiSection
 import com.ianmusica.android.domain.Song
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -16,9 +18,12 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -43,13 +48,39 @@ class AlbumArtistProtocol @Inject constructor(
         private const val HOT_SEARCH_PAGES = 5
         private const val HOT_SEARCH_PAGE_SIZE = 30
         private const val ALBUM_EXPAND_CONCURRENCY = 8
+        private const val MAX_ARTIST_SONG_CACHE_ENTRIES = 32
         private val ARTIST_SONG_CACHE_TTL_MS = 15 * 60 * 1000L
+
+        private val CDATA_OPEN_REGEX = Regex("<!\\[CDATA\\[")
+        private val CDATA_CLOSE_REGEX = Regex("]]>")
+        private val CDATA_ANY_REGEX = Regex("<!\\[CDATA\\[|\\]\\]>")
+        private val XML_TAG_REGEX = Regex("<[^>]+>")
+        private val TRAILING_SPACE_REGEX = Regex("[ \\t]+\n")
+        private val MULTI_NEWLINE_REGEX = Regex("\n{3,}")
+        private val XML_FLAGS = setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
+        private val ITEM_TAG_REGEX = Regex("""<item\b[^>]*>(.*?)</item>""", XML_FLAGS)
+        private val DESC_TAG_REGEX = Regex("""<desc\b[^>]*>(.*?)</desc>""", XML_FLAGS)
+        private val BASIC_TAG_REGEX = Regex("""<basic\b[^>]*>(.*?)</basic>""", XML_FLAGS)
+        private val OTHER_TAG_REGEX = Regex("""<other\b[^>]*>(.*?)</other>""", XML_FLAGS)
+        private val KEY_TAG_REGEX = Regex("""<key\b[^>]*>(.*?)</key>""", XML_FLAGS)
+        private val VALUE_TAG_REGEX = Regex("""<value\b[^>]*>(.*?)</value>""", XML_FLAGS)
     }
 
     private class ArtistSongCacheEntry(val songs: List<Song>, val builtAt: Long)
 
-    private val artistSongCache = mutableMapOf<String, ArtistSongCacheEntry>()
+    private val artistSongCache = object : LinkedHashMap<String, ArtistSongCacheEntry>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ArtistSongCacheEntry>?): Boolean =
+            size > MAX_ARTIST_SONG_CACHE_ENTRIES
+    }
     private val cacheMutex = Mutex()
+    private val inFlightArtistSongs = ConcurrentHashMap<String, CompletableDeferred<List<Song>>>()
+
+    private val fastFanClient: OkHttpClient by lazy {
+        transport.okHttpClient.newBuilder()
+            .connectTimeout(2000, TimeUnit.MILLISECONDS)
+            .readTimeout(2500, TimeUnit.MILLISECONDS)
+            .build()
+    }
 
     // ---------------------------------------------------------------- album
 
@@ -61,6 +92,8 @@ class AlbumArtistProtocol @Inject constructor(
                 "&loginUin=0&hostUin=0&needNewCode=0"
             val json = JSONObject(get(url))
             AlbumArtistJson.parseAlbumDetail(json, albummid)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "getAlbumDetail 失败: $albummid", e)
             null
@@ -421,36 +454,32 @@ class AlbumArtistProtocol @Inject constructor(
     internal fun parseStructuredWiki(raw: String): ParsedArtistWiki {
         if (raw.isBlank()) return ParsedArtistWiki("", emptyList(), emptyList())
         val unescaped = raw
-            .replace("<!\\[CDATA\\[".toRegex(), "")
-            .replace("]]>".toRegex(), "")
+            .replace(CDATA_OPEN_REGEX, "")
+            .replace(CDATA_CLOSE_REGEX, "")
             .replace("&amp;", "&")
             .replace("&lt;", "<")
             .replace("&gt;", ">")
             .replace("&quot;", "\"")
             .replace("&#39;", "'")
 
-        fun extractTag(source: String, tag: String): String {
-            val match = Regex("""<$tag\b[^>]*>(.*?)</$tag>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
-                .find(source)
-            return match?.groupValues?.get(1)?.trim().orEmpty()
-        }
+        fun extractTag(source: String, regex: Regex): String =
+            regex.find(source)?.groupValues?.get(1)?.trim().orEmpty()
 
         fun extractItems(block: String): List<Pair<String, String>> {
             if (block.isBlank()) return emptyList()
-            val itemRegex = Regex("""<item\b[^>]*>(.*?)</item>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
-            return itemRegex.findAll(block).mapNotNull { m ->
+            return ITEM_TAG_REGEX.findAll(block).mapNotNull { m ->
                 val inner = m.groupValues[1]
-                val key = cleanWikiText(extractTag(inner, "key"))
-                val value = cleanWikiText(extractTag(inner, "value"))
+                val key = cleanWikiText(extractTag(inner, KEY_TAG_REGEX))
+                val value = cleanWikiText(extractTag(inner, VALUE_TAG_REGEX))
                 if (key.isNotBlank() && value.isNotBlank()) key to value else null
             }.toList()
         }
 
-        val descTag = cleanWikiText(extractTag(unescaped, "desc"))
-        val basicItems = extractItems(extractTag(unescaped, "basic"))
+        val descTag = cleanWikiText(extractTag(unescaped, DESC_TAG_REGEX))
+        val basicItems = extractItems(extractTag(unescaped, BASIC_TAG_REGEX))
             .map { (k, v) -> ArtistWikiFact(k, v) }
             .filter { sanitizeArtistMetaText(it.value).isNotBlank() }
-        val otherItems = extractItems(extractTag(unescaped, "other"))
+        val otherItems = extractItems(extractTag(unescaped, OTHER_TAG_REGEX))
             .map { (k, v) -> ArtistWikiSection(k, v) }
             .filter { it.content.isNotBlank() }
 
@@ -470,11 +499,7 @@ class AlbumArtistProtocol @Inject constructor(
             .url(url)
             .header("Referer", "https://y.qq.com/")
             .build()
-        val fastClient = transport.okHttpClient.newBuilder()
-            .connectTimeout(2000, java.util.concurrent.TimeUnit.MILLISECONDS)
-            .readTimeout(2500, java.util.concurrent.TimeUnit.MILLISECONDS)
-            .build()
-        return fastClient.newCall(req).execute().use { resp ->
+        return fastFanClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return@use 0L
             val body = resp.body?.string().orEmpty()
             if (body.isBlank()) return@use 0L
@@ -486,10 +511,10 @@ class AlbumArtistProtocol @Inject constructor(
     private fun cleanWikiText(raw: String): String {
         if (raw.isBlank()) return ""
         return raw
-            .replace(Regex("<!\\[CDATA\\[|\\]\\]>"), "")
-            .replace(Regex("<[^>]+>"), "\n")
-            .replace(Regex("[ \\t]+\n"), "\n")
-            .replace(Regex("\n{3,}"), "\n\n")
+            .replace(CDATA_ANY_REGEX, "")
+            .replace(XML_TAG_REGEX, "\n")
+            .replace(TRAILING_SPACE_REGEX, "\n")
+            .replace(MULTI_NEWLINE_REGEX, "\n\n")
             .trim()
     }
 
@@ -504,11 +529,24 @@ class AlbumArtistProtocol @Inject constructor(
                 return cached.songs
             }
         }
-        val songs = buildArtistSongs(singermid, name)
-        cacheMutex.withLock {
-            artistSongCache[key] = ArtistSongCacheEntry(songs, System.currentTimeMillis())
+        val newDeferred = CompletableDeferred<List<Song>>()
+        val existing = inFlightArtistSongs.putIfAbsent(key, newDeferred)
+        if (existing != null) {
+            return existing.await()
         }
-        return songs
+        return try {
+            val songs = buildArtistSongs(singermid, name)
+            cacheMutex.withLock {
+                artistSongCache[key] = ArtistSongCacheEntry(songs, System.currentTimeMillis())
+            }
+            newDeferred.complete(songs)
+            songs
+        } catch (t: Throwable) {
+            newDeferred.completeExceptionally(t)
+            throw t
+        } finally {
+            inFlightArtistSongs.remove(key, newDeferred)
+        }
     }
 
     private suspend fun buildArtistSongs(singermid: String, name: String): List<Song> {

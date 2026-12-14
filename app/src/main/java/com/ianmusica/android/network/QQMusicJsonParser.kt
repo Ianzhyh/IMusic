@@ -3,7 +3,6 @@ package com.ianmusica.android.network
 import com.ianmusica.android.data.AppPreferences
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -11,28 +10,46 @@ import javax.inject.Singleton
  * QQ 音乐 JSON 解析与共享状态 helper。
  *
  * 收拢公共 JSON 解析逻辑（singer list、albumMid、带真实登录态的 comm JSON、cookie 提取）
- * 以及 songmid→songId 缓存，供各 Protocol 共享注入。
- *
- * Android 公参的指纹字段（`QIMEI36`/`OpenUDID`/`aid`/`phonetype` 等）统一由
- * [QimeiProvider] 提供；取不到真实 QIMEI 时**省略该字段**而不是写入伪造值 ——
- * 伪造的 `QIMEI36=8888888888888888` 会被服务端识别为非官方设备。
+ * 以及有界 2048 条 LRU songmid→songId 缓存，供各 Protocol 共享注入。
  */
 @Singleton
 class QQMusicJsonParser @Inject constructor(
     private val appPreferences: AppPreferences,
     private val qimeiProvider: QimeiProvider?,
 ) {
+    companion object {
+        private const val MAX_SONG_ID_CACHE_ENTRIES = 2048
+
+        private val REGEX_UIN = Regex("""(?:^|;\s*)(?:uin|qqmusic_uin|musicid|p_uin|wxuin)=o?(\d+)""")
+        private val REGEX_AUTHST = Regex("""(?:^|;\s*)(?:qm_keyst|qqmusic_key|musickey)=([^;\s]+)""")
+        private val REGEX_EUIN = Regex("""(?:^|;\s*)(?:euin|encryptUin)=([^;\s]+)""")
+        private val REGEX_REFRESH_TOKEN = Regex("""(?:^|;\s*)refresh_token=([^;\s]+)""")
+        private val REGEX_REFRESH_KEY = Regex("""(?:^|;\s*)refresh_key=([^;\s]+)""")
+        private val REGEX_OPENID = Regex("""(?:^|;\s*)openid=([^;\s]+)""")
+        private val REGEX_LOGIN_TYPE = Regex("""(?:^|;\s*)tmeLoginType=(\d+)""")
+        private val REGEX_SKEY = Regex("""(?:^|;\s*)skey=([^;\s]+)""")
+        private val REGEX_P_SKEY = Regex("""(?:^|;\s*)p_skey=([^;\s]+)""")
+        private val REGEX_P_LSKEY = Regex("""(?:^|;\s*)p_lskey=([^;\s]+)""")
+        private val REGEX_LSKEY = Regex("""(?:^|;\s*)lskey=([^;\s]+)""")
+    }
+
     /**
      * 无设备指纹的构造重载，仅供纯 JVM 单测构造（生产路径始终由 Hilt 注入 [QimeiProvider]）。
-     *
-     * 缺少指纹时 [buildAndroidCommJson] 会退化为「只带帐号身份、不带设备字段」，
-     * 不会抛异常，也不会写入伪造值。
      */
     internal constructor(appPreferences: AppPreferences) : this(appPreferences, null)
-    /** songmid → songId 映射缓存，由 StreamProtocol / Detail 查询写入，供歌词和云端写操作复用 */
-    private val songIdCache = ConcurrentHashMap<String, Int>()
-    /** songmid → songType 映射缓存（部分单曲 type != 0，云端写红心必须传准确 songType） */
-    private val songTypeCache = ConcurrentHashMap<String, Int>()
+
+    /** songmid → songId 有界 LRU 缓存（上限 2048），由 StreamProtocol / Detail 查询写入，供歌词和云端写操作复用 */
+    private val songIdCache = object : LinkedHashMap<String, Int>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>?): Boolean =
+            size > MAX_SONG_ID_CACHE_ENTRIES
+    }
+
+    /** songmid → songType 有界 LRU 缓存（上限 2048，部分单曲 type != 0，云端写红心必须传准确 songType） */
+    private val songTypeCache = object : LinkedHashMap<String, Int>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>?): Boolean =
+            size > MAX_SONG_ID_CACHE_ENTRIES
+    }
+
     /** 由 [AndroidSessionProvider] 同步写入的设备匿名会话（uid, sid），避免 Hilt 循环依赖。 */
     @Volatile
     private var androidSessionPair: Pair<String, String>? = null
@@ -43,28 +60,33 @@ class QQMusicJsonParser @Inject constructor(
         }
     }
 
-    fun getCachedSongId(songmid: String): Int? = songIdCache[songmid]
+    fun getCachedSongId(songmid: String): Int? = synchronized(songIdCache) { songIdCache[songmid] }
 
-    fun getCachedSongType(songmid: String): Int? = songTypeCache[songmid]
+    fun getCachedSongType(songmid: String): Int? = synchronized(songTypeCache) { songTypeCache[songmid] }
 
     fun cacheSongId(songmid: String, songId: Int, songType: Int? = null) {
-        if (songId > 0) songIdCache[songmid] = songId
-        if (songType != null && songType >= 0) songTypeCache[songmid] = songType
+        if (songId > 0) {
+            synchronized(songIdCache) { songIdCache[songmid] = songId }
+        }
+        if (songType != null && songType >= 0) {
+            synchronized(songTypeCache) { songTypeCache[songmid] = songType }
+        }
     }
 
-    /** 构造带真实登录态（数值 uin / authst / g_tk / g_tk_new_20200303 / platform）的 musicu/musics.fcg `comm` 对象。 */
+    /** 构造带真实登录态（单次 Cookie 快照，确保 uin / authst / g_tk 一致）的 musicu/musics.fcg `comm` 对象。 */
     fun buildCommJson(
         ct: Int = 24,
         cv: Int = 4747474,
         tmeLoginMethod: Int? = null,
         tmeLoginTypeOverride: Int? = null,
     ): JSONObject = JSONObject().apply {
-        val uin = extractUin()
-        val authst = extractAuthst()
-        val skey = extractCookieValue("skey")
-        val pSkey = extractCookieValue("p_skey")
-        val pLskey = extractCookieValue("p_lskey")
-        val lskey = extractCookieValue("lskey")
+        val cookie = appPreferences.cookieStateFlow.value
+        val uin = extractUinFrom(cookie)
+        val authst = extractAuthstFrom(cookie)
+        val skey = REGEX_SKEY.find(cookie)?.groupValues?.get(1).orEmpty()
+        val pSkey = REGEX_P_SKEY.find(cookie)?.groupValues?.get(1).orEmpty()
+        val pLskey = REGEX_P_LSKEY.find(cookie)?.groupValues?.get(1).orEmpty()
+        val lskey = REGEX_LSKEY.find(cookie)?.groupValues?.get(1).orEmpty()
         val csrfKey = skey.ifEmpty { authst }
         val csrfNewKey = authst.ifEmpty { pSkey }.ifEmpty { skey }.ifEmpty { pLskey }.ifEmpty { lskey }
         val gtk = if (csrfKey.isNotEmpty()) QqLoginCrypto.calcGtk(csrfKey) else 5381
@@ -88,7 +110,7 @@ class QQMusicJsonParser @Inject constructor(
         }
         if (authst.isNotEmpty()) {
             put("authst", authst)
-            put("tmeLoginType", tmeLoginTypeOverride ?: extractLoginType())
+            put("tmeLoginType", tmeLoginTypeOverride ?: extractLoginTypeFrom(cookie, authst))
         } else if (tmeLoginTypeOverride != null) {
             put("tmeLoginType", tmeLoginTypeOverride)
         }
@@ -98,16 +120,17 @@ class QQMusicJsonParser @Inject constructor(
     }
 
     /**
-     * 构造纯 Web 社交公参（`yqq.json` `ct=24, cv=4747474`，对齐上游 QQ 音乐插件 `Y(t)`）：
-     * 专用于评论读取、发表、回复与点赞，避免在 Web `comm` 中混入 Android 私有字段导致写接口被静默拒签。
+     * 构造纯 Web 社交公参（`yqq.json` `ct=24, cv=4747474`）：
+     * 单次 Cookie 快照，专用于评论读取、发表、回复与点赞。
      */
     fun buildWebSocialCommJson(): JSONObject = JSONObject().apply {
-        val uin = extractUin()
-        val authst = extractAuthst()
-        val skey = extractCookieValue("skey")
-        val pSkey = extractCookieValue("p_skey")
-        val pLskey = extractCookieValue("p_lskey")
-        val lskey = extractCookieValue("lskey")
+        val cookie = appPreferences.cookieStateFlow.value
+        val uin = extractUinFrom(cookie)
+        val authst = extractAuthstFrom(cookie)
+        val skey = REGEX_SKEY.find(cookie)?.groupValues?.get(1).orEmpty()
+        val pSkey = REGEX_P_SKEY.find(cookie)?.groupValues?.get(1).orEmpty()
+        val pLskey = REGEX_P_LSKEY.find(cookie)?.groupValues?.get(1).orEmpty()
+        val lskey = REGEX_LSKEY.find(cookie)?.groupValues?.get(1).orEmpty()
         val csrfKey = skey.ifEmpty { authst }
         val csrfNewKey = authst.ifEmpty { pSkey }.ifEmpty { skey }.ifEmpty { pLskey }.ifEmpty { lskey }
         val gtk = if (csrfKey.isNotEmpty()) QqLoginCrypto.calcGtk(csrfKey) else 5381
@@ -130,19 +153,24 @@ class QQMusicJsonParser @Inject constructor(
         put("g_tk_new_20200303", gtkNew)
     }
 
-    private fun extractCookieValue(name: String): String {
-        val cookie = appPreferences.cookieStateFlow.value
-        val match = Regex("""(?:^|;\s*)${Regex.escape(name)}=([^;\s]+)""").find(cookie)
-        return match?.groupValues?.get(1).orEmpty()
+    private fun extractUinFrom(cookie: String): String =
+        REGEX_UIN.find(cookie)?.groupValues?.get(1)?.trimStart('0')?.ifEmpty { "0" } ?: "0"
+
+    private fun extractAuthstFrom(cookie: String): String =
+        REGEX_AUTHST.find(cookie)?.groupValues?.get(1).orEmpty()
+
+    private fun extractLoginTypeFrom(cookie: String, authst: String): Int {
+        val explicit = REGEX_LOGIN_TYPE.find(cookie)?.groupValues?.get(1)?.toIntOrNull()
+        if (explicit != null) return explicit
+        return when {
+            authst.startsWith("W_X") -> 1 // WeChat
+            authst.startsWith("Q_H_L") -> 2 // QQ
+            else -> 2
+        }
     }
 
     /**
      * Android 客户端公参（手机验证码发送/登录、音响力/勋章/音乐基因、听歌流水等 Android 通道接口使用）。
-     *
-     * 与之前的差异（对齐 `qqmusic_api/core/versioning.py::build_comm`）：
-     * - `cv` 默认取官方 Android 版本 `20090008`，不再是 `13020508`；
-     * - 补齐设备指纹 `QIMEI36`/`QIMEI`/`OpenUDID`/`OpenUDID2`/`udid`/`aid`/`os_ver`/`phonetype`/`traceid`；
-     * - QIMEI 缺失时**省略字段**，绝不写 `8888888888888888` 之类的伪造值。
      */
     fun buildAndroidCommJson(
         tmeLoginMethod: Int? = null,
@@ -182,57 +210,31 @@ class QQMusicJsonParser @Inject constructor(
     }
 
     fun isLoggedIn(): Boolean {
-        val uin = extractUin()
-        val authst = extractAuthst()
+        val cookie = appPreferences.cookieStateFlow.value
+        val uin = extractUinFrom(cookie)
+        val authst = extractAuthstFrom(cookie)
         return uin != "0" && uin.isNotBlank() && authst.isNotBlank()
     }
 
-    fun extractUin(): String {
-        val cookie = appPreferences.cookieStateFlow.value
-        val direct = Regex("""(?:^|;\s*)(?:uin|qqmusic_uin|musicid|p_uin|wxuin)=o?(\d+)""").find(cookie)
-        return direct?.groupValues?.get(1)?.trimStart('0')?.ifEmpty { "0" } ?: "0"
-    }
+    fun extractUin(): String = extractUinFrom(appPreferences.cookieStateFlow.value)
 
-    fun extractAuthst(): String {
-        val cookie = appPreferences.cookieStateFlow.value
-        val match = Regex("""(?:^|;\s*)(?:qm_keyst|qqmusic_key|musickey)=([^;\s]+)""").find(cookie)
-        return match?.groupValues?.get(1) ?: ""
-    }
+    fun extractAuthst(): String = extractAuthstFrom(appPreferences.cookieStateFlow.value)
 
-    fun extractEncryptUin(): String {
-        val cookie = appPreferences.cookieStateFlow.value
-        val match = Regex("""(?:^|;\s*)(?:euin|encryptUin)=([^;\s]+)""").find(cookie)
-        return match?.groupValues?.get(1) ?: ""
-    }
+    fun extractEncryptUin(): String =
+        REGEX_EUIN.find(appPreferences.cookieStateFlow.value)?.groupValues?.get(1).orEmpty()
 
-    fun extractRefreshToken(): String {
-        val cookie = appPreferences.cookieStateFlow.value
-        val match = Regex("""(?:^|;\s*)refresh_token=([^;\s]+)""").find(cookie)
-        return match?.groupValues?.get(1) ?: ""
-    }
+    fun extractRefreshToken(): String =
+        REGEX_REFRESH_TOKEN.find(appPreferences.cookieStateFlow.value)?.groupValues?.get(1).orEmpty()
 
-    fun extractRefreshKey(): String {
-        val cookie = appPreferences.cookieStateFlow.value
-        val match = Regex("""(?:^|;\s*)refresh_key=([^;\s]+)""").find(cookie)
-        return match?.groupValues?.get(1) ?: ""
-    }
+    fun extractRefreshKey(): String =
+        REGEX_REFRESH_KEY.find(appPreferences.cookieStateFlow.value)?.groupValues?.get(1).orEmpty()
 
-    fun extractOpenId(): String {
-        val cookie = appPreferences.cookieStateFlow.value
-        val match = Regex("""(?:^|;\s*)openid=([^;\s]+)""").find(cookie)
-        return match?.groupValues?.get(1) ?: ""
-    }
+    fun extractOpenId(): String =
+        REGEX_OPENID.find(appPreferences.cookieStateFlow.value)?.groupValues?.get(1).orEmpty()
 
     fun extractLoginType(): Int {
         val cookie = appPreferences.cookieStateFlow.value
-        val explicit = Regex("""(?:^|;\s*)tmeLoginType=(\d+)""").find(cookie)?.groupValues?.get(1)?.toIntOrNull()
-        if (explicit != null) return explicit
-        val key = extractAuthst()
-        return when {
-            key.startsWith("W_X") -> 1 // WeChat
-            key.startsWith("Q_H_L") -> 2 // QQ
-            else -> 2
-        }
+        return extractLoginTypeFrom(cookie, extractAuthstFrom(cookie))
     }
 
     fun extractGtk(): Int {

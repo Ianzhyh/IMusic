@@ -40,6 +40,10 @@ interface MusicDao {
     @Query("UPDATE playlists SET cloudDirId = :dirId, cloudDissId = :dissId WHERE id = :playlistId")
     suspend fun bindPlaylistToCloud(playlistId: Long, dirId: Int, dissId: String)
 
+    /** 切换账号时解除旧账号的云端歌单绑定，防止新账号误把写请求打到旧账号的 dirId 上。 */
+    @Query("UPDATE playlists SET cloudDirId = 0, cloudDissId = '' WHERE cloudDirId > 0")
+    suspend fun clearAllCloudPlaylistBindings()
+
     @Query("SELECT * FROM playlists WHERE name IN (:names)")
     suspend fun getPlaylistsByNames(names: List<String>): List<PlaylistEntity>
 
@@ -50,6 +54,27 @@ interface MusicDao {
     @Query("SELECT * FROM playlists WHERE isSystemPlaylist = 0 ORDER BY createdAt DESC")
     fun getCustomPlaylistsWithCoverFlow(): Flow<List<PlaylistWithCover>>
 
+    /** 轻量查询自定义歌单列表（仅返回曲目数与首曲封面，不加载每张歌单的完整歌曲明细）。 */
+    @Query("""
+        SELECT
+            p.id AS id,
+            p.name AS name,
+            p.cloudDirId AS cloudDirId,
+            p.cloudDissId AS cloudDissId,
+            (SELECT COUNT(*) FROM playlist_song_cross_ref r WHERE r.playlistId = p.id) AS songCount,
+            (
+                SELECT s.albumUrl FROM songs s
+                INNER JOIN playlist_song_cross_ref r ON s.songmid = r.songmid
+                WHERE r.playlistId = p.id
+                ORDER BY r.position ASC, r.songmid ASC
+                LIMIT 1
+            ) AS coverUrl
+        FROM playlists p
+        WHERE p.isSystemPlaylist = 0
+        ORDER BY p.createdAt DESC
+    """)
+    fun getCustomPlaylistsSummaryFlow(): Flow<List<CustomPlaylistSummary>>
+
     @Query("DELETE FROM playlists WHERE id = :id")
     suspend fun deletePlaylist(id: Long)
 
@@ -59,6 +84,24 @@ interface MusicDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPlaylistSongCrossRefs(refs: List<PlaylistSongCrossRef>)
+
+    @Query("SELECT COALESCE(MAX(position), -1) FROM playlist_song_cross_ref WHERE playlistId = :playlistId")
+    suspend fun getMaxPositionInPlaylist(playlistId: Long): Int
+
+    @Query("SELECT COUNT(*) FROM playlist_song_cross_ref WHERE playlistId = :playlistId")
+    suspend fun getPlaylistSongCount(playlistId: Long): Int
+
+    @Query("""
+        DELETE FROM playlist_song_cross_ref
+        WHERE playlistId = :playlistId
+          AND songmid NOT IN (
+              SELECT songmid FROM playlist_song_cross_ref
+              WHERE playlistId = :playlistId
+              ORDER BY position DESC, songmid DESC
+              LIMIT :keepCount
+          )
+    """)
+    suspend fun trimPlaylistToLatest(playlistId: Long, keepCount: Int)
 
     @Query("DELETE FROM playlist_song_cross_ref WHERE playlistId = :playlistId AND songmid = :songmid")
     suspend fun removeSongFromPlaylist(playlistId: Long, songmid: String)

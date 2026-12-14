@@ -9,14 +9,17 @@ import com.ianmusica.android.domain.PlaylistPreview
 import com.ianmusica.android.domain.PlaylistRepository
 import com.ianmusica.android.domain.Song
 import com.ianmusica.android.domain.ToplistPreview
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -33,12 +36,16 @@ class PlaylistProtocol @Inject constructor(
 ) : PlaylistRepository {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
+    private val fastClient: OkHttpClient by lazy {
+        transport.okHttpClient.newBuilder()
+            .connectTimeout(3500, TimeUnit.MILLISECONDS)
+            .readTimeout(4500, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
     private companion object {
-        /**
-         * 推荐歌单条数上限：服务端给多少拿多少（不再硬砍到 30）。
-         * 保留常量是为了让 `take()` 意图显式，后续要限流只改这一处。
-         */
         const val RECOMMEND_PLAYLIST_LIMIT = Int.MAX_VALUE
+        val PLAYLIST_ID_REGEX = Regex("""[?&/](?:id=|playlist/)(\d+)""")
     }
 
     /**
@@ -57,7 +64,7 @@ class PlaylistProtocol @Inject constructor(
     override suspend fun getPlaylistSongs(url: String): Pair<String, List<Song>>? = withContext(Dispatchers.IO) {
         try {
             val directId = url.trim().toLongOrNull()?.toString()
-            val urlId = Regex("""[?&/](?:id=|playlist/)(\d+)""").find(url)?.groupValues?.get(1)
+            val urlId = PLAYLIST_ID_REGEX.find(url)?.groupValues?.get(1)
 
             var tid = directId ?: urlId
             if (tid == null && (url.contains("c.y.qq.com") || url.contains("i.y.qq.com"))) {
@@ -65,15 +72,17 @@ class PlaylistProtocol @Inject constructor(
                     .url(url)
                     .addHeader("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
                     .build()
-                val resp = transport.okHttpClient.newCall(req).execute()
-                val redirectedUrl = if (resp.isSuccessful) resp.request.url.toString() else ""
-                resp.close()
-                tid = Regex("""[?&/](?:id=|playlist/)(\d+)""").find(redirectedUrl)?.groupValues?.get(1)
+                val redirectedUrl = transport.okHttpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) resp.request.url.toString() else ""
+                }
+                tid = PLAYLIST_ID_REGEX.find(redirectedUrl)?.groupValues?.get(1)
             }
 
             val dissId = tid?.toLongOrNull() ?: return@withContext null
             val detail = fetchAllDissSongs(dissId)
             if (detail.songs.isEmpty()) null else Pair(detail.name, detail.songs)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("PlaylistProtocol", "getPlaylistSongs error", e)
             null
@@ -334,16 +343,10 @@ class PlaylistProtocol @Inject constructor(
             .addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
             .build()
 
-        val fastClient = transport.okHttpClient.newBuilder()
-            .connectTimeout(3500, java.util.concurrent.TimeUnit.MILLISECONDS)
-            .readTimeout(4500, java.util.concurrent.TimeUnit.MILLISECONDS)
-            .build()
-        val response = fastClient.newCall(request).execute()
-        if (!response.isSuccessful) {
-            response.close()
-            return emptyList()
+        val body = fastClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return emptyList()
+            response.body?.string() ?: return emptyList()
         }
-        val body = response.body?.string() ?: return emptyList()
         val list = JSONObject(body).optJSONObject("data")?.optJSONArray("list") ?: return emptyList()
 
         val playlists = mutableListOf<PlaylistPreview>()
@@ -688,16 +691,10 @@ class PlaylistProtocol @Inject constructor(
                 }
                 .build()
 
-            val fastClient = transport.okHttpClient.newBuilder()
-                .connectTimeout(3500, java.util.concurrent.TimeUnit.MILLISECONDS)
-                .readTimeout(4500, java.util.concurrent.TimeUnit.MILLISECONDS)
-                .build()
-            val response = fastClient.newCall(request).execute()
-            if (!response.isSuccessful) {
-                response.close()
-                return@withContext emptyList()
+            val body = fastClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@withContext emptyList()
+                response.body?.string() ?: return@withContext emptyList()
             }
-            val body = response.body?.string() ?: return@withContext emptyList()
             val jsonObj = JSONObject(body)
             val songlist = jsonObj.optJSONArray("songlist") ?: return@withContext emptyList()
 
@@ -716,6 +713,8 @@ class PlaylistProtocol @Inject constructor(
                 )
             }
             tracks
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("PlaylistProtocol", "getNewSongs error", e)
             emptyList()
@@ -726,6 +725,8 @@ class PlaylistProtocol @Inject constructor(
         try {
             val idLong = dissId.toLongOrNull() ?: return@withContext emptyList()
             fetchAllDissSongs(idLong).songs
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("PlaylistProtocol", "getPlaylistDetail error", e)
             emptyList()

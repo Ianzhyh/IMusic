@@ -16,7 +16,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PendingLikeSyncEntity::class,
         PendingCloudOpEntity::class
     ],
-    version = 12,
+    version = 13,
     exportSchema = false
 )
 abstract class IanMusicDatabase : RoomDatabase() {
@@ -148,6 +148,25 @@ abstract class IanMusicDatabase : RoomDatabase() {
                     )
                     """.trimIndent()
                 )
+            }
+        }
+
+        /**
+         * v13 性能优化与跨账号队列隔离迁移：
+         * 1. 为高频查询/清理路径补齐 5 条复合/单列索引（stream_url_cache.fetchedAt、
+         *    playlist_song_cross_ref(playlistId, position)、playlists(isSystemPlaylist, createdAt)、
+         *    playlists(name)、songs(playCount)）；
+         * 2. 为两张离线待同步队列补充 `accountUin` 字段（与 `@ColumnInfo(defaultValue = "''")` 严格一致）。
+         */
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_songs_playCount ON songs (playCount)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_playlists_isSystemPlaylist_createdAt ON playlists (isSystemPlaylist, createdAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_playlists_name ON playlists (name)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_playlist_song_cross_ref_playlistId_position ON playlist_song_cross_ref (playlistId, position)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_stream_url_cache_fetchedAt ON stream_url_cache (fetchedAt)")
+                db.execSQL("ALTER TABLE pending_like_sync ADD COLUMN accountUin TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE pending_cloud_op ADD COLUMN accountUin TEXT NOT NULL DEFAULT ''")
             }
         }
     }

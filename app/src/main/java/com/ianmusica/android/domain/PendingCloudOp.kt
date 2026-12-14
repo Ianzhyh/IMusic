@@ -56,11 +56,26 @@ data class PendingCloudOp(
     val attempts: Int = 0,
     val updatedAt: Long = 0L,
 ) {
-    /** 队列表主键：类型 + 目标，保证「同类同目标」只有一条（后来者覆盖）。 */
-    val dedupeKey: String get() = "${type.name}|$targetId"
+    /**
+     * 队列表主键：保证同一目标的相反操作互相覆盖，且不同维度不冲突：
+     * - `PLAYLIST_ADD` / `PLAYLIST_REMOVE` 共享 `PLAYLIST_TRACK|{dirId}:{songmid}`，加后又删只留最后意图；
+     * - `DISLIKE` 带分类 `DISLIKE|{category}|{id}`，避免歌曲 ID 与歌手 ID 撞键。
+     */
+    val dedupeKey: String get() = buildOpKey(type, targetId, payload)
 
     /** 是否已超过重试上限（超过后从队列清出，避免一条坏数据永久堵死队列）。 */
     fun isExhausted(maxAttempts: Int): Boolean = attempts >= maxAttempts
+
+    companion object {
+        fun buildOpKey(type: PendingOpType, targetId: String, payload: String = ""): String = when (type) {
+            PendingOpType.PLAYLIST_ADD, PendingOpType.PLAYLIST_REMOVE -> "PLAYLIST_TRACK|$targetId"
+            PendingOpType.DISLIKE -> {
+                val category = payload.ifBlank { DislikeCategory.SONGS.name }
+                "DISLIKE|$category|$targetId"
+            }
+            else -> "${type.name}|$targetId"
+        }
+    }
 }
 
 /**

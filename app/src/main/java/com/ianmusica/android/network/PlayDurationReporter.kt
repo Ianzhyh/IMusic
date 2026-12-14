@@ -1,6 +1,7 @@
 package com.ianmusica.android.network
 
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -125,7 +126,7 @@ class PlayDurationReporter @Inject constructor(
             .post(gzipped.toRequestBody("application/octet-stream".toMediaType()))
             .build()
 
-        runCatching {
+        try {
             transport.okHttpClient.newCall(request).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     Log.w(TAG, "http ${resp.code} songmid=$songmid")
@@ -142,9 +143,12 @@ class PlayDurationReporter @Inject constructor(
                 Log.i(TAG, "report songmid=$songmid playSeconds=$playSeconds code=$code")
                 code == 0
             }
-        }.onFailure { err ->
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Exception) {
             Log.w(TAG, "report failed songmid=$songmid", err)
-        }.getOrDefault(false)
+            false
+        }
     }
 
     private fun md5Upper(raw: String): String =
@@ -160,18 +164,24 @@ class PlayDurationReporter @Inject constructor(
         return out.toByteArray()
     }
 
-    private fun inflate(bytes: ByteArray): String {
+    internal fun inflate(bytes: ByteArray): String {
         val inflater = Inflater()
-        inflater.setInput(bytes)
-        val out = ByteArrayOutputStream()
-        val buffer = ByteArray(4096)
-        while (!inflater.finished()) {
-            val n = inflater.inflate(buffer)
-            if (n == 0 && inflater.needsInput()) break
-            out.write(buffer, 0, n)
+        return try {
+            inflater.setInput(bytes)
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(4096)
+            while (!inflater.finished()) {
+                val n = inflater.inflate(buffer)
+                if (n == 0) {
+                    if (inflater.needsInput() || inflater.needsDictionary()) break
+                } else {
+                    out.write(buffer, 0, n)
+                }
+            }
+            out.toString(Charsets.UTF_8.name())
+        } finally {
+            inflater.end()
         }
-        inflater.end()
-        return out.toString(Charsets.UTF_8.name())
     }
 
     private fun escapeXml(raw: String): String = raw
