@@ -83,11 +83,16 @@
 
 <div align="center">
 
-> 截图待补充：将图片放入 `docs/screenshots/` 后，把下面的占位替换为实际文件
-
-| 播放器 | 歌词 | 资料库 |
-|:---:|:---:|:---:|
-| _待补充_ | _待补充_ | _待补充_ |
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/01-home.jpg" width="100%" alt="首页精选" /><br/><sub><b>首页 · 精选</b><br/>For You / 每日 30 首 沉浸卡片</sub></td>
+<td width="50%"><img src="docs/screenshots/02-discover.jpg" width="100%" alt="发现页" /><br/><sub><b>发现</b><br/>语言筛选 · 编辑精选 · 排行榜</sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/screenshots/03-recommend.jpg" width="100%" alt="推荐" /><br/><sub><b>个性化推荐</b><br/>常听回顾 · 推荐歌单 · 基于听歌习惯</sub></td>
+<td width="50%"><img src="docs/screenshots/04-lyrics.jpg" width="100%" alt="歌词页" /><br/><sub><b>歌词</b><br/>逐字高亮 · 双语对照 · 景深模糊</sub></td>
+</tr>
+</table>
 
 </div>
 
