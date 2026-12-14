@@ -17,6 +17,8 @@
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <!-- 应用内更新：下载新 APK 后调系统安装器覆盖安装（8.0+ 需用户另行授予「安装未知应用」） -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- 独立悬浮窗桌面歌词：在其他应用上层显示液态磨砂 / 无框微光逐字歌词 -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <queries>
         <package android:name="com.tencent.mobileqq" />
@@ -81,6 +83,10 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/music_widget_info" />
         </receiver>
+
+        <receiver
+            android:name=".playback.floating.FloatingLyricsActionReceiver"
+            android:exported="false" />
 
         <meta-data
             android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"

@@ -37,6 +37,7 @@ val LocalStatusBarDarkSetter = staticCompositionLocalOf<(Boolean?) -> Unit> { {}
 class MainActivity : ComponentActivity() {
   @Inject lateinit var appPreferences: AppPreferences
   @Inject lateinit var themeColorController: ThemeColorController
+  @Inject lateinit var floatingLyricsManager: com.ianmusica.android.playback.floating.FloatingLyricsManager
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -135,6 +136,7 @@ class MainActivity : ComponentActivity() {
   override fun onResume() {
     super.onResume()
     requestHighRefreshRate()
+    floatingLyricsManager.recheckPermissionAndSync()
   }
 
   /**

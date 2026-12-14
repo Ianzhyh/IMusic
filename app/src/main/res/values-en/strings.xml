@@ -516,7 +516,7 @@
     <string name="browse_category_playlists">%1$s Playlists</string>
     <string name="track_similar_radio">Similar Songs Radio</string>
     <string name="lyrics_apply_recommended_preset">Apply Recommended Layout</string>
-    <string name="lyrics_apply_recommended_preset_desc">28sp Medium · 1.28× line height · soft depth blur &amp; glow</string>
+    <string name="lyrics_apply_recommended_preset_desc">28sp SemiBold · 1.20× line height · refined depth blur &amp; wave motion</string>
     <!-- Comment Sort & Favorites Sort -->
     <string name="comment_sort_recommended">Recommended</string>
     <string name="comment_sort_hot">Top</string>
@@ -707,7 +707,7 @@
     <string name="lyrics_inactive_size">Inactive line size</string>
     <string name="lyrics_inactive_size_desc">In sp, default 28 like the active line; depth is conveyed by brightness and blur instead</string>
     <string name="lyrics_inactive_brightness">Inactive line brightness</string>
-    <string name="lyrics_inactive_brightness_desc" formatted="false">15–100%, default 42%, staying clear and airy over dynamic backgrounds</string>
+    <string name="lyrics_inactive_brightness_desc" formatted="false">15–100%, default 40%, keeping active lines crisp and inactive lines softly recessed</string>
     <string name="lyrics_inactive_scale">Inactive line scale</string>
     <string name="lyrics_inactive_scale_desc" formatted="false">90–100%, default 95%, paired with depth blur for breathing hierarchy; set 100% to disable scaling</string>
     <string name="lyrics_translation_size">Translation size</string>
@@ -733,7 +733,7 @@
     <string name="lyrics_blur">Blur inactive lines</string>
     <string name="lyrics_blur_desc">The focused line stays sharp; lines above and below blur by distance</string>
     <string name="lyrics_blur_delta">Blur strength</string>
-    <string name="lyrics_blur_delta_desc">Blur radius added per line of distance (dp), default 1.6</string>
+    <string name="lyrics_blur_delta_desc">Blur radius added per line of distance (dp), default 1.0</string>
     <string name="lyrics_content">Lyrics content</string>
     <string name="lyrics_show_translation">Show translation</string>
     <string name="lyrics_show_phonetic">Show romanization</string>
@@ -778,8 +778,12 @@
     <string name="mv_stream_failed">Unable to play this video right now</string>
     <string name="mv_close">Close</string>
     <string name="appearance_background_dynamic_cover">Dynamic Cover</string>
+    <string name="appearance_dynamic_cover_title">Animated Album Artwork</string>
+    <string name="appearance_dynamic_cover_desc">Adaptive 3:4 full-bleed and 1:1 square motion artwork in player and album pages</string>
     <string name="appearance_dynamic_cover_wifi_only">Wi-Fi Only for Dynamic Cover</string>
-    <string name="appearance_dynamic_cover_wifi_only_desc">Fall back to blurred cover art on cellular networks to save data</string>
+    <string name="appearance_dynamic_cover_wifi_only_desc">Show static HD artwork on cellular networks to save data</string>
+    <string name="appearance_full_bleed_static_cover_title">Full-Bleed Static Artwork</string>
+    <string name="appearance_full_bleed_static_cover_desc">Extend static album covers edge-to-edge across the top of the player with a soft feathered fade</string>
     <string name="player_translation_style">Translation Style</string>
     <string name="player_translation_style_default">Default Translation</string>
     <!-- Account Editorial Redesign -->
@@ -836,4 +840,38 @@
     <string name="settings_storage_clear_confirm_action">Clear Now</string>
     <string name="settings_storage_audio_cleared_toast">Audio stream cache cleared</string>
     <string name="settings_storage_all_cleared_toast">All reclaimable caches cleared</string>
+    <!-- Floating Desktop Lyrics -->
+    <string name="floating_lyrics_section_title">Floating Desktop Lyrics</string>
+    <string name="lyrics_in_app_section_title">Player Lyrics Typography</string>
+    <string name="floating_lyrics_title">Floating Lyrics</string>
+    <string name="floating_lyrics_desc">Float word-synced karaoke lyrics over other apps with drag &amp; touch-through lock</string>
+    <string name="floating_lyrics_status_locked">Enabled · Locked for touch-through</string>
+    <string name="floating_lyrics_style_title">Overlay Style</string>
+    <string name="floating_lyrics_style_desc">Switch between smoked frosted capsule and borderless glowing text</string>
+    <string name="floating_lyrics_style_frosted">Frosted Capsule</string>
+    <string name="floating_lyrics_style_borderless">Borderless Glow</string>
+    <string name="floating_lyrics_show_translation">Show Translation &amp; Next Line</string>
+    <string name="floating_lyrics_show_translation_desc">Displays translation when available, or previews the upcoming line</string>
+    <string name="floating_lyrics_font_size">Floating Lyrics Size</string>
+    <string name="floating_lyrics_font_size_desc">Adjust primary lyric text size in the overlay</string>
+    <string name="floating_lyrics_bg_opacity">Capsule Opacity</string>
+    <string name="floating_lyrics_bg_opacity_desc">Balance capsule translucency and readability over other apps</string>
+    <string name="floating_lyrics_lock_title">Touch-Through Lock</string>
+    <string name="floating_lyrics_lock_desc">Pass touches through to apps underneath; unlock anytime from notifications or here</string>
+    <string name="floating_lyrics_grant_permission">Grant Overlay Permission</string>
+    <string name="floating_lyrics_grant_permission_desc">Allow displaying over other apps so lyrics stay visible everywhere</string>
+    <string name="floating_lyrics_xiaomi_bg_permission">Xiaomi Background Pop-up Permission</string>
+    <string name="floating_lyrics_xiaomi_bg_permission_desc">Recommended on HyperOS / MIUI to keep floating lyrics active in background</string>
+    <string name="floating_lyrics_permission_toast">Allow display over other apps; floating lyrics will appear upon return</string>
+    <string name="floating_lyrics_idle_placeholder">IMusic · Play a song to show floating lyrics</string>
+    <string name="floating_lyrics_toggle_style">Switch Overlay Style</string>
+    <string name="floating_lyrics_cycle_font_size">Cycle Font Size</string>
+    <string name="floating_lyrics_font_smaller">Decrease Font Size</string>
+    <string name="floating_lyrics_font_larger">Increase Font Size</string>
+    <string name="floating_lyrics_lock">Lock Floating Lyrics</string>
+    <string name="floating_lyrics_unlock">Unlock Floating Lyrics</string>
+    <string name="floating_lyrics_locked_toast">Floating lyrics locked. Unlock from notification shade or in app</string>
+    <string name="floating_lyrics_notif_channel">Floating Lyrics Status</string>
+    <string name="floating_lyrics_locked_notif_title">Floating Lyrics Locked (Touch-Through)</string>
+    <string name="floating_lyrics_locked_notif_desc">Tap here to unlock dragging and controls</string>
 </resources>

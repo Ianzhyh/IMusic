@@ -45,10 +45,14 @@ class AppPreferences @Inject constructor(
         val AUDIO_EFFECTS = stringPreferencesKey("audio_effects")
         val LYRIC_SETTINGS = stringPreferencesKey("lyric_settings")
         val PLAYER_BACKGROUND_STYLE = stringPreferencesKey("player_background_style")
+        val DYNAMIC_COVER_ENABLED = androidx.datastore.preferences.core.booleanPreferencesKey("dynamic_cover_enabled")
         val DYNAMIC_COVER_WIFI_ONLY = androidx.datastore.preferences.core.booleanPreferencesKey("dynamic_cover_wifi_only")
+        val PLAYER_FULL_BLEED_STATIC_COVER = androidx.datastore.preferences.core.booleanPreferencesKey("player_full_bleed_static_cover")
         val GLASS_EFFECT_MODE = stringPreferencesKey("glass_effect_mode")
         val SHOW_SETTINGS_TAB = androidx.datastore.preferences.core.booleanPreferencesKey("show_settings_tab")
         val VENDOR_ISLAND_SETTINGS = stringPreferencesKey("vendor_island_settings")
+        val FLOATING_LYRICS_SETTINGS = stringPreferencesKey("floating_lyrics_settings")
+        val LYRIC_CACHE_VERSION = androidx.datastore.preferences.core.intPreferencesKey("lyric_cache_version")
 
         /** 搜索历史反序列化用的泛型 Type，提前解析避免 R8 剥掉匿名 TypeToken 的泛型签名。 */
         private val SEARCH_HISTORY_TYPE: java.lang.reflect.Type =
@@ -289,12 +293,17 @@ class AppPreferences @Inject constructor(
         }
     }
 
-    // 播放器背景样式（默认 MeiloX 流光网格 MESH，用户可随时切回经典氛围 CLASSIC）
+    // 播放器背景样式（默认流光网格 MESH；旧版选择过 dynamic_cover 的用户自动平滑回迁至 MESH，由独立开关控制动态封面）
     val playerBackgroundStyleFlow: Flow<com.ianmusica.android.domain.PlayerBackgroundStyle> =
         safeData.map { preferences ->
-            preferences[PLAYER_BACKGROUND_STYLE]
+            val parsed = preferences[PLAYER_BACKGROUND_STYLE]
                 ?.let { com.ianmusica.android.domain.PlayerBackgroundStyle.fromKey(it) }
                 ?: com.ianmusica.android.domain.PlayerBackgroundStyle.MESH
+            if (parsed == com.ianmusica.android.domain.PlayerBackgroundStyle.DYNAMIC_COVER) {
+                com.ianmusica.android.domain.PlayerBackgroundStyle.MESH
+            } else {
+                parsed
+            }
         }
 
     val playerBackgroundStyleStateFlow: StateFlow<com.ianmusica.android.domain.PlayerBackgroundStyle> =
@@ -312,17 +321,45 @@ class AppPreferences @Inject constructor(
         }
     }
 
-    // 动态封面是否仅在 Wi-Fi / 非计量网络下加载（默认开启，节省蜂窝流量）
+    // 动态歌曲封面开关（独立于播放器背景，默认开启，播放页封面与专辑详情页自适应生效）
+    val dynamicCoverEnabledFlow: Flow<Boolean> = safeData.map { preferences ->
+        preferences[DYNAMIC_COVER_ENABLED] ?: true
+    }
+
+    val dynamicCoverEnabledStateFlow: StateFlow<Boolean> =
+        dynamicCoverEnabledFlow.stateIn(scope, SharingStarted.Eagerly, true)
+
+    suspend fun saveDynamicCoverEnabled(enabled: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[DYNAMIC_COVER_ENABLED] = enabled
+        }
+    }
+
+    // 动态封面是否仅在 Wi-Fi / 非计量网络下加载（默认关闭，Wi-Fi 与 5G 蜂窝均可流畅生效；用户可随时手动开启省流）
     val dynamicCoverWifiOnlyFlow: Flow<Boolean> = safeData.map { preferences ->
-        preferences[DYNAMIC_COVER_WIFI_ONLY] ?: true
+        preferences[DYNAMIC_COVER_WIFI_ONLY] ?: false
     }
 
     val dynamicCoverWifiOnlyStateFlow: StateFlow<Boolean> =
-        dynamicCoverWifiOnlyFlow.stateIn(scope, SharingStarted.Eagerly, true)
+        dynamicCoverWifiOnlyFlow.stateIn(scope, SharingStarted.Eagerly, false)
 
     suspend fun saveDynamicCoverWifiOnly(wifiOnly: Boolean) {
         dataStore.edit { preferences ->
             preferences[DYNAMIC_COVER_WIFI_ONLY] = wifiOnly
+        }
+    }
+
+    // 播放页静态封面是否采用全宽沉浸顶部羽化融合样式（默认关闭，开启后同 Apple Music 沉浸构图）
+    val playerFullBleedStaticCoverFlow: Flow<Boolean> = safeData.map { preferences ->
+        preferences[PLAYER_FULL_BLEED_STATIC_COVER] ?: false
+    }
+
+    val playerFullBleedStaticCoverStateFlow: StateFlow<Boolean> =
+        playerFullBleedStaticCoverFlow.stateIn(scope, SharingStarted.Eagerly, false)
+
+    suspend fun savePlayerFullBleedStaticCover(enabled: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[PLAYER_FULL_BLEED_STATIC_COVER] = enabled
         }
     }
 
@@ -361,6 +398,38 @@ class AppPreferences @Inject constructor(
     suspend fun saveVendorIslandSettings(settings: com.ianmusica.android.domain.VendorIslandSettings) {
         dataStore.edit { preferences ->
             preferences[VENDOR_ISLAND_SETTINGS] = settings.toJson()
+        }
+    }
+
+    // 独立悬浮窗桌面歌词配置（默认关闭，开启需系统悬浮窗权限）
+    val floatingLyricsSettingsFlow: Flow<com.ianmusica.android.domain.FloatingLyricsSettings> =
+        safeData.map { preferences ->
+            com.ianmusica.android.domain.FloatingLyricsSettings.parse(preferences[FLOATING_LYRICS_SETTINGS])
+        }
+
+    val floatingLyricsSettingsStateFlow: StateFlow<com.ianmusica.android.domain.FloatingLyricsSettings> =
+        floatingLyricsSettingsFlow.stateIn(
+            scope,
+            SharingStarted.Eagerly,
+            com.ianmusica.android.domain.FloatingLyricsSettings(),
+        )
+
+    suspend fun saveFloatingLyricsSettings(
+        settings: com.ianmusica.android.domain.FloatingLyricsSettings,
+    ) {
+        dataStore.edit { preferences ->
+            preferences[FLOATING_LYRICS_SETTINGS] = settings.sanitized().toJson()
+        }
+    }
+
+    /** 歌词解析器缓存版本号：用于解析器升级后一次性自动清理历史截断缓存。 */
+    val lyricCacheVersionFlow: Flow<Int> = safeData.map { preferences ->
+        preferences[LYRIC_CACHE_VERSION] ?: 0
+    }
+
+    suspend fun saveLyricCacheVersion(version: Int) {
+        dataStore.edit { preferences ->
+            preferences[LYRIC_CACHE_VERSION] = version
         }
     }
 }

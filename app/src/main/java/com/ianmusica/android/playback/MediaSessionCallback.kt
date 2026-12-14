@@ -16,14 +16,18 @@ import com.ianmusica.android.R
 /**
  * MediaSession 的连接与命令回调。
  *
- * - onConnect: 声明 session/player 命令集与自定义 like 按钮（按当前歌曲收藏状态显示实心/空心红心）
- * - onCustomCommand: 响应通知栏 / 车机 / 蓝牙设备的 like 收藏切换命令
+ * - onConnect: 声明 session/player 命令集与左右双自定义槽位（左：红心收藏；右：「词」桌面悬浮歌词开关）
+ * - onCustomCommand: 响应通知栏 / 锁屏 / 车机 / 蓝牙设备的收藏与桌面歌词切换命令
  * - onAddMediaItems: 直接透传 mediaItems（URI 已由 StreamResolver 在数据源层解析）
  */
 @UnstableApi
 class MediaSessionCallback(
     private val isCurrentFavorite: () -> Boolean = { false },
     private val onToggleLike: () -> Unit = {},
+    /** 桌面悬浮歌词当前是否开启（用于系统媒体卡片右侧「词」按钮态）。 */
+    private val isFloatingLyricsEnabled: () -> Boolean = { false },
+    /** 点击系统媒体卡片右侧「词」按钮：一键开关桌面悬浮歌词。 */
+    private val onToggleFloatingLyrics: () -> Unit = {},
     /** vivo 卡片红心：true 收藏、false 取消收藏（幂等）。 */
     private val onSetLiked: (Boolean) -> Unit = {},
     /** vivo 卡片循环模式切换，参数是卡片枚举值。 */
@@ -37,6 +41,7 @@ class MediaSessionCallback(
         val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
             .add(SessionCommand(COMMAND_REFRESH, Bundle.EMPTY))
             .add(SessionCommand(COMMAND_LIKE, Bundle.EMPTY))
+            .add(SessionCommand(COMMAND_TOGGLE_FLOATING_LYRICS, Bundle.EMPTY))
             // 卡片切循环模式发的自定义动作；不登记的话车机之外的控制器会被直接拒绝
             .add(SessionCommand(VivoMusicCardProtocol.ACTION_PLAY_MODE, Bundle.EMPTY))
             .build()
@@ -47,7 +52,13 @@ class MediaSessionCallback(
             .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
             .build()
 
-        session.setCustomLayout(controller, ImmutableList.of(buildLikeButton(isCurrentFavorite())))
+        session.setCustomLayout(
+            controller,
+            buildCustomLayout(
+                isFavorite = isCurrentFavorite(),
+                floatingLyricsEnabled = isFloatingLyricsEnabled(),
+            ),
+        )
 
         return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
             .setAvailableSessionCommands(sessionCommands)
@@ -63,6 +74,7 @@ class MediaSessionCallback(
     ): ListenableFuture<SessionResult> {
         when (customCommand.customAction) {
             COMMAND_LIKE -> onToggleLike()
+            COMMAND_TOGGLE_FLOATING_LYRICS -> onToggleFloatingLyrics()
             VivoMusicCardProtocol.ACTION_PLAY_MODE -> {
                 val loopMode = args.getInt(VivoMusicCardProtocol.KEY_LOOP_MODE)
                 if (loopMode != 0) onLoopModeChange(loopMode)
@@ -98,6 +110,16 @@ class MediaSessionCallback(
     companion object {
         const val COMMAND_REFRESH = "refresh"
         const val COMMAND_LIKE = "like"
+        const val COMMAND_TOGGLE_FLOATING_LYRICS = "toggle_floating_lyrics"
+
+        /** 构建系统媒体卡片左右双自定义槽位：左红心（收藏），右「词」（桌面歌词）。 */
+        fun buildCustomLayout(
+            isFavorite: Boolean,
+            floatingLyricsEnabled: Boolean,
+        ): ImmutableList<CommandButton> = ImmutableList.of(
+            buildLikeButton(isFavorite),
+            buildLyricsButton(floatingLyricsEnabled),
+        )
 
         @Suppress("DEPRECATION")
         fun buildLikeButton(isFavorite: Boolean): CommandButton =
@@ -105,6 +127,14 @@ class MediaSessionCallback(
                 .setDisplayName(if (isFavorite) "取消喜欢" else "喜欢")
                 .setIconResId(if (isFavorite) R.drawable.ic_favorite else R.drawable.ic_favorite_border)
                 .setSessionCommand(SessionCommand(COMMAND_LIKE, Bundle.EMPTY))
+                .build()
+
+        @Suppress("DEPRECATION")
+        fun buildLyricsButton(enabled: Boolean): CommandButton =
+            CommandButton.Builder()
+                .setDisplayName(if (enabled) "关闭桌面歌词" else "开启桌面歌词")
+                .setIconResId(if (enabled) R.drawable.ic_media_lyrics_on else R.drawable.ic_media_lyrics_off)
+                .setSessionCommand(SessionCommand(COMMAND_TOGGLE_FLOATING_LYRICS, Bundle.EMPTY))
                 .build()
     }
 }

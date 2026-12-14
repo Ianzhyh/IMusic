@@ -11,7 +11,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -23,6 +30,7 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.PlatformTextStyle
@@ -34,8 +42,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.ianmusica.android.R
+import com.ianmusica.android.domain.FloatingLyricsSettings
+import com.ianmusica.android.domain.FloatingLyricsStyle
 import com.ianmusica.android.domain.LyricSettings
 import com.ianmusica.android.domain.LyricStyle
+import com.ianmusica.android.playback.floating.FloatingLyricsPermission
+import com.ianmusica.android.ui.components.AppToastManager
 import com.ianmusica.android.ui.components.homeArtworkBorder
 import com.kyant.capsule.ContinuousRoundedRectangle
 import com.kyant.shapes.Capsule
@@ -53,12 +65,36 @@ import io.github.neoruaa.glasmio.ui.GlasmioSwitch
 @Composable
 internal fun LyricsSettingsSection(
     settings: LyricSettings,
+    floatingLyrics: FloatingLyricsSettings,
     @Suppress("UNUSED_PARAMETER") backdrop: Backdrop?,
     onSave: (LyricSettings) -> Unit,
+    onSaveFloatingLyrics: (FloatingLyricsSettings) -> Unit,
 ) {
     val colors = LocalGlassColors.current
+    val context = LocalContext.current
     val karaokeLabel = stringResource(R.string.lyrics_style_karaoke)
     val jellyLabel = stringResource(R.string.lyrics_style_jelly)
+    val floatingFrostedLabel = stringResource(R.string.floating_lyrics_style_frosted)
+    val floatingBorderlessLabel = stringResource(R.string.floating_lyrics_style_borderless)
+    val overlayPermissionToast = stringResource(R.string.floating_lyrics_permission_toast)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var permissionCheckTick by remember { mutableIntStateOf(0) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                permissionCheckTick++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val hasOverlayPermission = remember(permissionCheckTick, floatingLyrics.enabled) {
+        FloatingLyricsPermission.hasOverlayPermission(context)
+    }
+    val needsXiaomiBgPerm = remember(permissionCheckTick, floatingLyrics.enabled) {
+        FloatingLyricsPermission.isXiaomiFamilyDevice() &&
+            !FloatingLyricsPermission.hasXiaomiBackgroundPopupPermission(context)
+    }
 
     Column(modifier = Modifier.fillMaxWidth()) {
         // ── 实时歌词排版预览卡（改字号、字重、行高、亮度、景深模糊与译文即时所见即所得）──
@@ -67,6 +103,116 @@ internal fun LyricsSettingsSection(
             weightLabel = weightLabel(settings.activeWeight),
         )
         Spacer(Modifier.height(14.dp))
+
+        // ── 独立悬浮窗桌面歌词分组 ──
+        GlasmioSectionTitle(stringResource(R.string.floating_lyrics_section_title))
+        GlasmioGroupedList {
+            GlasmioListRow(
+                title = stringResource(R.string.floating_lyrics_title),
+                subtitle = stringResource(R.string.floating_lyrics_desc),
+                systemName = "quote.bubble",
+                showTopSeparator = false,
+                trailing = {
+                    GlasmioSwitch(
+                        checked = floatingLyrics.enabled,
+                        onCheckedChange = { enabled ->
+                            if (enabled && !FloatingLyricsPermission.hasOverlayPermission(context)) {
+                                onSaveFloatingLyrics(floatingLyrics.copy(enabled = true, locked = false))
+                                AppToastManager.show(overlayPermissionToast)
+                                FloatingLyricsPermission.openOverlayPermissionSettings(context)
+                            } else {
+                                onSaveFloatingLyrics(
+                                    floatingLyrics.copy(
+                                        enabled = enabled,
+                                        locked = if (!enabled) false else floatingLyrics.locked,
+                                    ),
+                                )
+                            }
+                        },
+                    )
+                },
+            )
+            if (floatingLyrics.enabled && !hasOverlayPermission) {
+                GlasmioListRow(
+                    title = stringResource(R.string.floating_lyrics_grant_permission),
+                    subtitle = stringResource(R.string.floating_lyrics_grant_permission_desc),
+                    systemName = "exclamationmark.triangle.fill",
+                    titleColor = colors.accent,
+                    onClick = { FloatingLyricsPermission.openOverlayPermissionSettings(context) },
+                )
+            }
+            if (floatingLyrics.enabled && needsXiaomiBgPerm) {
+                GlasmioListRow(
+                    title = stringResource(R.string.floating_lyrics_xiaomi_bg_permission),
+                    subtitle = stringResource(R.string.floating_lyrics_xiaomi_bg_permission_desc),
+                    systemName = "gearshape",
+                    titleColor = colors.accent,
+                    onClick = { FloatingLyricsPermission.openXiaomiPermissionEditor(context) },
+                )
+            }
+            if (floatingLyrics.enabled) {
+                SettingsChoiceRow(
+                    title = stringResource(R.string.floating_lyrics_style_title),
+                    description = stringResource(R.string.floating_lyrics_style_desc),
+                    valueLabel = if (floatingLyrics.style == FloatingLyricsStyle.FROSTED_CAPSULE) {
+                        floatingFrostedLabel
+                    } else {
+                        floatingBorderlessLabel
+                    },
+                    options = listOf(
+                        FloatingLyricsStyle.FROSTED_CAPSULE to floatingFrostedLabel,
+                        FloatingLyricsStyle.BORDERLESS_GLOW to floatingBorderlessLabel,
+                    ),
+                    current = floatingLyrics.style,
+                    sfSymbol = "sparkles",
+                    onSelect = { onSaveFloatingLyrics(floatingLyrics.copy(style = it)) },
+                )
+                GlasmioListRow(
+                    title = stringResource(R.string.floating_lyrics_show_translation),
+                    subtitle = stringResource(R.string.floating_lyrics_show_translation_desc),
+                    systemName = "translate",
+                    trailing = {
+                        GlasmioSwitch(
+                            checked = floatingLyrics.showTranslation,
+                            onCheckedChange = { onSaveFloatingLyrics(floatingLyrics.copy(showTranslation = it)) },
+                        )
+                    },
+                )
+                GlasmioSettingsSliderRow(
+                    title = stringResource(R.string.floating_lyrics_font_size),
+                    description = stringResource(R.string.floating_lyrics_font_size_desc),
+                    systemName = "textformat.size",
+                    value = floatingLyrics.fontSizeSp,
+                    valueRange = FloatingLyricsSettings.MIN_FONT_SP..FloatingLyricsSettings.MAX_FONT_SP,
+                    valueLabel = { "%.0f sp".format(it) },
+                    onValueChange = { onSaveFloatingLyrics(floatingLyrics.copy(fontSizeSp = it)) },
+                )
+                if (floatingLyrics.style == FloatingLyricsStyle.FROSTED_CAPSULE) {
+                    GlasmioSettingsSliderRow(
+                        title = stringResource(R.string.floating_lyrics_bg_opacity),
+                        description = stringResource(R.string.floating_lyrics_bg_opacity_desc),
+                        value = floatingLyrics.backgroundAlpha,
+                        valueRange = FloatingLyricsSettings.MIN_BG_ALPHA..FloatingLyricsSettings.MAX_BG_ALPHA,
+                        valueLabel = { "%.0f%%".format(it * 100) },
+                        onValueChange = { onSaveFloatingLyrics(floatingLyrics.copy(backgroundAlpha = it)) },
+                    )
+                }
+                GlasmioListRow(
+                    title = stringResource(R.string.floating_lyrics_lock_title),
+                    subtitle = stringResource(R.string.floating_lyrics_lock_desc),
+                    systemName = if (floatingLyrics.locked) "lock.fill" else "lock.open.fill",
+                    trailing = {
+                        GlasmioSwitch(
+                            checked = floatingLyrics.locked,
+                            onCheckedChange = { onSaveFloatingLyrics(floatingLyrics.copy(locked = it)) },
+                        )
+                    },
+                )
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+
+        GlasmioSectionTitle(stringResource(R.string.lyrics_in_app_section_title))
 
         GlasmioGroupedList {
             SettingsChoiceRow(
@@ -315,16 +461,17 @@ private fun LyricsLivePreviewCard(
     val inactivePreviewSp = (settings.inactiveSp * previewScale).coerceIn(14f, 30f)
     val transPreviewSp = (settings.translationSp * previewScale).coerceIn(11f, 20f)
     val blurPx = if (settings.blurEnabled) {
-        with(density) { (settings.blurDelta * 1.15f).dp.toPx() }.coerceIn(0f, 18f)
+        with(density) { settings.blurDelta.dp.toPx() }.coerceIn(0f, 14f)
     } else 0f
     val blurEffect = remember(blurPx) {
         if (blurPx > 0.5f) BlurEffect(blurPx, blurPx, TileMode.Clamp) else null
     }
     val glowShadow = remember(settings.glowEnabled) {
         if (settings.glowEnabled) {
-            Shadow(color = Color.White.copy(alpha = 0.42f), offset = Offset.Zero, blurRadius = 10f)
+            Shadow(color = Color.White.copy(alpha = 0.40f), offset = Offset.Zero, blurRadius = 8f)
         } else Shadow.None
     }
+    val inactivePreviewAlpha = (settings.inactiveBrightness * 0.72f).coerceIn(0.14f, 0.80f)
 
     Box(
         modifier = Modifier
@@ -399,7 +546,7 @@ private fun LyricsLivePreviewCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.graphicsLayer {
-                    alpha = settings.inactiveBrightness.coerceIn(0.15f, 1f)
+                    alpha = inactivePreviewAlpha
                     scaleX = settings.inactiveScale
                     scaleY = settings.inactiveScale
                     transformOrigin = TransformOrigin(0f, 1f)
@@ -428,9 +575,9 @@ private fun LyricsLivePreviewCard(
                         style = TextStyle(
                             fontSize = transPreviewSp.sp,
                             fontWeight = settings.translationFontWeight,
-                            lineHeight = 1.32.em,
+                            lineHeight = 1.20.em,
                         ),
-                        color = Color.White.copy(alpha = 0.72f),
+                        color = Color.White.copy(alpha = 0.48f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -449,7 +596,7 @@ private fun LyricsLivePreviewCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.graphicsLayer {
-                    alpha = (settings.inactiveBrightness * 0.92f).coerceIn(0.15f, 1f)
+                    alpha = (inactivePreviewAlpha * 0.90f).coerceIn(0.12f, 0.78f)
                     scaleX = settings.inactiveScale
                     scaleY = settings.inactiveScale
                     transformOrigin = TransformOrigin(0f, 1f)

@@ -51,11 +51,13 @@ class IanMusicService : MediaSessionService() {
     @Inject lateinit var musicRepository: MusicRepository
     @Inject lateinit var qqAccountRepository: QQAccountRepository
     @Inject lateinit var vendorCoordinator: com.ianmusica.android.playback.vendor.VendorIslandCoordinator
+    @Inject lateinit var floatingLyricsManager: com.ianmusica.android.playback.floating.FloatingLyricsManager
 
     private var mediaSession: MediaSession? = null
     private var exoPlayer: ExoPlayer? = null
     private var forwardingPlayer: IanMusicForwardingPlayer? = null
     private var favoriteSongmids: Set<String> = emptySet()
+    private var floatingLyricsEnabled: Boolean = false
 
     /** 上一次写进当前条目元数据的「歌曲|红心|循环模式|封面」，用于避免替换条目后自我递归。 */
     private var vivoMetadataKey: String = ""
@@ -200,6 +202,8 @@ class IanMusicService : MediaSessionService() {
                 MediaSessionCallback(
                     isCurrentFavorite = { isCurrentTrackFavorite() },
                     onToggleLike = { toggleCurrentTrackLike() },
+                    isFloatingLyricsEnabled = { floatingLyricsEnabled },
+                    onToggleFloatingLyrics = { toggleFloatingLyricsFromMediaCard() },
                     onSetLiked = { liked -> setCurrentTrackLiked(liked) },
                     onLoopModeChange = { loopMode -> applyVivoLoopMode(loopMode) },
                 )
@@ -213,6 +217,7 @@ class IanMusicService : MediaSessionService() {
             mediaSession!!,
             favoriteProvider = { favoriteSongmids },
         )
+        floatingLyricsManager.attach(forwardingPlayer!!)
 
         // 通知渠道与图标：默认 provider 用的是 Media3 自带的通用渠道名与图标，
         // 在系统通知栏里会显得跟 App 无关。这里改成自己的渠道 + 单色小图标。
@@ -234,6 +239,7 @@ class IanMusicService : MediaSessionService() {
                 syncWidget()
                 updateSessionLikeButton()
                 vendorCoordinator.onTrackChanged()
+                floatingLyricsManager.onTrackChanged()
                 // 新歌元数据默认只有能力位，红心与循环模式要补上
                 refreshVivoMusicCardMetadata()
             }
@@ -242,6 +248,7 @@ class IanMusicService : MediaSessionService() {
                 // 频谱平滑循环只在真正播放时跑（暂停 / 未播放时无人消费，纯浪费唤醒）
                 visualizerProcessor.setActive(isPlaying)
                 vendorCoordinator.onPlayStateChanged(isPlaying)
+                floatingLyricsManager.onPlayStateChanged(isPlaying)
             }
             override fun onRepeatModeChanged(repeatMode: Int) {
                 refreshVivoMusicCardMetadata()
@@ -260,6 +267,7 @@ class IanMusicService : MediaSessionService() {
             ) {
                 if (reason == Player.DISCONTINUITY_REASON_SEEK) {
                     vendorCoordinator.onSeeked()
+                    floatingLyricsManager.onSeeked()
                 }
             }
         })
@@ -297,6 +305,16 @@ class IanMusicService : MediaSessionService() {
             }
         }
 
+        // 实时同步系统媒体卡片右侧「词」按钮状态（开关桌面歌词即时响应）
+        serviceScope.launch {
+            appPreferences.floatingLyricsSettingsFlow.collect { settings ->
+                if (floatingLyricsEnabled != settings.enabled) {
+                    floatingLyricsEnabled = settings.enabled
+                    updateSessionCustomLayout()
+                }
+            }
+        }
+
         // 各厂商岛的统一推送循环（1 秒一帧，节流在 coordinator 内部按厂商区分）。
         // 原 4 秒 vivo 歌词循环已并入其中，vivo 卡片仍保持 4 秒最小间隔。
         vendorCoordinator.start()
@@ -307,12 +325,47 @@ class IanMusicService : MediaSessionService() {
         return mediaId.isNotEmpty() && favoriteSongmids.contains(mediaId)
     }
 
-    private fun updateSessionLikeButton() {
+    private fun updateSessionCustomLayout() {
         val session = mediaSession ?: return
-        val button = MediaSessionCallback.buildLikeButton(isCurrentTrackFavorite())
-        session.setCustomLayout(ImmutableList.of(button))
+        session.setCustomLayout(
+            MediaSessionCallback.buildCustomLayout(
+                isFavorite = isCurrentTrackFavorite(),
+                floatingLyricsEnabled = floatingLyricsEnabled,
+            ),
+        )
+    }
+
+    private fun updateSessionLikeButton() {
+        updateSessionCustomLayout()
         vendorCoordinator.onFavoriteChanged()
         refreshVivoMusicCardMetadata()
+    }
+
+    private fun toggleFloatingLyricsFromMediaCard() {
+        val current = appPreferences.floatingLyricsSettingsStateFlow.value
+        val nextEnabled = !current.enabled
+        if (nextEnabled && !com.ianmusica.android.playback.floating.FloatingLyricsPermission.hasOverlayPermission(this)) {
+            serviceScope.launch {
+                appPreferences.saveFloatingLyricsSettings(current.copy(enabled = true, locked = false))
+            }
+            runCatching {
+                android.widget.Toast.makeText(
+                    this,
+                    getString(R.string.floating_lyrics_permission_toast),
+                    android.widget.Toast.LENGTH_SHORT,
+                ).show()
+            }
+            com.ianmusica.android.playback.floating.FloatingLyricsPermission.openOverlayPermissionSettings(this)
+        } else {
+            serviceScope.launch {
+                appPreferences.saveFloatingLyricsSettings(
+                    current.copy(
+                        enabled = nextEnabled,
+                        locked = if (!nextEnabled) false else current.locked,
+                    ),
+                )
+            }
+        }
     }
 
     /**
@@ -471,6 +524,7 @@ class IanMusicService : MediaSessionService() {
         val player = mediaSession?.player
         if (player == null || !player.playWhenReady || player.mediaItemCount == 0 || player.playbackState == Player.STATE_ENDED) {
             vendorCoordinator.stop()
+            floatingLyricsManager.detach()
             stopSelf()
         }
     }
@@ -478,6 +532,7 @@ class IanMusicService : MediaSessionService() {
     override fun onDestroy() {
         // 先撤厂商通知再释放 session：adapter 清歌词要写 session extras
         vendorCoordinator.stop()
+        floatingLyricsManager.detach()
         serviceScope.cancel()
         audioEffectsController.release()
         castPlayerManager.release()

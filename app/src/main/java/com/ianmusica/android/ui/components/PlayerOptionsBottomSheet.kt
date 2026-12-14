@@ -98,7 +98,26 @@ fun PlayerOptionsBottomSheet(
         computeAudioMenuOptions(supportedQualities)
     }
     val showTranslation by viewModel.showTranslationFlow.collectAsStateWithLifecycle(initialValue = true)
+    val floatingLyrics by viewModel.floatingLyricsSettingsFlow.collectAsStateWithLifecycle(
+        initialValue = com.ianmusica.android.domain.FloatingLyricsSettings(),
+    )
     var translationStyleMenuExpanded by remember { mutableStateOf(false) }
+    val overlayPermissionToast = stringResource(R.string.floating_lyrics_permission_toast)
+    val toggleFloatingLyrics: (Boolean) -> Unit = { targetEnabled ->
+        if (targetEnabled && !com.ianmusica.android.playback.floating.FloatingLyricsPermission.hasOverlayPermission(context)) {
+            coroutineScope.launch {
+                appPreferences.saveFloatingLyricsSettings(floatingLyrics.copy(enabled = true, locked = false))
+            }
+            AppToastManager.show(overlayPermissionToast)
+            com.ianmusica.android.playback.floating.FloatingLyricsPermission.openOverlayPermissionSettings(context)
+        } else {
+            coroutineScope.launch {
+                appPreferences.saveFloatingLyricsSettings(
+                    floatingLyrics.copy(enabled = targetEnabled, locked = if (!targetEnabled) false else floatingLyrics.locked),
+                )
+            }
+        }
+    }
     val coverShape = remember { ContinuousRoundedRectangle(10.dp) }
 
     IanBottomSheet(
@@ -313,6 +332,43 @@ fun PlayerOptionsBottomSheet(
                         coroutineScope.launch { appPreferences.saveShowTranslation(!showTranslation) }
                     },
                 )
+                GlasmioListRow(
+                    title = stringResource(R.string.floating_lyrics_title),
+                    subtitle = stringResource(
+                        if (floatingLyrics.enabled && floatingLyrics.locked) {
+                            R.string.floating_lyrics_status_locked
+                        } else {
+                            R.string.floating_lyrics_desc
+                        },
+                    ),
+                    leading = {
+                        SfIcon("quote.bubble", null, tint = colors.accent, size = 19.dp)
+                    },
+                    trailing = {
+                        GlasmioSwitch(
+                            checked = floatingLyrics.enabled,
+                            onCheckedChange = toggleFloatingLyrics,
+                        )
+                    },
+                    showTopSeparator = true,
+                    showDisclosure = false,
+                    onClick = { toggleFloatingLyrics(!floatingLyrics.enabled) },
+                )
+                if (floatingLyrics.enabled && floatingLyrics.locked) {
+                    GlasmioListRow(
+                        title = stringResource(R.string.floating_lyrics_unlock),
+                        leading = {
+                            SfIcon("lock.open.fill", null, tint = colors.accent, size = 19.dp)
+                        },
+                        showTopSeparator = true,
+                        showDisclosure = false,
+                        onClick = {
+                            coroutineScope.launch {
+                                appPreferences.saveFloatingLyricsSettings(floatingLyrics.copy(locked = false))
+                            }
+                        },
+                    )
+                }
                 if (uiState.availableTranslationStyles.isNotEmpty()) {
                     val defaultStyleLabel = stringResource(R.string.player_translation_style_default)
                     val activeStyleLabel = uiState.availableTranslationStyles

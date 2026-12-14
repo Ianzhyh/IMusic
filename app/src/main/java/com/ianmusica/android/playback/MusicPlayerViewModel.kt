@@ -41,6 +41,7 @@ import com.ianmusica.android.domain.toPlaylistItem
 import com.ianmusica.android.network.DynamicCoverProtocol
 import com.ianmusica.android.network.LyricParser
 import com.ianmusica.android.network.QQMusicJsonParser
+import com.ianmusica.android.network.ResolvedDynamicCover
 import com.ianmusica.android.playback.PlaybackConstants
 import com.ianmusica.android.theme.ThemeColorController
 import com.ianmusica.android.ui.components.AppToastManager
@@ -215,21 +216,43 @@ class MusicPlayerViewModel @Inject constructor(
     /** 歌词外观（渲染参数 + 样式选择），设置页会实时写回。 */
     val lyricSettingsFlow = appPreferences.lyricSettingsFlow
 
+    /** 独立悬浮窗桌面歌词配置。 */
+    val floatingLyricsSettingsFlow = appPreferences.floatingLyricsSettingsFlow
+
     /** 播放器背景样式（经典封面渐变 / 网格漂移 / 动态封面）。 */
     val playerBackgroundStyleFlow = appPreferences.playerBackgroundStyleFlow
+    val dynamicCoverEnabledFlow = appPreferences.dynamicCoverEnabledFlow
+    val fullBleedStaticCoverFlow = appPreferences.playerFullBleedStaticCoverFlow
 
-    /** 解析当前歌曲的动态封面本地循环视频 URI（尊重仅 Wi-Fi 偏好与 64MB 本地缓存）。 */
+    /** 解析当前歌曲的动态歌曲封面（QQ 音乐本地缓存 MP4 优先，Apple Music 公开 HLS 兜底）。 */
+    suspend fun resolveDynamicCover(
+        songMid: String,
+        albumMid: String,
+        coverUrl: String,
+        title: String = "",
+        albumName: String = "",
+        artist: String = "",
+        preferSquare: Boolean = false,
+    ): ResolvedDynamicCover? {
+        if (!appPreferences.dynamicCoverEnabledStateFlow.value) return null
+        return dynamicCoverProtocol.resolveCover(
+            songMid = songMid,
+            albumMid = albumMid,
+            coverUrl = coverUrl,
+            title = title,
+            albumName = albumName,
+            artist = artist,
+            wifiOnly = appPreferences.dynamicCoverWifiOnlyStateFlow.value,
+            preferSquare = preferSquare,
+        )
+    }
+
+    /** 兼容旧调用签名。 */
     suspend fun resolveDynamicCoverUri(
         songMid: String,
         albumMid: String,
         coverUrl: String,
-    ): String? = dynamicCoverProtocol.resolveLocalMediaUri(
-        songMid = songMid,
-        albumMid = albumMid,
-        coverUrl = coverUrl,
-        wifiOnly = appPreferences.dynamicCoverWifiOnlyStateFlow.value,
-        preferSquare = false,
-    )
+    ): String? = resolveDynamicCover(songMid, albumMid, coverUrl)?.uri
 
     private fun loadMultiStyleTranslationsFor(songmid: String) {
         multiStyleJob?.cancel()

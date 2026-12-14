@@ -164,7 +164,7 @@
     <string name="lyrics_inactive_size">非当前行字号</string>
     <string name="lyrics_inactive_size_desc">单位 sp，默认与当前行同为 28，靠亮度与景深模糊自然区分</string>
     <string name="lyrics_inactive_brightness">非当前行亮度</string>
-    <string name="lyrics_inactive_brightness_desc" formatted="false">15–100%，默认 42%，在流光与动态封面上保持清透层次</string>
+    <string name="lyrics_inactive_brightness_desc" formatted="false">15–100%，默认 40%，让焦点纯白跃出、非焦点柔和退后</string>
     <string name="lyrics_inactive_scale">非当前行缩放</string>
     <string name="lyrics_inactive_scale_desc" formatted="false">90–100%，默认 95%，配合景深模糊营造呼吸层次；设为 100% 即关闭缩放</string>
     <string name="lyrics_translation_size">翻译字号</string>
@@ -191,7 +191,7 @@
     <string name="lyrics_blur">非当前行模糊</string>
     <string name="lyrics_blur_desc">焦点行清晰，上下行按距离虚化</string>
     <string name="lyrics_blur_delta">模糊强度</string>
-    <string name="lyrics_blur_delta_desc">每远一行递增的虚化半径（dp），默认 1.6</string>
+    <string name="lyrics_blur_delta_desc">每远一行递增的虚化半径（dp），默认 1.0</string>
     <string name="lyrics_content">歌词内容</string>
     <string name="lyrics_show_translation">显示翻译</string>
     <string name="lyrics_show_phonetic">显示罗马音</string>
@@ -570,7 +570,7 @@
     <string name="browse_category_playlists">%1$s精选歌单</string>
     <string name="track_similar_radio">相似歌曲电台</string>
     <string name="lyrics_apply_recommended_preset">应用推荐排版</string>
-    <string name="lyrics_apply_recommended_preset_desc">28sp 中等 · 1.28× 行高 · 柔和景深与长音光晕</string>
+    <string name="lyrics_apply_recommended_preset_desc">28sp 半粗体 · 1.20× 行高 · 精致景深与波浪动效</string>
     <!-- Comment Sort & Favorites Sort -->
     <string name="comment_sort_recommended">推荐</string>
     <string name="comment_sort_hot">最热</string>
@@ -780,8 +780,12 @@
     <string name="mv_stream_failed">暂时无法播放该视频</string>
     <string name="mv_close">关闭</string>
     <string name="appearance_background_dynamic_cover">动态封面</string>
+    <string name="appearance_dynamic_cover_title">动态歌曲封面</string>
+    <string name="appearance_dynamic_cover_desc">在播放页与专辑页自适应呈现 3:4 全宽与 1:1 方形动态封面，自动匹配多源动效</string>
     <string name="appearance_dynamic_cover_wifi_only">仅 Wi-Fi 加载动态封面</string>
-    <string name="appearance_dynamic_cover_wifi_only_desc">在蜂窝网络下自动回退为封面虚化以节省流量</string>
+    <string name="appearance_dynamic_cover_wifi_only_desc">蜂窝网络下仅显示静态高清封面以节省流量</string>
+    <string name="appearance_full_bleed_static_cover_title">静态封面全屏沉浸</string>
+    <string name="appearance_full_bleed_static_cover_desc">无动态封面时也将静态专辑封面铺满播放页上半屏并柔和羽化融入背景</string>
     <string name="player_translation_style">翻译风格</string>
     <string name="player_translation_style_default">默认翻译</string>
     <!-- Account Editorial Redesign -->
@@ -838,4 +842,38 @@
     <string name="settings_storage_clear_confirm_action">立即清理</string>
     <string name="settings_storage_audio_cleared_toast">已清理音频播放缓存</string>
     <string name="settings_storage_all_cleared_toast">已释放全部可清理缓存</string>
+    <!-- Floating Desktop Lyrics -->
+    <string name="floating_lyrics_section_title">桌面悬浮歌词</string>
+    <string name="lyrics_in_app_section_title">播放页歌词排版</string>
+    <string name="floating_lyrics_title">桌面歌词</string>
+    <string name="floating_lyrics_desc">悬浮于其他应用上方，支持逐字卡拉 OK、自由拖拽与锁定穿透</string>
+    <string name="floating_lyrics_status_locked">已开启 · 当前锁定防误触</string>
+    <string name="floating_lyrics_style_title">悬浮窗外观</string>
+    <string name="floating_lyrics_style_desc">切换深邃液态磨砂胶囊或无框微光通透文字</string>
+    <string name="floating_lyrics_style_frosted">磨砂胶囊</string>
+    <string name="floating_lyrics_style_borderless">无框微光</string>
+    <string name="floating_lyrics_show_translation">显示译文与下一句</string>
+    <string name="floating_lyrics_show_translation_desc">有翻译时显示译文，无翻译时预告下一句歌词</string>
+    <string name="floating_lyrics_font_size">桌面歌词字号</string>
+    <string name="floating_lyrics_font_size_desc">调节悬浮窗主歌词显示大小</string>
+    <string name="floating_lyrics_bg_opacity">胶囊底色浓度</string>
+    <string name="floating_lyrics_bg_opacity_desc">调节磨砂胶囊背板不透明度以兼顾通透与清晰</string>
+    <string name="floating_lyrics_lock_title">锁定防误触（点击穿透）</string>
+    <string name="floating_lyrics_lock_desc">锁定时不拦截触控，可在通知栏或此处一键解锁</string>
+    <string name="floating_lyrics_grant_permission">前往授予悬浮窗权限</string>
+    <string name="floating_lyrics_grant_permission_desc">需要「显示在其他应用上层」权限才能在桌面常驻歌词</string>
+    <string name="floating_lyrics_xiaomi_bg_permission">小米后台弹出界面权限</string>
+    <string name="floating_lyrics_xiaomi_bg_permission_desc">建议一并开启以防止后台切应用时悬浮窗被系统回收</string>
+    <string name="floating_lyrics_permission_toast">请开启「显示在其他应用上层」权限，返回后自动显示桌面歌词</string>
+    <string name="floating_lyrics_idle_placeholder">IMusic · 播放歌曲即刻显示桌面歌词</string>
+    <string name="floating_lyrics_toggle_style">切换外观风格</string>
+    <string name="floating_lyrics_cycle_font_size">切换字号大小</string>
+    <string name="floating_lyrics_font_smaller">减小字号</string>
+    <string name="floating_lyrics_font_larger">增大字号</string>
+    <string name="floating_lyrics_lock">锁定悬浮歌词</string>
+    <string name="floating_lyrics_unlock">解锁桌面歌词</string>
+    <string name="floating_lyrics_locked_toast">桌面歌词已锁定，可在通知栏或应用内一键解锁</string>
+    <string name="floating_lyrics_notif_channel">桌面歌词状态</string>
+    <string name="floating_lyrics_locked_notif_title">桌面歌词已锁定（点击穿透）</string>
+    <string name="floating_lyrics_locked_notif_desc">点按此处即可解锁拖拽与播控</string>
 </resources>

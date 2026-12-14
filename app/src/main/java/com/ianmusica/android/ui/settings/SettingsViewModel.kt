@@ -81,6 +81,7 @@ class SettingsViewModel @Inject constructor(
     private val mediaDownloadCache: com.ianmusica.android.playback.MediaDownloadCache,
     private val dynamicCoverProtocol: DynamicCoverProtocol,
     private val songDownloadManager: SongDownloadManager,
+    private val floatingLyricsManager: com.ianmusica.android.playback.floating.FloatingLyricsManager,
 ) : ViewModel() {
 
     val savedCookie: StateFlow<String> = appPreferences.cookieFlow
@@ -122,13 +123,21 @@ class SettingsViewModel @Inject constructor(
     val lyricSettings: StateFlow<com.ianmusica.android.domain.LyricSettings> =
         appPreferences.lyricSettingsStateFlow
 
-    /** 播放器背景样式（经典封面渐变 / 网格漂移 / 动态封面）。 */
+    /** 播放器背景样式（流光网格 / 流体光晕 / 封面虚化 / 极光丝带 / 经典深邃）。 */
     val playerBackgroundStyle: StateFlow<com.ianmusica.android.domain.PlayerBackgroundStyle> =
         appPreferences.playerBackgroundStyleStateFlow
+
+    /** 动态歌曲封面总开关（独立于背景样式，默认开启）。 */
+    val dynamicCoverEnabled: StateFlow<Boolean> =
+        appPreferences.dynamicCoverEnabledStateFlow
 
     /** 动态封面是否仅在 Wi-Fi / 非计量网络下加载。 */
     val dynamicCoverWifiOnly: StateFlow<Boolean> =
         appPreferences.dynamicCoverWifiOnlyStateFlow
+
+    /** 无动态封面时是否将静态专辑封面铺满播放页上半屏并羽化融合。 */
+    val fullBleedStaticCover: StateFlow<Boolean> =
+        appPreferences.playerFullBleedStaticCoverStateFlow
 
     /** 全局玻璃效果档位（通透 / 默认 / 高斯模糊 / 实心）。 */
     val glassEffectMode: StateFlow<com.ianmusica.android.domain.GlassEffectMode> =
@@ -138,8 +147,19 @@ class SettingsViewModel @Inject constructor(
     val vendorIslandSettings: StateFlow<com.ianmusica.android.domain.VendorIslandSettings> =
         appPreferences.vendorIslandSettingsStateFlow
 
+    /** 独立悬浮窗桌面歌词配置。 */
+    val floatingLyricsSettings: StateFlow<com.ianmusica.android.domain.FloatingLyricsSettings> =
+        appPreferences.floatingLyricsSettingsStateFlow
+
     fun saveVendorIslandSettings(settings: com.ianmusica.android.domain.VendorIslandSettings) {
         viewModelScope.launch { appPreferences.saveVendorIslandSettings(settings) }
+    }
+
+    fun saveFloatingLyricsSettings(settings: com.ianmusica.android.domain.FloatingLyricsSettings) {
+        viewModelScope.launch {
+            appPreferences.saveFloatingLyricsSettings(settings)
+            floatingLyricsManager.recheckPermissionAndSync()
+        }
     }
 
     fun saveLyricSettings(settings: com.ianmusica.android.domain.LyricSettings) {
@@ -150,8 +170,16 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { appPreferences.savePlayerBackgroundStyle(style) }
     }
 
+    fun saveDynamicCoverEnabled(enabled: Boolean) {
+        viewModelScope.launch { appPreferences.saveDynamicCoverEnabled(enabled) }
+    }
+
     fun saveDynamicCoverWifiOnly(wifiOnly: Boolean) {
         viewModelScope.launch { appPreferences.saveDynamicCoverWifiOnly(wifiOnly) }
+    }
+
+    fun saveFullBleedStaticCover(enabled: Boolean) {
+        viewModelScope.launch { appPreferences.savePlayerFullBleedStaticCover(enabled) }
     }
 
     fun saveRadioMode(enabled: Boolean) {

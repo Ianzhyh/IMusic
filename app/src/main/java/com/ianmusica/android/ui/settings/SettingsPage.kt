@@ -240,8 +240,14 @@ fun SettingsPage(
     val backgroundStyle by viewModel.playerBackgroundStyle.collectAsStateWithLifecycle(
         initialValue = PlayerBackgroundStyle.MESH,
     )
-    val dynamicCoverWifiOnly by viewModel.dynamicCoverWifiOnly.collectAsStateWithLifecycle(
+    val dynamicCoverEnabled by viewModel.dynamicCoverEnabled.collectAsStateWithLifecycle(
         initialValue = true,
+    )
+    val dynamicCoverWifiOnly by viewModel.dynamicCoverWifiOnly.collectAsStateWithLifecycle(
+        initialValue = false,
+    )
+    val fullBleedStaticCover by viewModel.fullBleedStaticCover.collectAsStateWithLifecycle(
+        initialValue = false,
     )
     val glassEffectMode by viewModel.glassEffectMode.collectAsStateWithLifecycle(
         initialValue = GlassEffectMode.DEFAULT,
@@ -250,6 +256,9 @@ fun SettingsPage(
     val effectBands by viewModel.effectBands.collectAsStateWithLifecycle(initialValue = emptyList())
     val effectsAvailable by viewModel.effectsAvailable.collectAsStateWithLifecycle(initialValue = true)
     val lyricSettings by viewModel.lyricSettings.collectAsStateWithLifecycle(initialValue = LyricSettings())
+    val floatingLyricsSettings by viewModel.floatingLyricsSettings.collectAsStateWithLifecycle(
+        initialValue = com.ianmusica.android.domain.FloatingLyricsSettings(),
+    )
     val vendorIslandSettings by viewModel.vendorIslandSettings.collectAsStateWithLifecycle(
         initialValue = com.ianmusica.android.domain.VendorIslandSettings(),
     )
@@ -401,8 +410,10 @@ fun SettingsPage(
     val lyricsSection: @Composable () -> Unit = {
         LyricsSettingsSection(
             settings = lyricSettings,
+            floatingLyrics = floatingLyricsSettings,
             backdrop = null,
             onSave = { viewModel.saveLyricSettings(it) },
+            onSaveFloatingLyrics = { viewModel.saveFloatingLyricsSettings(it) },
         )
     }
 
@@ -496,9 +507,7 @@ fun SettingsPage(
         val coverBlurLabel = stringResource(R.string.appearance_background_cover_blur)
         val auroraLabel = stringResource(R.string.appearance_background_aurora)
         val classicLabel = stringResource(R.string.appearance_background_classic)
-        val dynamicCoverLabel = stringResource(R.string.appearance_background_dynamic_cover)
         val backgroundOptions = listOf(
-            PlayerBackgroundStyle.DYNAMIC_COVER to dynamicCoverLabel,
             PlayerBackgroundStyle.MESH to meshLabel,
             PlayerBackgroundStyle.AMBIENT to ambientLabel,
             PlayerBackgroundStyle.COVER_BLUR to coverBlurLabel,
@@ -506,8 +515,7 @@ fun SettingsPage(
             PlayerBackgroundStyle.CLASSIC to classicLabel,
         )
         val currentBackgroundLabel = when (backgroundStyle) {
-            PlayerBackgroundStyle.DYNAMIC_COVER -> dynamicCoverLabel
-            PlayerBackgroundStyle.MESH -> meshLabel
+            PlayerBackgroundStyle.MESH, PlayerBackgroundStyle.DYNAMIC_COVER -> meshLabel
             PlayerBackgroundStyle.AMBIENT -> ambientLabel
             PlayerBackgroundStyle.COVER_BLUR -> coverBlurLabel
             PlayerBackgroundStyle.AURORA -> auroraLabel
@@ -529,8 +537,7 @@ fun SettingsPage(
             GlassEffectMode.GAUSSIAN_BLUR -> glassGaussianLabel
             GlassEffectMode.SOLID -> glassSolidLabel
         }
-        val showFluidTuning = backgroundStyle != PlayerBackgroundStyle.CLASSIC &&
-            backgroundStyle != PlayerBackgroundStyle.DYNAMIC_COVER
+        val showFluidTuning = backgroundStyle != PlayerBackgroundStyle.CLASSIC
 
         Column(modifier = Modifier.fillMaxWidth()) {
             // ── 1. iOS 三连可视化主题外观卡片 ──
@@ -546,17 +553,20 @@ fun SettingsPage(
             // ── 2. 播放器背景与视效 ──
             IanSettingsSectionTitle(stringResource(R.string.settings_appearance_player_group))
             GlasmioGroupedList {
-                SettingsChoiceRow(
-                    title = stringResource(R.string.appearance_player_background),
-                    description = stringResource(R.string.appearance_player_background_desc),
-                    valueLabel = currentBackgroundLabel,
-                    options = backgroundOptions,
-                    current = backgroundStyle,
-                    sfSymbol = "paintpalette",
+                GlasmioListRow(
+                    title = stringResource(R.string.appearance_dynamic_cover_title),
+                    subtitle = stringResource(R.string.appearance_dynamic_cover_desc),
+                    systemName = "play.square.stack",
                     showTopSeparator = false,
-                    onSelect = { viewModel.savePlayerBackgroundStyle(it) },
+                    showDisclosure = false,
+                    trailing = {
+                        GlasmioSwitch(
+                            checked = dynamicCoverEnabled,
+                            onCheckedChange = { viewModel.saveDynamicCoverEnabled(it) },
+                        )
+                    },
                 )
-                if (backgroundStyle == PlayerBackgroundStyle.DYNAMIC_COVER) {
+                if (dynamicCoverEnabled) {
                     GlasmioListRow(
                         title = stringResource(R.string.appearance_dynamic_cover_wifi_only),
                         subtitle = stringResource(R.string.appearance_dynamic_cover_wifi_only_desc),
@@ -571,6 +581,33 @@ fun SettingsPage(
                         },
                     )
                 }
+                GlasmioListRow(
+                    title = stringResource(R.string.appearance_full_bleed_static_cover_title),
+                    subtitle = stringResource(R.string.appearance_full_bleed_static_cover_desc),
+                    systemName = "rectangle.expand.vertical",
+                    showTopSeparator = true,
+                    showDisclosure = false,
+                    trailing = {
+                        GlasmioSwitch(
+                            checked = fullBleedStaticCover,
+                            onCheckedChange = { viewModel.saveFullBleedStaticCover(it) },
+                        )
+                    },
+                )
+                SettingsChoiceRow(
+                    title = stringResource(R.string.appearance_player_background),
+                    description = stringResource(R.string.appearance_player_background_desc),
+                    valueLabel = currentBackgroundLabel,
+                    options = backgroundOptions,
+                    current = if (backgroundStyle == PlayerBackgroundStyle.DYNAMIC_COVER) {
+                        PlayerBackgroundStyle.MESH
+                    } else {
+                        backgroundStyle
+                    },
+                    sfSymbol = "paintpalette",
+                    showTopSeparator = true,
+                    onSelect = { viewModel.savePlayerBackgroundStyle(it) },
+                )
                 if (showFluidTuning) {
                     GlasmioSettingsSliderRow(
                         title = bgFlowSpeedTitle,
