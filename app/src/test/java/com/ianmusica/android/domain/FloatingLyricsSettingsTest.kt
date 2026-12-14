@@ -88,4 +88,21 @@ class FloatingLyricsSettingsTest {
         val paused = playing.copy(isPlaying = false)
         assertEquals(10_000L, paused.interpolatedPositionMs(nowElapsedRealtimeMs = 2_500L))
     }
+
+    @Test
+    fun `自定义歌词颜色与是否跟随主题色序列化保真且强制不透明`() {
+        val custom = FloatingLyricsSettings(
+            enabled = true,
+            followThemeColor = false,
+            customColorArgb = 0x005EEAD4L, // 缺少 alpha 通道时应自动补全为 0xFF
+        )
+        val restored = FloatingLyricsSettings.parse(custom.toJson())
+        assertFalse(restored.followThemeColor)
+        assertEquals(0xFF5EEAD4L, restored.customColorArgb)
+
+        // 旧版 JSON 缺省字段时默认保持「跟随歌曲主题色」开启
+        val legacy = FloatingLyricsSettings.parse("""{"enabled":true,"fontSizeSp":20}""")
+        assertTrue(legacy.followThemeColor)
+        assertEquals(FloatingLyricsSettings.DEFAULT_CUSTOM_COLOR_ARGB, legacy.customColorArgb)
+    }
 }

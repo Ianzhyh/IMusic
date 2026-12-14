@@ -92,6 +92,18 @@ class FloatingLyricsManager @Inject constructor(
             scope.launch { appPreferences.saveFloatingLyricsSettings(cur.copy(style = nextStyle)) }
         }
 
+        override fun onSelectColor(followTheme: Boolean, customColorArgb: Long) {
+            val cur = latestSettings
+            scope.launch {
+                appPreferences.saveFloatingLyricsSettings(
+                    cur.copy(
+                        followThemeColor = followTheme,
+                        customColorArgb = customColorArgb,
+                    ).sanitized(),
+                )
+            }
+        }
+
         override fun onCycleFontSize() {
             val cur = latestSettings
             val nextSp = when {
@@ -286,8 +298,13 @@ class FloatingLyricsManager @Inject constructor(
         lyrics = emptyList()
         lyricsJob?.cancel()
         lyricsJob = scope.launch {
-            val loaded = runCatching { lyricsCacheRepository.getLyrics(mediaId) }
-                .getOrDefault(emptyList())
+            val loaded = try {
+                lyricsCacheRepository.getLyrics(mediaId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
             if (mediaId == lyricsMediaId) {
                 lyrics = loaded
                 refreshAnchorSnapshot()

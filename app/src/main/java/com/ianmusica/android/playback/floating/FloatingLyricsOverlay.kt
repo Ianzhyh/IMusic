@@ -143,6 +143,7 @@ interface FloatingLyricsCallbacks {
     fun onTogglePlayPause()
     fun onNext()
     fun onToggleStyle()
+    fun onSelectColor(followTheme: Boolean, customColorArgb: Long)
     fun onCycleFontSize()
     fun onLock()
     fun onClose()
@@ -490,6 +491,7 @@ private fun FloatingLyricsOverlayCard(
 ) {
     val settings = state.settings
     var controlsExpanded by remember { mutableStateOf(false) }
+    var colorPaletteExpanded by remember { mutableStateOf(false) }
     var pillMounted by remember { mutableStateOf(false) }
     var lastInteractionAt by remember { mutableLongStateOf(0L) }
     val pillAnim = remember { Animatable(0f) }
@@ -503,6 +505,7 @@ private fun FloatingLyricsOverlayCard(
                 animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
             )
         } else {
+            colorPaletteExpanded = false
             if (pillMounted) {
                 pillAnim.animateTo(
                     targetValue = 0f,
@@ -555,15 +558,24 @@ private fun FloatingLyricsOverlayCard(
     val nextLine = state.lyrics.getOrNull(nextIndex)
     val nextLineStartMs = nextLine?.timeMs ?: 0L
 
-    // 仅桌面歌词专属：随专辑主题色动态提亮，切歌 650ms 优雅过渡
-    val targetLyricAccent = remember(state.themeColor) {
-        adaptThemeColorForFloatingLyric(state.themeColor)
+    // 桌面歌词高亮色：开启「跟随歌曲主题色」时随专辑主色提亮过渡；关闭时固定使用用户自定义颜色（不随切歌变化）
+    val targetLyricAccent = remember(state.themeColor, settings.followThemeColor, settings.customColorArgb) {
+        if (settings.followThemeColor) {
+            adaptThemeColorForFloatingLyric(state.themeColor)
+        } else {
+            Color(FloatingLyricsSettings.sanitizeOpaqueArgb(settings.customColorArgb))
+        }
     }
     val animatedLyricAccent by animateColorAsState(
         targetValue = targetLyricAccent,
-        animationSpec = tween(durationMillis = 650),
+        animationSpec = tween(durationMillis = if (settings.followThemeColor) 650 else 220),
         label = "FloatingLyricThemeAccent",
     )
+    // 自定义高亮色接近纯白时，适度拉低未唱字透明度，确保逐字扫光进度对比依然清晰利落
+    val isHighLumaCustom = !settings.followThemeColor &&
+        (targetLyricAccent.red * 0.299f + targetLyricAccent.green * 0.587f + targetLyricAccent.blue * 0.114f) > 0.88f &&
+        (max(targetLyricAccent.red, max(targetLyricAccent.green, targetLyricAccent.blue)) -
+            min(targetLyricAccent.red, min(targetLyricAccent.green, targetLyricAccent.blue))) < 0.15f
 
     // 歌词本体始终呈现真实的「磨砂胶囊」或「透明无框」态，点击工具栏背景开关立即可见实时变化
     val isFrosted = settings.style == FloatingLyricsStyle.FROSTED_CAPSULE
@@ -700,7 +712,13 @@ private fun FloatingLyricsOverlayCard(
                         nextLineStartMs = nextLineStartMs,
                         positionProvider = { livePositionMs.longValue },
                         sungColor = animatedLyricAccent,
-                        unsungColor = Color.White.copy(alpha = if (isFrosted) 0.50f else 0.74f),
+                        unsungColor = Color.White.copy(
+                            alpha = when {
+                                isHighLumaCustom -> if (isFrosted) 0.40f else 0.52f
+                                isFrosted -> 0.50f
+                                else -> 0.74f
+                            },
+                        ),
                         fontSizeSp = settings.fontSizeSp,
                         isFrosted = isFrosted,
                         modifier = Modifier.fillMaxWidth(),
@@ -810,6 +828,17 @@ private fun FloatingLyricsOverlayCard(
                         callbacks.onToggleStyle()
                     },
                 )
+                // 歌词颜色快速切换球（虹彩环=跟随主题色，纯色球=固定自定义颜色；点击就地展开色板）
+                FloatingColorOrbButton(
+                    followThemeColor = settings.followThemeColor,
+                    activeColor = animatedLyricAccent,
+                    expanded = colorPaletteExpanded,
+                    contentDescription = stringResource(R.string.floating_lyrics_color_picker_title),
+                    onClick = {
+                        touchInteraction()
+                        colorPaletteExpanded = !colorPaletteExpanded
+                    },
+                )
                 FloatingMinimalIconButton(
                     systemName = "textformat.size",
                     contentDescription = stringResource(R.string.floating_lyrics_cycle_font_size),
@@ -835,6 +864,66 @@ private fun FloatingLyricsOverlayCard(
                         callbacks.onClose()
                     },
                 )
+            }
+
+            // 就地色板胶囊（跟随歌曲主题色 + 8 枚苹果级高可读自定义预设色）
+            if (colorPaletteExpanded) {
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier
+                        .height(38.dp)
+                        .graphicsLayer {
+                            val p = pillAnim.value.coerceIn(0f, 1f)
+                            alpha = p
+                        }
+                        .clip(pillShape)
+                        .background(Color(0xFF15161E).copy(alpha = 0.90f))
+                        .drawWithContent {
+                            drawContent()
+                            val outline = pillShape.createOutline(size, layoutDirection, this)
+                            drawOutline(
+                                outline = outline,
+                                brush = Brush.verticalGradient(
+                                    0f to Color.White.copy(alpha = 0.24f),
+                                    0.5f to Color.White.copy(alpha = 0.06f),
+                                    1f to Color.White.copy(alpha = 0.14f),
+                                ),
+                                style = Stroke(width = 0.7.dp.toPx()),
+                            )
+                        }
+                        .padding(horizontal = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // 跟随歌曲主题色（虹彩渐变球）
+                    FloatingThemeAutoSwatch(
+                        selected = settings.followThemeColor,
+                        contentDescription = stringResource(R.string.floating_lyrics_follow_theme_color),
+                        onClick = {
+                            touchInteraction()
+                            callbacks.onSelectColor(
+                                followTheme = true,
+                                customColorArgb = settings.customColorArgb,
+                            )
+                        },
+                    )
+                    // 8 枚固定自定义颜色预设
+                    FloatingLyricsSettings.COLOR_PRESETS.forEach { presetArgb ->
+                        val selected = !settings.followThemeColor &&
+                            FloatingLyricsSettings.sanitizeOpaqueArgb(settings.customColorArgb) == presetArgb
+                        FloatingPresetColorSwatch(
+                            color = Color(presetArgb),
+                            selected = selected,
+                            onClick = {
+                                touchInteraction()
+                                callbacks.onSelectColor(
+                                    followTheme = false,
+                                    customColorArgb = presetArgb,
+                                )
+                            },
+                        )
+                    }
+                }
             }
         }
     }
@@ -1076,4 +1165,137 @@ private fun FloatingMinimalIconButton(
             weight = FontWeight.Medium,
         )
     }
+}
+
+private val FLOATING_IRIDESCENT_COLORS = listOf(
+    Color(0xFFFF5E7E),
+    Color(0xFFFFB84D),
+    Color(0xFF5EEAD4),
+    Color(0xFF7CC4FF),
+    Color(0xFFC084FC),
+    Color(0xFFFF5E7E),
+)
+
+@Composable
+private fun FloatingColorOrbButton(
+    followThemeColor: Boolean,
+    activeColor: Color,
+    expanded: Boolean,
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scaleState = animateFloatAsState(
+        targetValue = if (pressed) 0.84f else 1f,
+        animationSpec = tween(durationMillis = 100),
+        label = "FloatingColorOrbPress",
+    )
+    val sweepBrush = remember { Brush.sweepGradient(FLOATING_IRIDESCENT_COLORS) }
+    Box(
+        modifier = Modifier
+            .size(32.dp)
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
+            .clip(CircleShape)
+            .background(if (expanded) Color.White.copy(alpha = 0.16f) else Color.Transparent)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (followThemeColor) {
+            Box(
+                modifier = Modifier
+                    .size(16.dp)
+                    .clip(CircleShape)
+                    .border(2.dp, sweepBrush, CircleShape)
+                    .padding(3.dp)
+                    .clip(CircleShape)
+                    .background(activeColor),
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(15.dp)
+                    .clip(CircleShape)
+                    .background(activeColor)
+                    .border(1.2.dp, Color.White.copy(alpha = 0.78f), CircleShape),
+            )
+        }
+    }
+}
+
+@Composable
+private fun FloatingThemeAutoSwatch(
+    selected: Boolean,
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    val sweepBrush = remember { Brush.sweepGradient(FLOATING_IRIDESCENT_COLORS) }
+    Box(
+        modifier = Modifier
+            .size(24.dp)
+            .clip(CircleShape)
+            .then(
+                if (selected) {
+                    Modifier.border(1.8.dp, Color.White, CircleShape)
+                } else {
+                    Modifier
+                },
+            )
+            .padding(if (selected) 3.dp else 1.5.dp)
+            .clip(CircleShape)
+            .background(sweepBrush)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        SfIcon(
+            systemName = "sparkles",
+            contentDescription = contentDescription,
+            tint = Color.White,
+            size = 10.dp,
+            weight = FontWeight.Bold,
+        )
+    }
+}
+
+@Composable
+private fun FloatingPresetColorSwatch(
+    color: Color,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(22.dp)
+            .clip(CircleShape)
+            .then(
+                if (selected) {
+                    Modifier.border(1.8.dp, Color.White, CircleShape)
+                } else {
+                    Modifier.border(0.8.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                },
+            )
+            .padding(if (selected) 3.dp else 0.dp)
+            .clip(CircleShape)
+            .background(color)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+    )
 }

@@ -1,6 +1,9 @@
 package com.ianmusica.android.ui.settings
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,6 +12,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -30,9 +35,11 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -58,6 +65,10 @@ import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
 import io.github.neoruaa.glasmio.ui.GlasmioListRow
 import io.github.neoruaa.glasmio.ui.GlasmioSectionTitle
 import io.github.neoruaa.glasmio.ui.GlasmioSwitch
+import io.github.neoruaa.glasmio.ui.glasmioGroupedListSeparator
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * 「歌词」设置分组 —— 纯 Glasmio 原生分组列表 + 液态开关/滑块/菜单。
@@ -167,6 +178,72 @@ internal fun LyricsSettingsSection(
                     sfSymbol = "sparkles",
                     onSelect = { onSaveFloatingLyrics(floatingLyrics.copy(style = it)) },
                 )
+                GlasmioListRow(
+                    title = stringResource(R.string.floating_lyrics_follow_theme_color),
+                    subtitle = stringResource(R.string.floating_lyrics_follow_theme_color_desc),
+                    systemName = "paintpalette",
+                    trailing = {
+                        GlasmioSwitch(
+                            checked = floatingLyrics.followThemeColor,
+                            onCheckedChange = { follow ->
+                                onSaveFloatingLyrics(floatingLyrics.copy(followThemeColor = follow))
+                            },
+                        )
+                    },
+                )
+                if (!floatingLyrics.followThemeColor) {
+                    val sanitizedArgb = FloatingLyricsSettings.sanitizeOpaqueArgb(floatingLyrics.customColorArgb)
+                    val (curHue, curSat, curLight) = remember(sanitizedArgb) {
+                        argbToHsl(sanitizedArgb)
+                    }
+                    FloatingLyricsCustomColorRow(
+                        selectedArgb = sanitizedArgb,
+                        onSelectArgb = { argb ->
+                            onSaveFloatingLyrics(
+                                floatingLyrics.copy(
+                                    followThemeColor = false,
+                                    customColorArgb = argb,
+                                ).sanitized(),
+                            )
+                        },
+                    )
+                    GlasmioSettingsSliderRow(
+                        title = stringResource(R.string.floating_lyrics_custom_hue),
+                        description = stringResource(R.string.floating_lyrics_custom_hue_desc),
+                        value = curHue,
+                        valueRange = 0f..360f,
+                        valueLabel = { "%.0f°".format(it) },
+                        onValueChange = { newHue ->
+                            // 若当前为纯白/低饱和，拖动色相时自动赋予通透高饱和与明度，所见即所得
+                            val nextSat = max(curSat, 0.84f)
+                            val nextLight = curLight.coerceIn(0.48f, 0.76f)
+                            val nextArgb = hslToOpaqueArgb(newHue, nextSat, nextLight)
+                            onSaveFloatingLyrics(
+                                floatingLyrics.copy(
+                                    followThemeColor = false,
+                                    customColorArgb = nextArgb,
+                                ).sanitized(),
+                            )
+                        },
+                    )
+                    GlasmioSettingsSliderRow(
+                        title = stringResource(R.string.floating_lyrics_custom_brightness),
+                        description = stringResource(R.string.floating_lyrics_custom_brightness_desc),
+                        value = curLight,
+                        valueRange = 0.35f..1.0f,
+                        valueLabel = { "%.0f%%".format(it * 100f) },
+                        onValueChange = { newLight ->
+                            val nextSat = if (newLight >= 0.99f) 0f else max(curSat, 0.78f)
+                            val nextArgb = hslToOpaqueArgb(curHue, nextSat, newLight)
+                            onSaveFloatingLyrics(
+                                floatingLyrics.copy(
+                                    followThemeColor = false,
+                                    customColorArgb = nextArgb,
+                                ).sanitized(),
+                            )
+                        },
+                    )
+                }
                 GlasmioListRow(
                     title = stringResource(R.string.floating_lyrics_show_translation),
                     subtitle = stringResource(R.string.floating_lyrics_show_translation_desc),
@@ -605,6 +682,141 @@ private fun LyricsLivePreviewCard(
             )
         }
     }
+}
+
+@Composable
+private fun FloatingLyricsCustomColorRow(
+    selectedArgb: Long,
+    onSelectArgb: (Long) -> Unit,
+) {
+    val colors = LocalGlassColors.current
+    val hexText = remember(selectedArgb) {
+        "#%06X".format(selectedArgb and 0x00FFFFFFL)
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .glasmioGroupedListSeparator(colors.separator, visible = true, horizontalInset = 16.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.floating_lyrics_custom_color_title),
+                    style = IosTypography.body,
+                    color = colors.content,
+                )
+                Text(
+                    text = stringResource(R.string.floating_lyrics_custom_color_desc),
+                    style = IosTypography.caption1,
+                    color = colors.secondaryContent,
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .clip(Capsule())
+                    .background(colors.content.copy(alpha = 0.08f))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(12.dp)
+                        .clip(CircleShape)
+                        .background(Color(selectedArgb))
+                        .border(0.75.dp, colors.content.copy(alpha = 0.28f), CircleShape),
+                )
+                Text(
+                    text = hexText,
+                    style = IosTypography.caption1,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.secondaryContent,
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FloatingLyricsSettings.COLOR_PRESETS.forEach { presetArgb ->
+                val isSelected = selectedArgb == presetArgb
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .then(
+                            if (isSelected) {
+                                Modifier.border(2.dp, colors.accent, CircleShape)
+                            } else {
+                                Modifier.border(0.8.dp, colors.content.copy(alpha = 0.18f), CircleShape)
+                            },
+                        )
+                        .padding(if (isSelected) 3.5.dp else 1.dp)
+                        .clip(CircleShape)
+                        .background(Color(presetArgb))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            role = Role.Button,
+                            onClick = { onSelectArgb(presetArgb) },
+                        ),
+                )
+            }
+        }
+    }
+}
+
+private fun argbToHsl(argb: Long): Triple<Float, Float, Float> {
+    val c = Color(argb)
+    val r = c.red.coerceIn(0f, 1f)
+    val g = c.green.coerceIn(0f, 1f)
+    val b = c.blue.coerceIn(0f, 1f)
+    val maxC = max(r, max(g, b))
+    val minC = min(r, min(g, b))
+    val delta = maxC - minC
+    val l = (maxC + minC) / 2f
+    val s = if (delta < 1e-4f) 0f else delta / (1f - abs(2f * l - 1f))
+    val h = when {
+        delta < 1e-4f -> 0f
+        maxC == r -> 60f * (((g - b) / delta) % 6f)
+        maxC == g -> 60f * (((b - r) / delta) + 2f)
+        else -> 60f * (((r - g) / delta) + 4f)
+    }.let { if (it < 0f) it + 360f else it }
+    return Triple(h, s.coerceIn(0f, 1f), l.coerceIn(0f, 1f))
+}
+
+private fun hslToOpaqueArgb(h: Float, s: Float, l: Float): Long {
+    val hue = ((h % 360f) + 360f) % 360f
+    val sat = s.coerceIn(0f, 1f)
+    val light = l.coerceIn(0f, 1f)
+    val c = (1f - abs(2f * light - 1f)) * sat
+    val x = c * (1f - abs(((hue / 60f) % 2f) - 1f))
+    val m = light - c / 2f
+    val (r1, g1, b1) = when {
+        hue < 60f -> Triple(c, x, 0f)
+        hue < 120f -> Triple(x, c, 0f)
+        hue < 180f -> Triple(0f, c, x)
+        hue < 240f -> Triple(0f, x, c)
+        hue < 300f -> Triple(x, 0f, c)
+        else -> Triple(c, 0f, x)
+    }
+    val color = Color(
+        red = (r1 + m).coerceIn(0f, 1f),
+        green = (g1 + m).coerceIn(0f, 1f),
+        blue = (b1 + m).coerceIn(0f, 1f),
+        alpha = 1f,
+    )
+    return FloatingLyricsSettings.sanitizeOpaqueArgb(color.toArgb().toLong() and 0xFFFFFFFFL)
 }
 
 @Composable
