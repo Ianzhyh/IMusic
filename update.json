@@ -1,9 +1,9 @@
 {
-  "versionCode": 5,
-  "versionName": "1.0.4",
-  "downloadUrl": "https://gitee.com/Ianzhyh/IMusic/releases/download/v1.0.4/IMusic-1.0.4.apk",
-  "sha256": "b955ad39ac00c2fa0f54f1de331de832d00cf52f67cdf4afc05772ecf1e214de",
-  "size": 10684984,
+  "versionCode": 6,
+  "versionName": "1.0.5",
+  "downloadUrl": "https://gitee.com/Ianzhyh/IMusic/releases/download/v1.0.5/IMusic-1.0.5.apk",
+  "sha256": "f5c98c01e35948c8813d6782fed90306cde21021869c0276222053334923f627",
+  "size": 11079954,
   "force": false,
-  "changelog": "新增听歌时长上报，让「今日听歌时长」不再恒为 0\n\n• 今日听歌时长：0 秒也显示，不再整块隐藏\n• 音乐基因：按真实报文重写解析\n• 歌单：首页加歌弹窗补齐云端歌单\n• 定时关闭：显示已开启状态与剩余时间\n• 评论：预览回复与翻页修复"
+  "changelog": "全新动态歌曲封面、120fps 悬浮桌面歌词与多项体验重构\n\n• 动态歌曲封面：Apple Music 国区直连优先 + H.264 兼容选流，3:4 竖版贴顶全宽沉浸、1:1 方形圆角唱片框循环，新增静态封面沉浸开关与歌曲信息来源诊断\n• 悬浮桌面歌词：120fps 逐像素主题色扫词、独立液态药丸工具栏（实时切换磨砂/无框）与媒体卡片「词」快捷开关\n• 歌词与播放：清透排版与行波/间奏动效升级、多风格翻译切换、自动电台无缝续播默认开启\n• 新功能上线：资料库 MV 广场与影院播放、乐谱查看页、十段均衡器、歌单/用户搜索与下载断点续传\n• 界面与架构：账号主页编辑风重构、设置页四组重排与分段存储管理、逐曲真实音质、离线写回队列与 Keystore 加密存储"
 }
