@@ -41,6 +41,17 @@ interface QQMusicApiService {
         @Query("data") data: String
     ): LyricResponse
 
+    /** 经典 LRC / 译文兜底接口（Base64 编码，无 QRC 时补齐完整歌词）。 */
+    @GET("https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg")
+    suspend fun getClassicLyricRaw(
+        @Query("songmid") songmid: String,
+        @Query("g_tk") gtk: Int = 5381,
+        @Query("format") format: String = "json",
+        @Query("inCharset") inCharset: String = "utf8",
+        @Query("outCharset") outCharset: String = "utf-8",
+        @Header("Referer") referer: String = "https://y.qq.com/",
+    ): ResponseBody
+
     /**
      * 通用 musicu.fcg GET 接口（返回原始 JSON，手动解析）。
      */

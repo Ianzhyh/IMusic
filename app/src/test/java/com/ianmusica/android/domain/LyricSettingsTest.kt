@@ -8,19 +8,20 @@ import org.junit.Test
 class LyricSettingsTest {
 
     @Test
-    fun `默认值符合推荐非粗体清透排版与景深模糊标准`() {
+    fun `默认值符合 v6 半粗体立体对比与精致景深标准`() {
         val s = LyricSettings()
         assertEquals(28f, s.activeSizeSp, 0.01f)
         assertEquals(28f, s.inactiveSizeSp, 0.01f)
-        assertEquals(17f, s.translationSizeSp, 0.01f)
-        assertEquals(500, s.activeWeight)
-        assertEquals(400, s.inactiveWeight)
-        assertEquals(400, s.translationWeight)
-        assertEquals(0.42f, s.inactiveBrightness, 0.01f)
-        assertEquals(0.95f, s.inactiveScale, 0.01f)
-        assertEquals(1.28f, s.lineHeightEm, 0.01f)
-        assertEquals(1.6f, s.blurDelta, 0.01f)
-        assertEquals(0.20f, s.readingPosition, 0.01f)
+        assertEquals(18f, s.translationSizeSp, 0.01f)
+        assertEquals(600, s.activeWeight)
+        assertEquals(600, s.inactiveWeight)
+        assertEquals(600, s.translationWeight)
+        assertEquals(0.40f, s.inactiveBrightness, 0.01f)
+        assertEquals(0.98f, s.inactiveScale, 0.01f)
+        assertEquals(1.20f, s.lineHeightEm, 0.01f)
+        assertEquals(1.0f, s.blurDelta, 0.01f)
+        assertEquals(48f, s.offsetDp, 0.01f)
+        assertEquals(0.08f, s.readingPosition, 0.01f)
         assertTrue(s.blurEnabled)
         assertTrue(s.glowEnabled)
         assertTrue(s.liftEnabled)
@@ -125,31 +126,35 @@ class LyricSettingsTest {
     }
 
     @Test
-    fun `旧版未改动的粗体默认配置自动迁移到新版 28sp 非粗体清透标准`() {
+    fun `旧版未改动的默认配置自动迁移到 v6 半粗体立体对比与精致景深标准`() {
         val legacyJson = """{"activeSizeSp":34.0,"inactiveSizeSp":34.0,"translationSizeSp":20.0,"activeWeight":800,"inactiveWeight":800,"lineHeightEm":1.25}"""
         val migrated = LyricSettings.parse(legacyJson)
         assertEquals(28f, migrated.activeSizeSp, 0.01f)
         assertEquals(28f, migrated.inactiveSizeSp, 0.01f)
-        assertEquals(17f, migrated.translationSizeSp, 0.01f)
-        assertEquals(500, migrated.activeWeight)
-        assertEquals(400, migrated.inactiveWeight)
-        assertEquals(400, migrated.translationWeight)
-        assertEquals(1.28f, migrated.lineHeightEm, 0.01f)
-        assertEquals(1.6f, migrated.blurDelta, 0.01f)
+        assertEquals(18f, migrated.translationSizeSp, 0.01f)
+        assertEquals(600, migrated.activeWeight)
+        assertEquals(600, migrated.inactiveWeight)
+        assertEquals(600, migrated.translationWeight)
+        assertEquals(1.20f, migrated.lineHeightEm, 0.01f)
+        assertEquals(1.0f, migrated.blurDelta, 0.01f)
+        assertEquals(48f, migrated.offsetDp, 0.01f)
+        assertEquals(0.08f, migrated.readingPosition, 0.01f)
 
-        val legacyV4Bold = """{"schemaVersion":4,"activeSizeSp":30.0,"inactiveSizeSp":30.0,"translationSizeSp":18.0,"activeWeight":700,"inactiveWeight":700,"translationWeight":700,"lineHeightEm":1.24,"inactiveBrightness":0.38,"inactiveScale":0.96,"blurDelta":1.8,"readingPosition":0.19}"""
-        val migratedV4 = LyricSettings.parse(legacyV4Bold)
-        assertEquals(28f, migratedV4.activeSizeSp, 0.01f)
-        assertEquals(500, migratedV4.activeWeight)
-        assertEquals(400, migratedV4.inactiveWeight)
-        assertEquals(400, migratedV4.translationWeight)
-        assertEquals(17f, migratedV4.translationSizeSp, 0.01f)
-        assertEquals(0.42f, migratedV4.inactiveBrightness, 0.01f)
-        assertEquals(0.95f, migratedV4.inactiveScale, 0.01f)
-        assertEquals(1.6f, migratedV4.blurDelta, 0.01f)
+        val legacyV5Default = """{"schemaVersion":5,"activeSizeSp":28.0,"inactiveSizeSp":28.0,"translationSizeSp":17.0,"activeWeight":500,"inactiveWeight":400,"translationWeight":400,"lineHeightEm":1.28,"inactiveBrightness":0.42,"inactiveScale":0.95,"blurDelta":1.6,"offsetDp":32.0,"readingPosition":0.20}"""
+        val migratedV5 = LyricSettings.parse(legacyV5Default)
+        assertEquals(28f, migratedV5.activeSizeSp, 0.01f)
+        assertEquals(600, migratedV5.activeWeight)
+        assertEquals(600, migratedV5.inactiveWeight)
+        assertEquals(600, migratedV5.translationWeight)
+        assertEquals(18f, migratedV5.translationSizeSp, 0.01f)
+        assertEquals(0.40f, migratedV5.inactiveBrightness, 0.01f)
+        assertEquals(0.98f, migratedV5.inactiveScale, 0.01f)
+        assertEquals(1.0f, migratedV5.blurDelta, 0.01f)
+        assertEquals(48f, migratedV5.offsetDp, 0.01f)
+        assertEquals(0.08f, migratedV5.readingPosition, 0.01f)
 
         // 用户主动自定义的粗体大号配置应完整保留，不被迁移覆盖
-        val customBold = """{"schemaVersion":4,"activeSizeSp":36.0,"inactiveSizeSp":26.0,"translationSizeSp":16.0,"activeWeight":700,"inactiveWeight":600,"translationWeight":500}"""
+        val customBold = """{"schemaVersion":5,"activeSizeSp":36.0,"inactiveSizeSp":26.0,"translationSizeSp":16.0,"activeWeight":700,"inactiveWeight":600,"translationWeight":500}"""
         val preserved = LyricSettings.parse(customBold)
         assertEquals(36f, preserved.activeSizeSp, 0.01f)
         assertEquals(700, preserved.activeWeight)

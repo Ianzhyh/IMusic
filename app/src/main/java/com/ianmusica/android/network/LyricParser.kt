@@ -13,8 +13,13 @@ class LyricParser @Inject constructor() {
         private val TIME_TAG_REGEX = Regex("""^\[\d+,\d+\].*""")
         private val META_CHECK_REGEX = Regex("""^\[\w+:.+\]$""")
         private val OFFSET_TAG_REGEX = Regex("""^\s*\[\s*offset\s*:\s*([+-]?\d+)\s*]\s*$""", RegexOption.IGNORE_CASE)
-        private val LRC_TIME_REGEX = Regex("""\[(\d{2,}):(\d{2})(?:\.(\d{1,3}))?]""")
+        private val LRC_TIME_REGEX = Regex("""\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?]""")
         private val QRC_TAG_REGEX = Regex("""\((\d+),(\d+)\)""")
+        private val LYRIC_NODE_REGEX = Regex("""<Lyric_\d+\b[\s\S]*?(?:/>|</Lyric_\d+>)""")
+        private val TRAILING_XML_ATTR_REGEX = Regex(
+            """\s+(?:Lyric[A-Za-z0-9_]*|SaveTime|SongName|Singer|Type|Version)="[^"]*"\s*$"""
+        )
+        private val BASE64_LIKELY_REGEX = Regex("""^[A-Za-z0-9+/=\r\n]+$""")
     }
 
     /**
@@ -26,37 +31,68 @@ class LyricParser @Inject constructor() {
      * @return parsed lyric lines, or empty list if no data
      */
     fun parse(qrcRaw: String?, lyricRaw: String?, transRaw: String?): List<LyricLine> {
-        if (!qrcRaw.isNullOrBlank()) {
-            // Independent QRC field has data (encrypted string)
-            val qrcText = tryDecrypt(qrcRaw)
-            // Translation after decryption may be pure LRC or XML-wrapped, handle uniformly
-            val transText = if (!transRaw.isNullOrBlank()) {
-                val decrypted = tryDecrypt(transRaw)
-                extractLyricContent(decrypted) ?: decrypted
-            } else null
-            return parseQrcLyrics(qrcText, transText)
-        } else if (!lyricRaw.isNullOrBlank()) {
-            // lyric field has data, after decryption may be XML-wrapped QRC or pure LRC
-            val decrypted = tryDecrypt(lyricRaw)
-            val transText = if (!transRaw.isNullOrBlank()) {
-                val decryptedTrans = tryDecrypt(transRaw)
-                extractLyricContent(decryptedTrans) ?: decryptedTrans
-            } else null
-
-            // Extract LyricContent from XML (decrypted QRC lyrics are usually XML-wrapped)
-            val lyricContent = extractLyricContent(decrypted)
-            return if (lyricContent != null) {
-                parseQrcLyrics(lyricContent, transText)
-            } else {
-                parseLrcLyrics(decrypted, transText)
-            }
+        val transText = transRaw?.takeIf { it.isNotBlank() }?.let { decodePayloadText(it) }
+        val qrcLines = if (!qrcRaw.isNullOrBlank()) {
+            parseAuto(decodePayloadText(qrcRaw), transText)
         } else {
-            return emptyList()
+            emptyList()
         }
+        val lrcLines = if (!lyricRaw.isNullOrBlank()) {
+            parseAuto(decodePayloadText(lyricRaw), transText)
+        } else {
+            emptyList()
+        }
+        return chooseRicherLyrics(qrcLines, lrcLines)
     }
 
     /**
-     * 将多风格翻译原文（支持 QRC 加密/XML 包裹/普通 LRC）无感叠加到现有逐字歌词上，
+     * 在逐字 QRC 与普通 LRC 候选间择优：
+     * - QRC 完整时优先返回 QRC（保留逐字卡拉 OK 时间轴）；
+     * - 若 QRC 解密失败、为空或明显残缺（行数显著少于 LRC），自动回退至更完整的 LRC。
+     */
+    internal fun chooseRicherLyrics(
+        primary: List<LyricLine>,
+        fallback: List<LyricLine>,
+    ): List<LyricLine> {
+        if (primary.isEmpty()) return fallback
+        if (fallback.isEmpty()) return primary
+        val primaryHasSyllables = primary.any { !it.chars.isNullOrEmpty() }
+        val fallbackHasSyllables = fallback.any { !it.chars.isNullOrEmpty() }
+        if (primaryHasSyllables && !fallbackHasSyllables) {
+            return if (primary.size >= (fallback.size * 0.65f).toInt().coerceAtLeast(1)) primary else fallback
+        }
+        if (fallbackHasSyllables && !primaryHasSyllables) {
+            return if (fallback.size >= (primary.size * 0.65f).toInt().coerceAtLeast(1)) fallback else primary
+        }
+        return if (fallback.size > primary.size) fallback else primary
+    }
+
+    private fun decodePayloadText(raw: String): String {
+        val decrypted = tryDecrypt(raw)
+        val decoded = if (decrypted == raw) tryDecodeBase64Lyrics(raw) ?: raw else decrypted
+        return extractLyricContent(decoded) ?: decoded
+    }
+
+    private fun tryDecodeBase64Lyrics(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.length < 16 || trimmed.contains('[') || trimmed.contains('<')) return null
+        if (!BASE64_LIKELY_REGEX.matches(trimmed)) return null
+        return runCatching {
+            val bytes = java.util.Base64.getMimeDecoder().decode(trimmed)
+            val text = String(bytes, Charsets.UTF_8)
+            if (text.contains('[') || text.contains('<')) text else null
+        }.getOrNull()
+    }
+
+    private fun parseAuto(content: String, transText: String?): List<LyricLine> {
+        if (content.isBlank()) return emptyList()
+        val qrcLines = parseQrcLyrics(content, transText)
+        val lrcLines = parseLrcLyrics(content, transText)
+        return chooseRicherLyrics(qrcLines, lrcLines)
+    }
+
+    /**
+     * 将多风格翻译原文（支持 QRC 加密/XML 包裹/Base64/普通 LRC）无感叠加到现有逐字歌词上，
      * 保留原词时间戳与逐字结构，实现零重载瞬时切换翻译风格。
      */
     fun applyTranslationOverlay(
@@ -64,8 +100,7 @@ class LyricParser @Inject constructor() {
         transRaw: String?,
     ): List<LyricLine> {
         if (baseLines.isEmpty() || transRaw.isNullOrBlank()) return baseLines
-        val decrypted = tryDecrypt(transRaw)
-        val content = extractLyricContent(decrypted) ?: decrypted
+        val content = decodePayloadText(transRaw)
         val transMap = parseTranslations(content)
         if (transMap.isEmpty()) return baseLines
         return baseLines.map { line ->
@@ -82,34 +117,47 @@ class LyricParser @Inject constructor() {
     }
 
     /**
-     * Extract LyricContent from XML-wrapped QRC lyrics
-     * Decrypted format example:
-     *   <?xml version="1.0" encoding="utf-8"?>
-     *   <QrcInfos><LyricInfo LyricCount="1">
-     *     <Lyric_1 LyricType="1" LyricContent="[0,2250]晴(0,160)天..."/>
-     *   </LyricInfo></QrcInfos>
-     *
-     * Note: LyricContent attribute value may contain &#10; newline entities,
-     * which decode to real newlines, so a simple [^"]* regex cannot match completely.
-     * Use DOTALL mode and non-greedy matching for correct extraction.
+     * 安全提取 XML 包裹歌词中的 `LyricContent`：
+     * - 旧版非贪婪正则 `LyricContent="(.*?)"(\s|/)` 在歌词正文出现英文引号加空格（如 `"hello" `）时会提前截断；
+     * - 改为按 `<Lyric_N .../>` 标签闭边界逆向定位属性结束引号，并兼容多段 `<Lyric_N>` 节点拼接。
      */
-    private fun extractLyricContent(xml: String): String? {
+    internal fun extractLyricContent(xml: String): String? {
         if (!xml.contains("LyricContent")) return null
-        // Use DOTALL mode (. matches newlines), non-greedy match to next attribute quote
-        // Match LyricContent="..." followed by space or /> (XML attribute end markers)
-        val regex = Regex("""LyricContent="(.*?)"(\s|/)""", RegexOption.DOT_MATCHES_ALL)
-        val match = regex.find(xml) ?: return null
-        // Decode XML entities
-        return match.groupValues[1]
-            .replace("&apos;", "'")
-            .replace("&quot;", "\"")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&#10;", "\n")
-            .replace("&#13;", "\r")
-            .replace("&#9;", "\t")
-            .replace("&amp;", "&")   // Must be decoded last to avoid double decoding
+        val nodes = LYRIC_NODE_REGEX.findAll(xml).toList()
+        if (nodes.isNotEmpty()) {
+            val parts = nodes.mapNotNull { extractSingleLyricContent(it.value) }.filter { it.isNotBlank() }
+            if (parts.isNotEmpty()) return parts.joinToString("\n")
+        }
+        return extractSingleLyricContent(xml)
     }
+
+    private fun extractSingleLyricContent(fragment: String): String? {
+        val attrMarker = "LyricContent=\""
+        val markerIdx = fragment.indexOf(attrMarker)
+        if (markerIdx < 0) return null
+        val valueStart = markerIdx + attrMarker.length
+        val tagCloseIdx = fragment.lastIndexOf("/>").takeIf { it > valueStart }
+            ?: fragment.lastIndexOf('>').takeIf { it > valueStart }
+            ?: fragment.length
+        var tail = fragment.substring(valueStart, tagCloseIdx).trimEnd()
+        while (true) {
+            val attrMatch = TRAILING_XML_ATTR_REGEX.find(tail) ?: break
+            tail = tail.substring(0, attrMatch.range.first).trimEnd()
+        }
+        val endQuoteIdx = tail.lastIndexOf('"')
+        val rawValue = if (endQuoteIdx >= 0) tail.substring(0, endQuoteIdx) else tail
+        return decodeXmlEntities(rawValue)
+    }
+
+    private fun decodeXmlEntities(raw: String): String = raw
+        .replace("&apos;", "'")
+        .replace("&quot;", "\"")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&#10;", "\n")
+        .replace("&#13;", "\r")
+        .replace("&#9;", "\t")
+        .replace("&amp;", "&") // Must be decoded last to avoid double decoding
 
     private fun extractHeaderOffsetMs(raw: String): Long {
         for (line in raw.lineSequence()) {
@@ -391,7 +439,7 @@ class LyricParser @Inject constructor() {
         if (transText.isNullOrBlank()) return emptyMap()
         val result = mutableMapOf<Long, String>()
         val qrcLineRegex = Regex("""^\[(\d+),(\d+)\](.*)$""")
-        val lrcTimeRegex = Regex("""\[(\d{2,}):(\d{2})(?:\.(\d{1,3}))?]""")
+        val lrcTimeRegex = LRC_TIME_REGEX
 
         for (line in transText.lines()) {
             val trimmed = line.trim()

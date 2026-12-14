@@ -258,4 +258,40 @@ class LyricParserTest {
         assertEquals(14_000L, result[0].endTimeMs)
         assertEquals(25_000L, result[1].timeMs)
     }
+
+    @Test
+    fun `parse - XML LyricContent 内含双引号与空格绝不截断后续歌词`() {
+        val xml = """<?xml version="1.0" encoding="utf-8"?><QrcInfos><LyricInfo LyricCount="1"><Lyric_1 LyricType="1" LyricContent="[0,2000]She(0,400) said "hello" (400,600)world(1000,500)&#10;[2500,2000]第二句(2500,1000)完整保留(3500,1000)&#10;[5000,1500]结尾(5000,1500)"/></LyricInfo></QrcInfos>"""
+        val result = parser.parse(null, xml, null)
+        assertEquals(3, result.size)
+        assertEquals("""She said "hello" world""", result[0].text)
+        assertEquals("第二句完整保留", result[1].text)
+        assertEquals("结尾", result[2].text)
+    }
+
+    @Test
+    fun `parse - XML 包裹普通 LRC(LyricType=0)自动走 LRC 解析不丢行`() {
+        val xmlLrc = """<?xml version="1.0" encoding="utf-8"?><QrcInfos><LyricInfo LyricCount="1"><Lyric_1 LyricType="0" LyricContent="[00:01.00]第一行普通歌词&#10;[0:05.50]一位分钟也兼容&#10;[00:10.00]第三行"/></LyricInfo></QrcInfos>"""
+        val result = parser.parse(null, xmlLrc, null)
+        assertEquals(3, result.size)
+        assertEquals(1_000L, result[0].timeMs)
+        assertEquals(5_500L, result[1].timeMs)
+        assertEquals("一位分钟也兼容", result[1].text)
+    }
+
+    @Test
+    fun `parse - 残缺 QRC 自动回退更完整的 Base64 LRC`() {
+        val truncatedQrc = "[0,1000]仅(0,500)一行(500,500)"
+        val fullLrc = """
+            [00:01.00]第一句
+            [00:05.00]第二句
+            [00:09.00]第三句
+            [00:13.00]第四句
+            [00:17.00]第五句
+        """.trimIndent()
+        val fullLrcB64 = java.util.Base64.getEncoder().encodeToString(fullLrc.toByteArray(Charsets.UTF_8))
+        val result = parser.parse(qrcRaw = truncatedQrc, lyricRaw = fullLrcB64, transRaw = null)
+        assertEquals(5, result.size)
+        assertEquals("第五句", result.last().text)
+    }
 }

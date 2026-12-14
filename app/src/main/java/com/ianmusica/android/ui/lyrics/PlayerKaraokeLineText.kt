@@ -7,7 +7,6 @@ package com.ianmusica.android.ui.lyrics
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Easing
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -70,23 +69,25 @@ import com.mocharealm.accompanist.lyrics.ui.utils.isPunctuation
 import com.mocharealm.accompanist.lyrics.ui.utils.isPureCjk
 import com.mocharealm.accompanist.lyrics.ui.utils.isRtl
 import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
 internal const val KaraokeSyllableLiftSettleMs = 700
 private const val SyllableLiftPx = 4f
-private const val SyllableLiftSpringRate = 6f
-private const val SyllableLiftTailStart = 0.75f
-// 连续亮度设计：未焦点行内部 0.90 × 外层 inactiveBrightness == 焦点行未唱字透明度，任意亮度设置下切行零跳闪
-internal const val InactiveLyricAlpha = 0.36f
-private const val UnfocusedInternalAlpha = 0.90f
+// 单位质量、刚度 14、阻尼 7 的真实欠阻尼谐振参数：衰减 3.5，角频率 sqrt(14 - 3.5²) = sqrt(1.75)
+private const val SyllableLiftAngularFrequency = 1.3228756555322954
+// 未唱态字透明度严格锁定 0.20：配合外层非焦点行纯净 Alpha（默认 0.40）在 BlendMode.Plus 下产出 0.08 柔暗层次，
+// 焦点行已唱字保持 1.0 纯白高光，亮/暗封面下皆与 Apple Music 质感完全一致。
+internal const val InactiveLyricAlpha = 0.20f
 
-internal fun continuousUnstartedAlpha(inactiveBrightness: Float): Float =
-    (inactiveBrightness * UnfocusedInternalAlpha).coerceIn(0.20f, 0.68f)
+internal fun continuousUnstartedAlpha(@Suppress("UNUSED_PARAMETER") inactiveBrightness: Float = 0.40f): Float =
+    InactiveLyricAlpha
 
 private const val GlowBlurStepsPerPx = 2
-private const val MaxGlowBlurPx = 28
+private const val MaxGlowBlurPx = 10
+private val KaraokeCaptionSpacing = 2.dp
 
 internal class KaraokeRenderTimeWindow(
     val first: Int,
@@ -145,8 +146,8 @@ private val activeLyricGradient = Color.White.let { color ->
     Brush.horizontalGradient(listOf(color, color))
 }
 
-private val defaultGlowColor = Color.White.copy(alpha = 0.46f)
-private val activeSyllableGlowColor = Color.White.copy(alpha = 0.36f)
+private val defaultGlowColor = Color.White.copy(alpha = 0.40f)
+private val activeSyllableGlowColor = Color.White.copy(alpha = 0.32f)
 private val defaultGlowShadows by lazy {
     Array(MaxGlowBlurPx * GlowBlurStepsPerPx + 1) { index ->
         if (index == 0) Shadow.None
@@ -172,16 +173,16 @@ private fun glowShadow(color: Color, blurRadius: Float): Shadow {
     return Shadow(color = color, offset = Offset.Zero, blurRadius = step.toFloat() / GlowBlurStepsPerPx)
 }
 
-/** MeiloX 临界阻尼弹簧抬升：仅由播放时刻采样，拖动进度条无状态瞬时响应；支持密度自适应抬升幅度。 */
+/** 欠阻尼物理弹簧逐字抬升（质量 1 / 刚度 14 / 阻尼 7）：仅由播放时刻采样，拖动进度条无状态瞬时响应。 */
 internal fun karaokeLiftOffset(progress: Float, liftPx: Float = SyllableLiftPx): Float {
     if (progress <= 0f) return 0f
     if (progress >= 1f) return -liftPx
 
-    val springTime = progress * SyllableLiftSpringRate
-    val remaining = (1f + springTime) * exp(-springTime)
-    val tail = ((progress - SyllableLiftTailStart) / (1f - SyllableLiftTailStart)).coerceAtLeast(0f)
-    val envelope = 1f - tail * tail * (3f - 2f * tail)
-    return -liftPx * (1f - remaining * envelope)
+    val seconds = progress * (KaraokeSyllableLiftSettleMs / 1000.0)
+    val phase = SyllableLiftAngularFrequency * seconds
+    val remaining = exp(-3.5 * seconds) *
+        (cos(phase) + 3.5 / SyllableLiftAngularFrequency * sin(phase))
+    return (-liftPx * (1.0 - remaining)).toFloat()
 }
 
 private fun createLineGradientBrush(
@@ -415,17 +416,16 @@ private fun DrawScope.drawPreparedLyricsLine(
     isRtl: Boolean,
     phoneticInset: Float,
     isFocused: Boolean = true,
-    inactiveBrightness: Float = 0.42f,
+    @Suppress("UNUSED_PARAMETER") inactiveBrightness: Float = 0.40f,
     showPhonetic: Boolean = true,
     glowEnabled: Boolean = true,
     liftEnabled: Boolean = true,
 ) {
-    val phoneticDrawColor = color.copy(alpha = 0.44f)
-    val longToneGlowMaxPx = 6.5.dp.toPx().coerceIn(8f, MaxGlowBlurPx.toFloat())
-    val activeSyllableGlowMaxPx = 4.dp.toPx().coerceIn(5f, 16f)
-    val activePulseLiftPx = 0.6.dp.toPx()
-    val focusedUnstartedAlpha = continuousUnstartedAlpha(inactiveBrightness)
-    val unstartedAlpha = if (isFocused) focusedUnstartedAlpha else UnfocusedInternalAlpha
+    val phoneticDrawColor = color.copy(alpha = 0.40f)
+    val longToneGlowMaxPx = MaxGlowBlurPx.toFloat()
+    val activeSyllableGlowMaxPx = 4f
+    val activePulseLiftPx = 0.4.dp.toPx()
+    val unstartedAlpha = InactiveLyricAlpha
     for (row in rows) {
         val rowData = row.data
         val blendProgress = currentTimeMs < rowData.lastSyllableEnd
@@ -489,7 +489,7 @@ private fun DrawScope.drawPreparedLyricsLine(
 
             if (applyProgressMask) {
                 drawRect(
-                    brush = row.gradientBrush(currentTimeMs, isRtl, focusedUnstartedAlpha),
+                    brush = row.gradientBrush(currentTimeMs, isRtl, InactiveLyricAlpha),
                     topLeft = layerBounds.topLeft,
                     size = layerBounds.size,
                     blendMode = BlendMode.DstIn,
@@ -650,10 +650,10 @@ internal fun PlayerKaraokeLineText(
         modifier = modifier
             .fillMaxWidth()
             .padding(
-                vertical = if (line is KaraokeLine.AccompanimentKaraokeLine) 4.dp else 15.dp,
+                vertical = if (line is KaraokeLine.AccompanimentKaraokeLine) 4.dp else 8.dp,
                 horizontal = if (line is KaraokeLine.AccompanimentKaraokeLine) 0.dp else horizontalPadding,
             ),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(KaraokeCaptionSpacing),
         horizontalAlignment = columnHorizontalAlignment,
     ) {
         AccompanimentLines(true, accompanimentLinesBeforeMain)
@@ -728,8 +728,8 @@ internal fun PlayerKaraokeLineText(
             }
 
             val phoneticInset = with(density) { 4.dp.toPx() }
-            val liftPx = with(density) { 2.8.dp.toPx() }
-            val minFadeWidthPx = with(density) { 42.dp.toPx() }
+            val liftPx = SyllableLiftPx
+            val minFadeWidthPx = with(density) { 36.dp.toPx() }
             val preparedRows = remember(rowRenderData, phoneticInset, longToneEnabled, liftPx, minFadeWidthPx) {
                 rowRenderData.map { it.prepare(phoneticInset, longToneEnabled, liftPx, minFadeWidthPx) }
             }
@@ -747,7 +747,7 @@ internal fun PlayerKaraokeLineText(
             }
 
             Canvas(
-                modifier = Modifier.size(maxWidth, with(density) { (totalHeight + liftPx + 10f).roundToInt().toDp() }),
+                modifier = Modifier.size(maxWidth, with(density) { (totalHeight + liftPx + 4f).roundToInt().toDp() }),
             ) {
                 drawPreparedLyricsLine(
                     rows = preparedRows,
@@ -766,18 +766,10 @@ internal fun PlayerKaraokeLineText(
 
         if (showTranslation) {
             line.translation?.let { translation ->
-                val translationAlphaState = animateFloatAsState(
-                    targetValue = if (isFocused) 0.74f else 0.46f,
-                    animationSpec = tween(340),
-                    label = "LyricTranslationAlpha",
-                )
                 Text(
                     text = translation,
-                    color = activeColor,
+                    color = activeColor.copy(alpha = 0.40f),
                     textAlign = translationTextAlign,
-                    modifier = Modifier.graphicsLayer {
-                        alpha = translationAlphaState.value
-                    },
                 )
             }
         }

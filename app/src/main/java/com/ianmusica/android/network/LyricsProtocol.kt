@@ -9,10 +9,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * 歌词协议：获取歌词的两种路径（通过 songmid 或直接 songId）。
- *
- * 歌词解析委托给 [LyricParser]，传输委托给 [HttpTransport]。
- * songmid→songId 缓存由 [QQMusicJsonParser] 持有，[StreamProtocol] 写入，本类读取以减少一次 detail 调用。
+ * 歌词协议：多通道完整获取歌词（支持 `GetPlayLyricInfo` 直传 `songMid` / `songID`，
+ * 当主接口为空或疑似残缺时自动回退至经典 `fcg_query_lyric_new.fcg` Base64 LRC 并择优合并）。
  */
 @Singleton
 class LyricsProtocol @Inject constructor(
@@ -20,33 +18,59 @@ class LyricsProtocol @Inject constructor(
     private val lyricParser: LyricParser,
     private val jsonParser: QQMusicJsonParser
 ) {
+    companion object {
+        private const val TAG = "LyricsProtocol"
+        private const val MIN_COMPLETE_LYRIC_LINES = 5
+    }
+
     suspend fun getLyrics(songmid: String): List<LyricLine> = withContext(Dispatchers.IO) {
+        if (songmid.isBlank()) return@withContext emptyList()
         try {
             val cachedSongId = jsonParser.getCachedSongId(songmid)
-            if (cachedSongId != null) {
-                fetchLyricsBySongId(cachedSongId)
-            } else {
-                val detailResponse = transport.apiService.getPlaySingleSong(songmid)
-                val songData = detailResponse.data?.firstOrNull() ?: return@withContext emptyList()
-                val songId = songData.id ?: return@withContext emptyList()
-                fetchLyricsBySongId(songId)
+            var primary = fetchPlayLyricInfo(songmid = songmid, songId = cachedSongId)
+
+            // 未命中缓存 songId 且直传 songMid 结果不足时，补查一次单曲详情获取数字 songId 再试
+            if (primary.size < MIN_COMPLETE_LYRIC_LINES && cachedSongId == null) {
+                val resolvedSongId = runCatching {
+                    transport.apiService.getPlaySingleSong(songmid).data?.firstOrNull()?.id
+                }.getOrNull()
+                if (resolvedSongId != null && resolvedSongId > 0) {
+                    val byId = fetchPlayLyricInfo(songmid = songmid, songId = resolvedSongId)
+                    primary = lyricParser.chooseRicherLyrics(primary, byId)
+                }
             }
+
+            // 经典 LRC 兜底：防止部分老歌/纯 LRC 曲目在 PlayLyricInfo 中缺词或仅返回版权头
+            if (primary.size < MIN_COMPLETE_LYRIC_LINES) {
+                val classic = fetchClassicLrcFallback(songmid)
+                primary = lyricParser.chooseRicherLyrics(primary, classic)
+            }
+            primary
         } catch (e: Exception) {
-            Log.e("LyricsProtocol", "getLyrics error", e)
-            emptyList()
+            Log.e(TAG, "getLyrics error songmid=$songmid", e)
+            runCatching { fetchClassicLrcFallback(songmid) }.getOrDefault(emptyList())
         }
     }
 
     suspend fun getLyrics(songmid: String, songId: Int): List<LyricLine> = withContext(Dispatchers.IO) {
         try {
-            fetchLyricsBySongId(songId)
+            var primary = fetchPlayLyricInfo(songmid = songmid, songId = songId.takeIf { it > 0 })
+            if (primary.size < MIN_COMPLETE_LYRIC_LINES && songmid.isNotBlank()) {
+                val classic = fetchClassicLrcFallback(songmid)
+                primary = lyricParser.chooseRicherLyrics(primary, classic)
+            }
+            primary
         } catch (e: Exception) {
-            Log.e("LyricsProtocol", "getLyrics error", e)
-            emptyList()
+            Log.e(TAG, "getLyrics error songId=$songId", e)
+            if (songmid.isNotBlank()) {
+                runCatching { fetchClassicLrcFallback(songmid) }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
         }
     }
 
-    private suspend fun fetchLyricsBySongId(songId: Int): List<LyricLine> {
+    private suspend fun fetchPlayLyricInfo(songmid: String, songId: Int?): List<LyricLine> {
         val data = JSONObject().apply {
             put("comm", JSONObject().apply {
                 put("ct", "19")
@@ -67,10 +91,15 @@ class LyricsProtocol @Inject constructor(
                     put("qrc_t", 0)
                     put("roma", 1)
                     put("roma_t", 0)
-                    put("songID", songId)
+                    if (songId != null && songId > 0) {
+                        put("songID", songId)
+                    }
+                    if (songmid.isNotBlank()) {
+                        put("songMid", songmid)
+                    }
                     put("trans", 1)
                     put("trans_t", 0)
-                    put("type", -1)
+                    put("type", if (songId != null && songId > 0) -1 else 1)
                 })
             })
         }
@@ -86,5 +115,22 @@ class LyricsProtocol @Inject constructor(
             lyricRaw = lyricData.lyric,
             transRaw = lyricData.trans
         )
+    }
+
+    private suspend fun fetchClassicLrcFallback(songmid: String): List<LyricLine> {
+        if (songmid.isBlank() || songmid.startsWith("local_")) return emptyList()
+        return runCatching {
+            val raw = transport.apiService.getClassicLyricRaw(songmid).string()
+            val jsonStart = raw.indexOf('{')
+            val jsonEnd = raw.lastIndexOf('}')
+            if (jsonStart < 0 || jsonEnd <= jsonStart) return emptyList()
+            val obj = JSONObject(raw.substring(jsonStart, jsonEnd + 1))
+            val lyricB64 = obj.optString("lyric", "")
+            val transB64 = obj.optString("trans", "")
+            if (lyricB64.isBlank()) return emptyList()
+            lyricParser.parse(qrcRaw = null, lyricRaw = lyricB64, transRaw = transB64)
+        }.onFailure {
+            Log.d(TAG, "经典 LRC 兜底跳过 songmid=$songmid: ${it.message}")
+        }.getOrDefault(emptyList())
     }
 }

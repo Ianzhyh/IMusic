@@ -3,17 +3,13 @@ package com.ianmusica.android.ui.lyrics
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.EaseInOut
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -26,7 +22,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -36,13 +31,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -67,7 +62,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.layout.LookaheadScope
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -94,12 +88,9 @@ import com.mocharealm.accompanist.lyrics.core.model.SyncedLyrics
 import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeAlignment
 import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeLine
 import com.mocharealm.accompanist.lyrics.core.model.synced.SyncedLine
-import com.mocharealm.accompanist.lyrics.ui.composable.lyrics.KaraokeBreathingDots
-import com.mocharealm.accompanist.lyrics.ui.composable.lyrics.KaraokeBreathingDotsDefaults
 import com.mocharealm.accompanist.lyrics.ui.composable.lyrics.SyllableLayout
 import com.mocharealm.accompanist.lyrics.ui.composable.lyrics.measureSyllablesAndDetermineAnimation
 import com.mocharealm.accompanist.lyrics.ui.utils.isRtl
-import com.mocharealm.accompanist.lyrics.ui.utils.modifier.springPlacement
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.icons.SfIcon
 import kotlinx.coroutines.Dispatchers
@@ -117,24 +108,25 @@ import kotlin.math.absoluteValue
 import kotlin.math.roundToInt
 
 /**
- * 1:1 对齐参考软件 `PlayerLyricsView` + `LyricScreen` 的逐字卡拉 OK 歌词引擎：
- * - 按需 60Hz `withFrameNanos` 独立渲染时钟（仅在可见逐字或呼吸等待球活动时高速运行，空闲自动降频省电）；
- * - 整屏 `keepAliveZone` 视口扩展 + 距离加权弹簧刚度（`240f - distance * 26f`）+ `shouldSnapLyricScroll` 动态行数波浪跟进；
- * - `runInterruptibleLyricJump` 跳行中断保护（手指介入立即恢复透明度，杜绝卡隐）；
- * - 首像素 `NestedScrollConnection` 即时进入浏览态（瞬清模糊提亮非焦点行 + 联动控制区自动收显）；
- * - 底部基线 `TransformOrigin(x, 1f)` 焦点呼吸缩放 + 长按复制单句歌词（含译文）+ 顶部/底部丝滑渐变淡出。
+ * 逐字卡拉 OK 歌词渲染引擎：
+ * - 单一外层 `BlendMode.Plus` + `CompositingStrategy.Offscreen` 合成层，行内未唱字 0.20 × 非焦点行纯净 Alpha（默认 0.40）
+ *   产出 0.08 柔和层次、焦点已唱字 1.0 纯白高光，亮/暗封面均层次分明且零深灰闪帧；
+ * - 逐行级联 50ms 波浪弹簧位移 [LyricRowsMotion] + [timedWordFollowCue] 提前预滚 + UIKit 0.998 [LyricFlingBehavior]；
+ * - 4 级精致景深模糊（默认 1.0dp ≈ 3px/级，最高 12px）与 120ms Apple 原生焦点曲线；
+ * - 时间轴无状态间奏三点呼吸等待球 [LyricWaitingDots]，按需 60Hz 逐字刷新空闲自动休眠。
  */
-private const val BROWSING_LYRIC_BRIGHTNESS = 0.74f
+private const val BROWSING_LYRIC_BRIGHTNESS = 0.72f
 private const val MANUAL_SCROLL_RETURN_DELAY_MS = 4_500L
-private const val MIN_QUIET_INTERVAL_MS = 4_000L
+private const val MIN_QUIET_INTERVAL_MS = 5_000L
 private const val MAX_LYRIC_BLUR_DISTANCE = 4
 private const val LYRIC_BLUR_STEPS_PER_PX = 2
-private const val MAX_CACHED_LYRIC_BLUR_PX = 40
-// 120Hz 高刷逐字时钟（仅在可见逐字或呼吸等待球活动时运行，空闲期自动 42ms 休眠省电）
-private const val RENDER_FRAME_INTERVAL_NANOS = 8_000_000L
-private val LyricFocusTransition = tween<Float>(320)
-private val LyricFocusScaleInSpring = spring<Float>(dampingRatio = 0.80f, stiffness = 210f)
-private val LyricFocusScaleOutSpring = spring<Float>(dampingRatio = 0.92f, stiffness = 320f)
+private const val MAX_CACHED_LYRIC_BLUR_PX = 32
+private const val RENDER_FRAME_INTERVAL_NANOS = 16_666_667L
+private val LyricRowSeparation = 1.dp
+private val LyricInterludeSpacing = 25.dp
+private val LyricFocusTransition = tween<Float>(120, easing = CubicBezierEasing(0.33f, 0f, 0.20f, 0.10f))
+private val LyricFocusScaleIn = tween<Float>(600, easing = LinearOutSlowInEasing)
+private val LyricFocusScaleOut = tween<Float>(300, easing = EaseInOut)
 private val LyricRowShape = ContinuousRoundedRectangle(8.dp)
 
 private val lyricBlurEffects: Array<BlurEffect> by lazy {
@@ -169,17 +161,21 @@ private class LyricManualScrollState {
         private set
     var returnToPlaybackPending = false
         private set
+    var lineSelectionPending = false
+        private set
     private val followRequest = MutableStateFlow<Any?>(null)
 
     fun onDragStarted() {
         followRequest.value = null
         isDragging = true
+        lineSelectionPending = false
         onUserScroll()
     }
 
     fun onUserScroll() {
         isBrowsing = true
         returnToPlaybackPending = true
+        lineSelectionPending = false
         if (!isDragging) followRequest.value = Any()
     }
 
@@ -205,6 +201,7 @@ private class LyricManualScrollState {
         followRequest.value = null
         isBrowsing = false
         returnToPlaybackPending = true
+        lineSelectionPending = true
     }
 
     fun onHidden() {
@@ -212,10 +209,14 @@ private class LyricManualScrollState {
         isBrowsing = false
         isDragging = false
         returnToPlaybackPending = true
+        lineSelectionPending = false
     }
 
     fun onPlaybackPositioned() {
-        if (!isBrowsing) returnToPlaybackPending = false
+        if (!isBrowsing) {
+            returnToPlaybackPending = false
+            lineSelectionPending = false
+        }
     }
 }
 
@@ -299,6 +300,15 @@ fun KaraokeLyrics(
         val quietIntervals = remember(lines) { lyricQuietIntervals(lines, accompanimentToMainMap) }
         val motionBoundaries = remember(lines) { lyricMotionBoundaries(lines) }
         val hasKaraoke = remember(lines) { lines.any { it.hasTimedVocals() } }
+        val viewportCues = remember(lines, hasKaraoke) {
+            if (hasKaraoke) {
+                lines.indices.map { timedWordFollowCue(lines, it) }
+                    .takeIf { cues -> cues.any { it != null } }
+                    .orEmpty()
+            } else {
+                emptyList()
+            }
+        }
         val renderWindows = remember(lines, hasKaraoke) {
             if (hasKaraoke) lines.map { (it as? KaraokeLine.MainKaraokeLine)?.let(::karaokeRenderTimeWindow) }
             else emptyList()
@@ -314,6 +324,8 @@ fun KaraokeLyrics(
         var focusPosition by remember { mutableIntStateOf(initialPos) }
         var renderPosition by remember { mutableIntStateOf(initialPos) }
         var placementGeneration by remember { mutableIntStateOf(0) }
+        var rowStagger by remember { mutableStateOf<LyricRowStagger?>(null) }
+        var tappedLineIndex by remember { mutableStateOf<Int?>(null) }
         val fadeInOnSongSwitch = remember { isVisible }
         val lyricAlpha = remember { Animatable(if (fadeInOnSongSwitch) 0f else 1f) }
         LaunchedEffect(fadeInOnSongSwitch) {
@@ -334,7 +346,7 @@ fun KaraokeLyrics(
         }
         val accompanimentStyle = remember(settings) {
             TextStyle(
-                fontSize = settings.translationSp.coerceAtLeast(15f).sp,
+                fontSize = settings.translationSp.coerceAtLeast(16f).sp,
                 fontWeight = settings.inactiveFontWeight,
                 lineHeight = settings.lineHeightEm.em,
                 textMotion = TextMotion.Animated,
@@ -344,7 +356,7 @@ fun KaraokeLyrics(
             TextStyle(
                 fontSize = settings.translationSp.sp,
                 fontWeight = settings.translationFontWeight,
-                lineHeight = 1.32.em,
+                lineHeight = 1.20.em,
                 textMotion = TextMotion.Animated,
             )
         }
@@ -355,16 +367,8 @@ fun KaraokeLyrics(
                 textMotion = TextMotion.Animated,
             )
         }
-        val breathingDotsDefaults = remember {
-            KaraokeBreathingDotsDefaults(
-                number = 3,
-                size = 13.dp,
-                margin = 10.dp,
-                breathingDotsColor = Color.White,
-            )
-        }
 
-        // 预计算逐字测量缓存（后台线程执行，零滑动卡顿）
+        // 后台预计算逐字测量缓存，滚动零掉帧
         val textMeasurer = rememberTextMeasurer()
         val layoutCache = remember(synced, activeStyle, phoneticStyle, textMeasurer) {
             mutableStateOf(emptyMap<Int, List<SyllableLayout>>())
@@ -398,7 +402,7 @@ fun KaraokeLyrics(
             }
         }
 
-        // 拖拽监听（区分手势拖拽与自动滚动；歌词隐藏时重置浏览态）
+        // 手势拖拽监听
         LaunchedEffect(listState, manualScroll, isVisible) {
             if (!isVisible) {
                 manualScroll.onHidden()
@@ -409,7 +413,10 @@ fun KaraokeLyrics(
                     launch {
                         listState.interactionSource.interactions.collect { interaction ->
                             when (interaction) {
-                                is DragInteraction.Start -> manualScroll.onDragStarted()
+                                is DragInteraction.Start -> {
+                                    tappedLineIndex = null
+                                    manualScroll.onDragStarted()
+                                }
                                 is DragInteraction.Stop, is DragInteraction.Cancel -> manualScroll.onDragStopped()
                             }
                         }
@@ -419,17 +426,19 @@ fun KaraokeLyrics(
                     }
                 }
             } finally {
+                tappedLineIndex = null
                 manualScroll.onHidden()
             }
         }
 
-        // 首像素跟手滚动拦截（对照参考软件 LyricScreen：第一像素即解除模糊提亮非焦点行，并联动控制区收显）
+        // 首像素跟手滚动拦截：第一像素即解除模糊并提亮非焦点行，同时联动播控区收显
         val nestedScrollConnection = remember(manualScroll) {
             object : NestedScrollConnection {
                 override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                     if (source == NestedScrollSource.UserInput) {
                         val delta = available.y
                         if (delta != 0f) {
+                            tappedLineIndex = null
                             manualScroll.onUserScroll()
                         }
                         if (delta < -10f) {
@@ -465,13 +474,13 @@ fun KaraokeLyrics(
                 .nestedScroll(nestedScrollConnection),
         ) {
             val density = LocalDensity.current
-            // 整屏 keepAliveZone（对照 LyricScreen）：屏幕外一整屏行提前进入 LookaheadScope，切行/点句底部新行零闪现
+            val flingBehavior = remember(density) { LyricFlingBehavior(with(density) { 5.dp.toPx() }) }
             val keepAliveZone = maxHeight.coerceAtLeast(320.dp)
             val keepAliveZonePx = with(density) { keepAliveZone.roundToPx() }
-            val topAnchorOffset = (maxHeight * settings.readingPosition).coerceAtLeast(settings.offsetDp.dp)
+            val topAnchorOffset = maxOf(settings.offsetDp.dp, maxHeight * settings.readingPosition)
             val topAnchorOffsetPx = with(density) { topAnchorOffset.roundToPx() }
 
-            // 按需 60Hz 平滑渲染时钟（仅在可见逐字扫光或呼吸等待球活动时 60Hz 驱动，间隙低频等待省电不卡顿）
+            // 按需 60Hz 平滑渲染时钟（仅在可见逐字扫光或呼吸等待球活动时运行，空闲期自动休眠省电）
             LaunchedEffect(isVisible, isPlaying, hasFrameMotion, keepAliveZonePx) {
                 if (!isVisible) return@LaunchedEffect
                 val entryPos = latestPosition().toSafeInt()
@@ -519,29 +528,70 @@ fun KaraokeLyrics(
                 }
             }
 
-            // 丝滑波浪自动跟进：按真实可见完整行数判定 shouldSnapLyricScroll + 中断安全淡入淡出防卡隐
+            // 50ms 级联波浪跟进 + 逐字提前预滚 + 中断安全淡入淡出
             LaunchedEffect(
                 settings.autoFollowEnabled,
                 isVisible,
                 topAnchorOffsetPx,
                 keepAliveZonePx,
+                hasKaraoke,
             ) {
                 if (!settings.autoFollowEnabled || !isVisible) return@LaunchedEffect
-                var lastFocusIndex: Int? = null
+                rowStagger = null
+                var positionedIndex: Int? = null
+                var positionedByCue = false
+                var previousPosition = latestPosition().toSafeInt()
+                var initialPositionPending = true
+
                 try {
                     snapshotFlow {
+                        val pos = if (hasKaraoke) renderPosition else focusPosition
+                        val focus = lyricsFocusState.value
+                        val focusIdx = focus.firstIndex
+                        val tapped = tappedLineIndex
+                        val targetIdx = when {
+                            tapped != null && !manualScroll.isBrowsing &&
+                                (manualScroll.lineSelectionPending || (tapped != focusIdx && tapped in focus.allIndices)) -> tapped
+                            positionedIndex != null && viewportCues.isNotEmpty() &&
+                                !manualScroll.isBrowsing && !manualScroll.returnToPlaybackPending &&
+                                pos >= previousPosition -> {
+                                val currentPositioned = positionedIndex!!
+                                if (focusIdx >= currentPositioned) positionedByCue = false
+                                val cueTarget = timedWordViewportTarget(
+                                    focusedIndex = focusIdx,
+                                    positionedIndex = currentPositioned,
+                                    cueMillis = viewportCues.getOrNull(currentPositioned),
+                                    previousPosition = if (isPlaying) previousPosition else pos,
+                                    position = pos,
+                                    positionedByCue = positionedByCue,
+                                )
+                                if (cueTarget > maxOf(currentPositioned, focusIdx) && focus.allIndices.size > 1) {
+                                    if (positionedByCue) currentPositioned else focusIdx
+                                } else {
+                                    cueTarget
+                                }
+                            }
+                            else -> focusIdx
+                        }
                         listOf(
-                            lyricsFocusState.value.firstIndex,
+                            targetIdx,
+                            focusIdx,
                             manualScroll.isBrowsing,
                             manualScroll.returnToPlaybackPending,
                             listState.isScrollInProgress,
                         )
-                    }.collect {
-                        val focusIndex = lyricsFocusState.value.firstIndex
-                        val isBrowsing = manualScroll.isBrowsing
-                        val returnPending = manualScroll.returnToPlaybackPending
-                        if (isBrowsing || listState.isScrollInProgress) return@collect
-                        if (focusIndex == lastFocusIndex && !returnPending) return@collect
+                    }.collect { state ->
+                        val targetIndex = state[0] as Int
+                        val focusIndex = state[1] as Int
+                        val isBrowsing = state[2] as Boolean
+                        val returnPending = state[3] as Boolean
+                        val scrolling = state[4] as Boolean
+                        val nowPos = latestPosition().toSafeInt()
+                        if (nowPos < previousPosition) positionedByCue = false
+                        previousPosition = nowPos
+
+                        if (isBrowsing || (scrolling && !returnPending)) return@collect
+                        if (targetIndex == positionedIndex && !returnPending) return@collect
                         if (lines.isEmpty()) return@collect
 
                         val layout = listState.layoutInfo
@@ -566,46 +616,61 @@ fun KaraokeLyrics(
                             }
                         }
                         val firstIndex = firstFullIndex ?: firstVisibleIndex
-                        val target = layout.visibleItemsInfo.firstOrNull { it.index == focusIndex }
-                        val shouldSnap = target == null || firstIndex == null || shouldSnapLyricScroll(
+                        val shouldSnap = firstIndex == null || shouldSnapLyricScroll(
                             lines = lines,
                             fromIndex = firstIndex,
-                            toIndex = focusIndex,
+                            toIndex = targetIndex,
                             visibleLineCount = fullLineCount.coerceAtLeast(1),
                         )
 
+                        var requestedStagger: LyricRowStagger? = null
+                        val tappedAtScroll = tappedLineIndex
                         val positioned = runInterruptibleLyricJump(
-                            restoreVisibility = { lyricAlpha.snapTo(1f) },
+                            restoreVisibility = {
+                                if (rowStagger === requestedStagger) rowStagger = null
+                                lyricAlpha.snapTo(1f)
+                            },
                         ) {
-                            if (shouldSnap && lastFocusIndex != null && lyricAlpha.value > 0f) {
+                            if (shouldSnap && !initialPositionPending && lyricAlpha.value > 0f) {
                                 lyricAlpha.animateTo(0f, tween(120))
                             }
-                            if (manualScroll.isBrowsing || listState.isScrollInProgress) {
+                            if (manualScroll.isBrowsing) {
                                 return@runInterruptibleLyricJump false
                             }
-                            if (shouldSnap) {
-                                listState.scrollToItem(focusIndex.coerceIn(0, lines.lastIndex), 0)
+                            val prevIdx = positionedIndex
+                            val timingGap = if (hasKaraoke && !returnPending && prevIdx != null && targetIndex > prevIdx) {
+                                lines[targetIndex].start.toLong() - lines[prevIdx].end
+                            } else null
+                            requestedStagger = if (shouldSnap || initialPositionPending) null else lyricRowStagger(
+                                layout = listState.layoutInfo,
+                                keepAlivePx = keepAliveZonePx,
+                                targetIndex = targetIndex,
+                                anchorPx = topAnchorOffsetPx,
+                                lineCount = lines.size,
+                                isLineSelection = manualScroll.lineSelectionPending,
+                                timedWordGapMillis = timingGap,
+                            )
+                            rowStagger = requestedStagger
+                            listState.scrollToItem(targetIndex.coerceIn(0, lines.lastIndex), 0)
+                            if (shouldSnap || initialPositionPending) {
                                 placementGeneration++
                                 withFrameNanos { }
-                                launch { lyricAlpha.animateTo(1f, tween(180)) }
-                            } else {
-                                val currentLayout = listState.layoutInfo
-                                val currentTarget = currentLayout.visibleItemsInfo.firstOrNull { it.index == focusIndex }
-                                if (currentTarget != null) {
-                                    val anchor = currentLayout.viewportStartOffset + topAnchorOffsetPx + keepAliveZonePx
-                                    val delta = (currentTarget.offset - anchor).toFloat()
-                                    if (delta.absoluteValue > 1f) {
-                                        listState.scrollBy(delta)
-                                    }
-                                } else {
-                                    listState.scrollToItem(focusIndex.coerceIn(0, lines.lastIndex), 0)
+                                if (lyricAlpha.value < 1f) {
+                                    launch { lyricAlpha.animateTo(1f, tween(180)) }
                                 }
                             }
                             true
                         }
                         if (positioned) {
-                            lastFocusIndex = focusIndex
-                            manualScroll.onPlaybackPositioned()
+                            initialPositionPending = false
+                            positionedIndex = targetIndex
+                            positionedByCue = targetIndex > focusIndex && targetIndex != tappedAtScroll
+                            if (tappedAtScroll == tappedLineIndex) {
+                                if (tappedAtScroll != null && tappedAtScroll == focusIndex) {
+                                    tappedLineIndex = null
+                                }
+                                manualScroll.onPlaybackPositioned()
+                            }
                         }
                     }
                 } finally {
@@ -613,260 +678,261 @@ fun KaraokeLyrics(
                 }
             }
 
-            LookaheadScope {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            // 将外层歌词切入淡入直接并入单一 BlendMode.Plus 离屏层，杜绝外层 alpha<1f 破坏加法混色致首帧变暗
-                            alpha = (lyricAlpha.value * entryAlphaProvider()).coerceIn(0f, 1f)
-                            blendMode = BlendMode.Plus
-                            compositingStrategy = CompositingStrategy.Offscreen
-                        }
-                        .drawWithCache {
-                            val topFadePx = 28.dp.toPx()
-                            val bottomFadePx = 112.dp.toPx()
-                            val edgeBrush = lyricEdgeFadeBrush(size.height, topFadePx, bottomFadePx)
-                            onDrawWithContent {
-                                if (size.width <= 0f || size.height <= 0f) return@onDrawWithContent
-                                clipRect {
-                                    this@onDrawWithContent.drawContent()
-                                    if (edgeBrush != null) {
-                                        drawRect(brush = edgeBrush, blendMode = BlendMode.DstIn)
-                                    }
+            val motionScope = key(placementGeneration) { rememberCoroutineScope() }
+            val rowMotion = remember(motionScope) { LyricRowsMotion(motionScope) }
+
+            LazyColumn(
+                state = listState,
+                flingBehavior = flingBehavior,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        // 将外层切入淡入直接并入单一 BlendMode.Plus 离屏层，杜绝外层 alpha<1f 破坏加法混色致首帧变暗
+                        alpha = (lyricAlpha.value * entryAlphaProvider()).coerceIn(0f, 1f)
+                        blendMode = BlendMode.Plus
+                        compositingStrategy = CompositingStrategy.Offscreen
+                    }
+                    .drawWithCache {
+                        val topFadePx = 48.dp.toPx()
+                        val bottomFadePx = 100.dp.toPx()
+                        val edgeBrush = lyricEdgeFadeBrush(size.height, topFadePx, bottomFadePx)
+                        onDrawWithContent {
+                            if (size.width <= 0f || size.height <= 0f) return@onDrawWithContent
+                            clipRect {
+                                this@onDrawWithContent.drawContent()
+                                if (edgeBrush != null) {
+                                    drawRect(brush = edgeBrush, blendMode = BlendMode.DstIn)
                                 }
                             }
                         }
-                        .layout { measurable, constraints ->
-                            val extraHeightPx = keepAliveZonePx * 2
-                            val placeable = measurable.measure(
-                                constraints.copy(maxHeight = constraints.maxHeight + extraHeightPx),
-                            )
-                            layout(constraints.maxWidth, constraints.maxHeight) {
-                                placeable.place(0, -keepAliveZonePx)
-                            }
-                        },
-                    contentPadding = PaddingValues(
-                        top = topAnchorOffset + keepAliveZone,
-                        bottom = bottomPadding + keepAliveZone,
-                    ),
-                ) {
-                    itemsIndexed(
-                        items = lines,
-                        key = { index, line -> "${line.start}-${line.end}-$index" },
-                    ) { index, line ->
-                        val isCurrentFocusLine by remember(lyricsFocusState, index) {
-                            derivedStateOf { index in lyricsFocusState.value.allIndices }
+                    }
+                    .layout { measurable, constraints ->
+                        val extraHeightPx = keepAliveZonePx * 2
+                        val placeable = measurable.measure(
+                            constraints.copy(maxHeight = constraints.maxHeight + extraHeightPx),
+                        )
+                        layout(constraints.maxWidth, constraints.maxHeight) {
+                            placeable.place(0, -keepAliveZonePx)
                         }
-                        val isLineRtl = when (line) {
-                            is KaraokeLine -> remember(line.syllables) { line.syllables.any { it.content.isRtl() } }
-                            is SyncedLine -> remember(line.content) { line.content.isRtl() }
-                            else -> false
-                        }
-                        val isLineRightAligned = when (line) {
-                            is KaraokeLine -> remember(line.alignment) { line.alignment == KaraokeAlignment.End }
-                            else -> false
-                        }
-                        val isVisualRightAligned = remember(isLineRightAligned, isLineRtl) {
-                            if (isLineRightAligned) !isLineRtl else isLineRtl
-                        }
+                    },
+                contentPadding = PaddingValues(
+                    top = topAnchorOffset + keepAliveZone,
+                    bottom = bottomPadding + keepAliveZone,
+                ),
+            ) {
+                itemsIndexed(
+                    items = lines,
+                    key = { index, line -> "${line.start}-${line.end}-$index" },
+                ) { index, line ->
+                    val isCurrentFocusLine by remember(lyricsFocusState, index) {
+                        derivedStateOf { index in lyricsFocusState.value.allIndices }
+                    }
+                    val isLineRtl = when (line) {
+                        is KaraokeLine -> remember(line.syllables) { line.syllables.any { it.content.isRtl() } }
+                        is SyncedLine -> remember(line.content) { line.content.isRtl() }
+                        else -> false
+                    }
+                    val isLineRightAligned = when (line) {
+                        is KaraokeLine -> remember(line.alignment) { line.alignment == KaraokeAlignment.End }
+                        else -> false
+                    }
+                    val isVisualRightAligned = remember(isLineRightAligned, isLineRtl) {
+                        if (isLineRightAligned) !isLineRtl else isLineRtl
+                    }
 
-                        val distanceWeightState = remember(lyricsFocusState, index) {
-                            derivedStateOf {
-                                val focus = lyricsFocusState.value
-                                val start = focus.allIndices.firstOrNull() ?: focus.firstIndex
-                                val end = focus.allIndices.lastOrNull() ?: focus.firstIndex
-                                maxOf(0, start - index, index - end)
-                            }
+                    val distanceWeightState = remember(lyricsFocusState, index) {
+                        derivedStateOf {
+                            val focus = lyricsFocusState.value
+                            val start = focus.allIndices.firstOrNull() ?: focus.firstIndex
+                            val end = focus.allIndices.lastOrNull() ?: focus.firstIndex
+                            maxOf(0, start - index, index - end)
                         }
-                        val dynamicStiffness by remember(distanceWeightState) {
-                            derivedStateOf {
-                                (255f - (distanceWeightState.value * 24f)).coerceAtLeast(75f)
-                            }
+                    }
+                    val blurDistance by remember(distanceWeightState) {
+                        derivedStateOf {
+                            distanceWeightState.value.coerceAtMost(MAX_LYRIC_BLUR_DISTANCE)
                         }
-                        val blurDistance by remember(distanceWeightState) {
-                            derivedStateOf {
-                                distanceWeightState.value.coerceAtMost(MAX_LYRIC_BLUR_DISTANCE)
-                            }
-                        }
+                    }
 
-                        val quietInterval by remember(lyricsFocusState, index) {
-                            derivedStateOf {
-                                val focus = lyricsFocusState.value
-                                focus.quietInterval.takeIf { index == focus.firstIndex }
-                            }
+                    val quietInterval by remember(lyricsFocusState, index) {
+                        derivedStateOf {
+                            val focus = lyricsFocusState.value
+                            focus.quietInterval.takeIf { index == focus.firstIndex }
                         }
+                    }
 
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .springPlacement(
-                                    lookaheadScope = this@LookaheadScope,
-                                    itemKey = "${line.start}-${line.end}-$index-$placementGeneration",
-                                    isManualScrolling = manualScroll.isBrowsing && listState.isScrollInProgress,
-                                    stiffness = dynamicStiffness,
-                                ),
-                            horizontalAlignment = if (isVisualRightAligned) Alignment.End else Alignment.Start,
-                        ) {
-                            // MeiloX / Apple Music 同款前奏与间奏三点呼吸等待球
-                            AnimatedVisibility(
-                                visible = quietInterval != null,
-                                enter = fadeIn(tween(320)) + expandVertically(tween(320)),
-                                exit = fadeOut(tween(220)) + shrinkVertically(tween(220)),
-                            ) {
-                                val lastInterval = remember { mutableStateOf(quietInterval) }
-                                SideEffect { if (quietInterval != null) lastInterval.value = quietInterval }
-                                val interval = quietInterval ?: lastInterval.value ?: return@AnimatedVisibility
-                                val dotsAlign = when (val prev = lines.getOrNull(index - 1) ?: line) {
-                                    is KaraokeLine -> prev.alignment
-                                    is SyncedLine -> if (prev.content.isRtl()) KaraokeAlignment.End else KaraokeAlignment.Start
-                                    else -> KaraokeAlignment.Start
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .layout { measurable, constraints ->
+                                val row = measurable.measure(constraints)
+                                layout(row.width, row.height) {
+                                    val y = rowMotion.offset(
+                                        index = index,
+                                        layout = listState.layoutInfo,
+                                        lineCount = lines.size,
+                                        browsing = manualScroll.isBrowsing && listState.isScrollInProgress,
+                                        stagger = rowStagger,
+                                    )
+                                    row.place(0, y)
                                 }
-                                // KaraokeBreathingDots 内置 horizontal = 16.dp，抵消 12.dp 使与 4.dp 歌词文字左边缘精确对齐
-                                val alignOffsetX = if (dotsAlign == KaraokeAlignment.End) 12.dp else (-12).dp
-                                KaraokeBreathingDots(
-                                    alignment = dotsAlign,
-                                    startTimeMs = interval.first,
-                                    endTimeMs = interval.last + 1,
-                                    currentTimeProvider = { renderPosition },
-                                    defaults = breathingDotsDefaults,
-                                    modifier = Modifier
-                                        .offset(x = alignOffsetX)
-                                        .padding(vertical = 10.dp),
-                                )
                             }
-
-                            val targetBlurRadius = if (
-                                settings.blurEnabled &&
-                                !manualScroll.isBrowsing &&
-                                !listState.isScrollInProgress
-                            ) {
-                                with(density) { (blurDistance * settings.blurDelta).dp.toPx() }
-                            } else 0f
-
-                            // 远行在景深模糊的同时轻微递减亮度，增强焦点行的层次感
-                            val rowInactiveBrightness = if (manualScroll.isBrowsing) {
-                                BROWSING_LYRIC_BRIGHTNESS
+                            .padding(
+                                bottom = if (line is KaraokeLine.AccompanimentKaraokeLine) 0.dp else LyricRowSeparation,
+                            ),
+                        horizontalAlignment = if (isVisualRightAligned) Alignment.End else Alignment.Start,
+                    ) {
+                        quietInterval?.let { interval ->
+                            val previousTextLine = remember(lines, index) {
+                                (index - 1 downTo 0).firstNotNullOfOrNull { prevIdx ->
+                                    lines[prevIdx].takeUnless { it is KaraokeLine.AccompanimentKaraokeLine }
+                                }
+                            }
+                            val trailingTextPadding = 8.dp + LyricRowSeparation
+                            val leadingTextPadding = 8.dp
+                            val centerOffset = if (previousTextLine == null) {
+                                0.dp
                             } else {
-                                (inactiveRowBrightness * (1f - 0.08f * (blurDistance - 1).coerceAtLeast(0)))
-                                    .coerceAtLeast(0.20f)
+                                (leadingTextPadding - trailingTextPadding) / 2
                             }
+                            val dotsAlign = when (val prev = previousTextLine ?: line) {
+                                is KaraokeLine -> prev.alignment
+                                is SyncedLine -> if (prev.content.isRtl()) KaraokeAlignment.End else KaraokeAlignment.Start
+                                else -> KaraokeAlignment.Start
+                            }
+                            LyricWaitingDots(
+                                interval = interval,
+                                currentTime = { renderPosition },
+                                alignment = dotsAlign,
+                                centerOffset = centerOffset,
+                                horizontalInset = 4.dp,
+                                lineSpacing = LyricInterludeSpacing,
+                            )
+                        }
 
-                            when (line) {
-                                is KaraokeLine.MainKaraokeLine -> {
-                                    PlayerLyricsLineItem(
-                                        isFocused = isCurrentFocusLine,
-                                        isRightAligned = isVisualRightAligned,
-                                        onLineClicked = {
-                                            manualScroll.onLineSelected()
-                                            onSeekTo(line.start.toLong())
-                                        },
-                                        onLinePressed = {
-                                            copyLineToClipboard(line)
-                                        },
-                                        blurRadius = targetBlurRadius,
-                                        inactiveBrightness = rowInactiveBrightness,
-                                        inactiveScale = settings.inactiveScale,
-                                        blendMode = BlendMode.SrcOver,
-                                    ) {
-                                        val window = remember(line, renderWindows, index) {
-                                            renderWindows.getOrNull(index) ?: karaokeRenderTimeWindow(line)
-                                        }
-                                        val lineTimeProvider = remember(window) {
-                                            if (window == null) {
-                                                { renderPosition }
-                                            } else {
-                                                val sampled = derivedStateOf { window.sample(renderPosition) }
-                                                val provider: () -> Int = { sampled.value }
-                                                provider
-                                            }
-                                        }
-                                        val precalculatedLayouts = remember(layoutCache, index) {
-                                            Snapshot.withoutReadObservation { layoutCache.value[index] }
-                                        }
-                                        CompositionLocalProvider(LocalTextStyle provides translationStyle) {
-                                            PlayerKaraokeLineText(
-                                                line = line,
-                                                currentTimeProvider = lineTimeProvider,
-                                                isFocused = isCurrentFocusLine,
-                                                inactiveBrightness = rowInactiveBrightness,
-                                                normalLineTextStyle = activeStyle,
-                                                accompanimentLineTextStyle = accompanimentStyle,
-                                                phoneticTextStyle = phoneticStyle,
-                                                activeColor = Color.White,
-                                                blendMode = BlendMode.SrcOver,
-                                                showTranslation = settings.showTranslation,
-                                                showPhonetic = settings.showPhonetic,
-                                                glowEnabled = settings.glowEnabled,
-                                                liftEnabled = settings.liftEnabled,
-                                                longToneEnabled = settings.longToneEnabled,
-                                                precalculatedLayouts = precalculatedLayouts,
-                                                textMeasurer = textMeasurer,
-                                                horizontalPadding = 8.dp,
-                                            )
+                        val targetBlurRadius = if (
+                            settings.blurEnabled &&
+                            !manualScroll.isBrowsing &&
+                            !listState.isScrollInProgress
+                        ) {
+                            with(density) { (blurDistance * settings.blurDelta).dp.toPx() }
+                        } else 0f
+
+                        when (line) {
+                            is KaraokeLine.MainKaraokeLine -> {
+                                PlayerLyricsLineItem(
+                                    isFocused = isCurrentFocusLine,
+                                    isRightAligned = isVisualRightAligned,
+                                    onLineClicked = {
+                                        tappedLineIndex = index
+                                        manualScroll.onLineSelected()
+                                        onSeekTo(line.start.toLong())
+                                    },
+                                    onLinePressed = {
+                                        copyLineToClipboard(line)
+                                    },
+                                    blurRadius = targetBlurRadius,
+                                    inactiveBrightness = inactiveRowBrightness,
+                                    inactiveScale = settings.inactiveScale,
+                                    blendMode = BlendMode.SrcOver,
+                                ) {
+                                    val window = remember(line, renderWindows, index) {
+                                        renderWindows.getOrNull(index) ?: karaokeRenderTimeWindow(line)
+                                    }
+                                    val lineTimeProvider = remember(window) {
+                                        if (window == null) {
+                                            { renderPosition }
+                                        } else {
+                                            val sampled = derivedStateOf { window.sample(renderPosition) }
+                                            val provider: () -> Int = { sampled.value }
+                                            provider
                                         }
                                     }
-                                }
-
-                                is SyncedLine -> {
-                                    PlayerLyricsLineItem(
-                                        isFocused = isCurrentFocusLine,
-                                        isRightAligned = isLineRtl,
-                                        onLineClicked = {
-                                            manualScroll.onLineSelected()
-                                            onSeekTo(line.start.toLong())
-                                        },
-                                        onLinePressed = {
-                                            copyLineToClipboard(line)
-                                        },
-                                        blurRadius = targetBlurRadius,
-                                        inactiveBrightness = rowInactiveBrightness,
-                                        inactiveScale = settings.inactiveScale,
-                                        blendMode = BlendMode.SrcOver,
-                                    ) {
-                                        val syncedTransAlphaState = animateFloatAsState(
-                                            targetValue = if (isCurrentFocusLine) 0.74f else 0.46f,
-                                            animationSpec = tween(340),
-                                            label = "SyncedTransAlpha",
+                                    val precalculatedLayouts = remember(layoutCache, index) {
+                                        Snapshot.withoutReadObservation { layoutCache.value[index] }
+                                    }
+                                    CompositionLocalProvider(LocalTextStyle provides translationStyle) {
+                                        PlayerKaraokeLineText(
+                                            line = line,
+                                            currentTimeProvider = lineTimeProvider,
+                                            isFocused = isCurrentFocusLine,
+                                            inactiveBrightness = inactiveRowBrightness,
+                                            normalLineTextStyle = activeStyle,
+                                            accompanimentLineTextStyle = accompanimentStyle,
+                                            phoneticTextStyle = phoneticStyle,
+                                            activeColor = Color.White,
+                                            blendMode = BlendMode.SrcOver,
+                                            showTranslation = settings.showTranslation,
+                                            showPhonetic = settings.showPhonetic,
+                                            glowEnabled = settings.glowEnabled,
+                                            liftEnabled = settings.liftEnabled,
+                                            longToneEnabled = settings.longToneEnabled,
+                                            precalculatedLayouts = precalculatedLayouts,
+                                            textMeasurer = textMeasurer,
+                                            horizontalPadding = 4.dp,
                                         )
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(vertical = 15.dp, horizontal = 8.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                                            horizontalAlignment = if (isLineRtl) Alignment.End else Alignment.Start,
-                                        ) {
-                                            Text(
-                                                text = line.content,
-                                                style = activeStyle,
-                                                color = Color.White,
-                                                textAlign = if (isLineRtl) TextAlign.End else TextAlign.Start,
-                                            )
-                                            if (settings.showTranslation) {
-                                                line.translation?.let { trans ->
-                                                    Text(
-                                                        text = trans,
-                                                        style = translationStyle,
-                                                        color = Color.White,
-                                                        textAlign = if (isLineRtl) TextAlign.End else TextAlign.Start,
-                                                        modifier = Modifier.graphicsLayer {
-                                                            alpha = syncedTransAlphaState.value
-                                                        },
-                                                    )
-                                                }
+                                    }
+                                }
+                            }
+
+                            is SyncedLine -> {
+                                // 纯逐行 LRC 无行内 0.20 未唱字遮罩，未聚焦时补上 0.24 基底透明度，
+                                // 与外层 inactiveBrightness(0.40) 相乘得到 ~0.10 柔暗效果，保证和逐字歌词同等级立体对比。
+                                val syncedLineInternalAlpha = animateFloatAsState(
+                                    targetValue = if (isCurrentFocusLine || manualScroll.isBrowsing) 1f else 0.28f,
+                                    animationSpec = LyricFocusTransition,
+                                    label = "SyncedLineInternalAlpha",
+                                )
+                                PlayerLyricsLineItem(
+                                    isFocused = isCurrentFocusLine,
+                                    isRightAligned = isLineRtl,
+                                    onLineClicked = {
+                                        tappedLineIndex = index
+                                        manualScroll.onLineSelected()
+                                        onSeekTo(line.start.toLong())
+                                    },
+                                    onLinePressed = {
+                                        copyLineToClipboard(line)
+                                    },
+                                    blurRadius = targetBlurRadius,
+                                    inactiveBrightness = inactiveRowBrightness,
+                                    inactiveScale = settings.inactiveScale,
+                                    blendMode = BlendMode.SrcOver,
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 8.dp, horizontal = 4.dp)
+                                            .graphicsLayer { alpha = syncedLineInternalAlpha.value },
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        horizontalAlignment = if (isLineRtl) Alignment.End else Alignment.Start,
+                                    ) {
+                                        Text(
+                                            text = line.content,
+                                            style = activeStyle,
+                                            color = Color.White,
+                                            textAlign = if (isLineRtl) TextAlign.End else TextAlign.Start,
+                                        )
+                                        if (settings.showTranslation) {
+                                            line.translation?.let { trans ->
+                                                Text(
+                                                    text = trans,
+                                                    style = translationStyle,
+                                                    color = Color.White.copy(alpha = 0.40f),
+                                                    textAlign = if (isLineRtl) TextAlign.End else TextAlign.Start,
+                                                )
                                             }
                                         }
                                     }
                                 }
-
-                                else -> Unit
                             }
+
+                            else -> Unit
                         }
                     }
-                    item("BottomSpacing") {
-                        Spacer(modifier = Modifier.fillMaxWidth().height(2000.dp))
-                    }
+                }
+                item("BottomSpacing") {
+                    Spacer(modifier = Modifier.fillMaxWidth().height(2000.dp))
                 }
             }
         }
@@ -890,7 +956,7 @@ private fun PlayerLyricsLineItem(
     val pressed by interactionSource.collectIsPressedAsState()
     val scaleState = animateFloatAsState(
         targetValue = if (isFocused) 1f else inactiveScale,
-        animationSpec = if (isFocused) LyricFocusScaleInSpring else LyricFocusScaleOutSpring,
+        animationSpec = if (isFocused) LyricFocusScaleIn else LyricFocusScaleOut,
         label = "LyricRowScale",
     )
     val pressScaleState = animateFloatAsState(
@@ -915,10 +981,9 @@ private fun PlayerLyricsLineItem(
                 val s = scaleState.value * pressScaleState.value
                 scaleX = s
                 scaleY = s
-                // 底部基线锚点（对照参考软件）：聚焦放大像歌词从基线自然向上生长呼吸
                 transformOrigin = TransformOrigin(if (isRightAligned) 1f else 0f, 1f)
                 this.blendMode = blendMode
-                // 直接通过纯净离屏 Alpha 表达远近明暗（纯白字叠加任意流光背景，0 深灰发黑帧且零 ColorMatrix 开销）
+                // 纯净离屏 Alpha 表达远近明暗：在外层单一 BlendMode.Plus 下与 RGB 衰减数学等价且杜绝深灰闪帧
                 compositingStrategy = CompositingStrategy.Offscreen
                 alpha = brightnessState.value.coerceIn(0.08f, 1f)
                 renderEffect = cachedLyricBlurEffect(blurState.value)
@@ -967,7 +1032,7 @@ private fun Long.toSafeInt(): Int =
     coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
 
 // -----------------------------------------------------------------------------
-// MeiloX 1:1 歌词时间轴算法（internal 导出供单元测试直接验证）
+// 歌词时间轴算法（internal 导出供单元测试直接验证）
 // -----------------------------------------------------------------------------
 
 internal fun lyricAccompanimentOwners(lines: List<ISyncedLine>): Map<Int, Int> {
@@ -1067,7 +1132,7 @@ internal fun lyricQuietIntervals(
     return buildList {
         var vocalEnd = 0
         for (voice in vocals) {
-            if (voice.first.toLong() - vocalEnd >= MIN_QUIET_INTERVAL_MS) {
+            if (voice.first.toLong() - vocalEnd > MIN_QUIET_INTERVAL_MS) {
                 add(vocalEnd until voice.first)
             }
             vocalEnd = maxOf(vocalEnd, voice.last + 1)

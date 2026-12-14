@@ -3,11 +3,15 @@ package com.ianmusica.android.ui.downloads
 import com.ianmusica.android.domain.DownloadedSong
 import com.ianmusica.android.domain.Song
 import com.ianmusica.android.ui.lyrics.InactiveLyricAlpha
+import com.ianmusica.android.ui.lyrics.WaitingDotsTiming
 import com.ianmusica.android.ui.lyrics.continuousUnstartedAlpha
 import com.ianmusica.android.ui.lyrics.formatCopyableLyricText
 import com.ianmusica.android.ui.lyrics.isLyricLineVisible
 import com.ianmusica.android.ui.lyrics.karaokeLiftOffset
 import com.ianmusica.android.ui.lyrics.shouldSnapLyricScroll
+import com.ianmusica.android.ui.lyrics.timedWordFollowCue
+import com.ianmusica.android.ui.lyrics.timedWordRowSpring
+import com.ianmusica.android.ui.lyrics.timedWordViewportTarget
 import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeAlignment
 import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeLine
 import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeSyllable
@@ -100,15 +104,46 @@ class OfflineMergeAndLyricMotionTest {
     }
 
     @Test
-    fun karaokeLiftOffset_supportsDensityScaledAmplitudeSmoothly() {
-        assertEquals(0f, karaokeLiftOffset(0f, liftPx = 8f), 0.0001f)
-        assertEquals(-8f, karaokeLiftOffset(1f, liftPx = 8f), 0.0001f)
-        val mid = karaokeLiftOffset(0.5f, liftPx = 8f)
-        assertTrue("Mid lift should rise smoothly between 0 and -8px, got $mid", mid < -4f && mid > -8f)
-        // 验证连续亮度无 1 帧暗闪：0.90 × inactiveBrightness 与焦点行未唱字透明度完全一致
-        assertEquals(0.36f, InactiveLyricAlpha, 0.0001f)
-        assertEquals(0.378f, continuousUnstartedAlpha(0.42f), 0.0001f)
-        assertEquals(0.20f, continuousUnstartedAlpha(0.15f), 0.0001f)
+    fun karaokeLiftOffset_andContrastAlphaMatchReferencePhysics() {
+        assertEquals(0f, karaokeLiftOffset(0f, liftPx = 4f), 0.0001f)
+        assertEquals(-4f, karaokeLiftOffset(1f, liftPx = 4f), 0.0001f)
+        val mid = karaokeLiftOffset(0.5f, liftPx = 4f)
+        assertTrue("Damped harmonic lift at 0.5 should rise smoothly between 0 and -4px, got $mid", mid < -1.5f && mid > -4.5f)
+        // 验证 0.20 统一未唱透明度：与外层 0.40 纯净 Alpha 在 BlendMode.Plus 下产出 0.08 清晰对比
+        assertEquals(0.20f, InactiveLyricAlpha, 0.0001f)
+        assertEquals(0.20f, continuousUnstartedAlpha(0.40f), 0.0001f)
+    }
+
+    @Test
+    fun timedWordFollowCue_andWaitingDotsTimingBehaveSmoothly() {
+        val l1 = KaraokeLine.MainKaraokeLine(
+            syllables = listOf(KaraokeSyllable("夜", 1_000, 1_500), KaraokeSyllable("曲", 1_500, 2_000)),
+            translation = null,
+            alignment = KaraokeAlignment.Start,
+            start = 1_000,
+            end = 2_000,
+        )
+        val l2 = KaraokeLine.MainKaraokeLine(
+            syllables = listOf(KaraokeSyllable("为", 2_200, 2_600), KaraokeSyllable("你", 2_600, 3_000)),
+            translation = null,
+            alignment = KaraokeAlignment.Start,
+            start = 2_200,
+            end = 3_000,
+        )
+        val cue = timedWordFollowCue(listOf(l1, l2), 0)
+        assertTrue("Tight gap should emit predictive cue inside final 500ms window, got $cue", cue != null && cue in 1_500..1_999)
+        assertEquals(1, timedWordViewportTarget(0, 0, cue, previousPosition = cue!! - 20, position = cue))
+        assertEquals(0, timedWordViewportTarget(0, 1, cue, previousPosition = 1_900, position = 1_200, positionedByCue = true))
+
+        val fastSpring = timedWordRowSpring(200L)
+        val slowSpring = timedWordRowSpring(750L)
+        assertTrue("Tighter gap must use stiffer spring", fastSpring.stiffness > slowSpring.stiffness)
+
+        val dots = WaitingDotsTiming(0 until 10_000)
+        assertEquals(0f, dots.slotProgress(-1), 0.001f)
+        assertTrue(dots.slotProgress(1_200) > 0.9f)
+        assertTrue(dots.entryOpacity(0, 2_500f) > 0f)
+        assertEquals(0f, dots.slotProgress(10_000), 0.001f)
     }
 
     @Test
