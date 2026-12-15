@@ -334,17 +334,17 @@ class SearchProtocolTypeSearchTest {
     }
 
     @Test
-    fun `旧接口方法签名行为不变仍走 search_for_qq_cp`() = runTest {
-        // 老方法依赖 apiService，这里只需确认 CGI 新类型**没有**劫持老路径
+    fun `单曲与专辑搜索优先走现代签名通道并在异常时回退 search_for_qq_cp`() = runTest {
         val api = mockk<QQMusicApiService>()
         every { mockTransport.apiService } returns api
+        coEvery { mockTransport.postSignedMusicu(any()) } throws java.io.IOException("signed down")
         coEvery { api.search(any(), any(), any(), any(), any()) } returns
             QQMusicSearchResponse(code = 0, data = null)
 
         assertTrue(protocol.search("q").isEmpty())
         assertTrue(protocol.searchAlbums("q").isEmpty())
+        coVerify(atLeast = 2) { mockTransport.postSignedMusicu(any()) }
         coVerify(exactly = 1) { api.search("q", any(), any(), any(), 8) }
-        coVerify(exactly = 0) { mockTransport.postSignedMusicu(any()) }
     }
 
     // ------------------------------------------------------------ 测试夹具

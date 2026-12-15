@@ -2,6 +2,7 @@ package com.ianmusica.android.ui.search
 
 import android.content.Context
 import android.util.Log
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -21,15 +22,19 @@ import kotlinx.coroutines.launch
 
 import com.ianmusica.android.domain.*
 
-/** 搜索类型，对齐桌面端 SearchPage 的单曲 / 歌手 / 专辑 Tab。 */
-enum class SearchType { SONG, ARTIST, ALBUM }
+/** 搜索类型：全面覆盖单曲 / 歌手 / 专辑 / 歌单 / MV / 歌词。 */
+enum class SearchType { SONG, ARTIST, ALBUM, PLAYLIST, MV, LYRIC }
 
+@Immutable
 data class SearchUiState(
     val query: String = "",
     val isLoading: Boolean = false,
     val songs: List<Song> = emptyList(),
     val artists: List<ArtistPreview> = emptyList(),
     val albums: List<AlbumPreview> = emptyList(),
+    val playlists: List<PlaylistPreview> = emptyList(),
+    val mvs: List<MvPreview> = emptyList(),
+    val lyricMatches: List<LyricSearchMatch> = emptyList(),
     val searchType: SearchType = SearchType.SONG,
     val error: String? = null,
     val searchHistory: List<String> = emptyList(),
@@ -56,6 +61,7 @@ class SearchViewModel @Inject constructor(
 
     private var searchJob: Job? = null
     private var suggestionJob: Job? = null
+    private var hotWordsRequested = false
 
     init {
         viewModelScope.launch {
@@ -63,10 +69,15 @@ class SearchViewModel @Inject constructor(
                 _uiState.update { it.copy(searchHistory = history) }
             }
         }
+    }
+
+    /** 懒加载热搜词：仅在进入搜索页或打开平板侧边栏搜索时拉一次，冷启动停在首页时不发多余网络请求。 */
+    fun ensureHotSearchLoaded() {
+        if (hotWordsRequested) return
+        hotWordsRequested = true
         loadHotWords()
     }
 
-    /** 热搜词只在进入搜索页时拉一次；失败就保持空列表，不阻塞搜索。 */
     private fun loadHotWords() {
         viewModelScope.launch {
             val words = try {
@@ -113,12 +124,12 @@ class SearchViewModel @Inject constructor(
         }
     }
 
-    /** 切换搜索类型；若已有查询词则立即按新类型重搜。 */
+    /** 切换搜索类型；若已有查询词则立即按新类型重搜（切 Tab 零防抖延迟）。 */
     fun setSearchType(type: SearchType) {
         if (_uiState.value.searchType == type) return
         _uiState.update { it.copy(searchType = type) }
         val query = _uiState.value.query
-        if (query.isNotBlank()) search(query) else clearResults()
+        if (query.isNotBlank()) search(query, debounceMs = 0L) else clearResults()
     }
 
     private fun clearResults() {
@@ -127,13 +138,16 @@ class SearchViewModel @Inject constructor(
                 songs = emptyList(),
                 artists = emptyList(),
                 albums = emptyList(),
+                playlists = emptyList(),
+                mvs = emptyList(),
+                lyricMatches = emptyList(),
                 error = null,
                 isLoading = false
             )
         }
     }
 
-    fun search(query: String) {
+    fun search(query: String, debounceMs: Long = SEARCH_DEBOUNCE_MS) {
         _uiState.update { it.copy(query = query, submitted = true, suggestions = emptyList()) }
         suggestionJob?.cancel()
         searchJob?.cancel()
@@ -143,7 +157,7 @@ class SearchViewModel @Inject constructor(
         }
 
         searchJob = viewModelScope.launch {
-            delay(SEARCH_DEBOUNCE_MS)
+            if (debounceMs > 0L) delay(debounceMs)
 
             // 保存搜索历史，单独 try-catch 隔离失败，不影响搜索
             try {
@@ -171,6 +185,21 @@ class SearchViewModel @Inject constructor(
                     SearchType.ALBUM -> {
                         val albums = searchProtocol.searchAlbums(query)
                         _uiState.update { it.copy(albums = albums, isLoading = false, error = null) }
+                    }
+
+                    SearchType.PLAYLIST -> {
+                        val playlists = searchProtocol.searchPlaylistPreviews(query)
+                        _uiState.update { it.copy(playlists = playlists, isLoading = false, error = null) }
+                    }
+
+                    SearchType.MV -> {
+                        val mvs = searchProtocol.searchMvPreviews(query)
+                        _uiState.update { it.copy(mvs = mvs, isLoading = false, error = null) }
+                    }
+
+                    SearchType.LYRIC -> {
+                        val matches = searchProtocol.searchLyricMatches(query)
+                        _uiState.update { it.copy(lyricMatches = matches, isLoading = false, error = null) }
                     }
                 }
             } catch (e: CancellationException) {

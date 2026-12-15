@@ -90,6 +90,8 @@ import coil.compose.AsyncImage
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.AlbumPreview
 import com.ianmusica.android.domain.ArtistPreview
+import com.ianmusica.android.domain.LyricSearchMatch
+import com.ianmusica.android.domain.MvPreview
 import com.ianmusica.android.domain.PlaylistPreview
 import com.ianmusica.android.domain.Song
 import com.ianmusica.android.ui.components.IanAsyncImage
@@ -98,8 +100,10 @@ import com.ianmusica.android.ui.components.IanHomeRowHorizontalPadding
 import com.ianmusica.android.ui.components.IanMiniPlayerHeight
 import com.ianmusica.android.ui.components.IanPinnedListPage
 import com.ianmusica.android.ui.components.IanProgressIndicator
+import com.ianmusica.android.ui.components.IanSmallArtworkLoadingSize
 import com.ianmusica.android.ui.components.LiquidDropletPresence
 import com.ianmusica.android.ui.components.SongListItem
+import com.ianmusica.android.ui.components.SongMoreMenuButton
 import com.ianmusica.android.ui.components.SpringPresets
 import com.ianmusica.android.ui.components.adaptiveHorizontalPaddingDp
 import com.ianmusica.android.ui.components.homeArtworkBorder
@@ -110,6 +114,7 @@ import com.kyant.capsule.ContinuousRoundedRectangle
 import com.kyant.shapes.Capsule
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassColors
+import io.github.neoruaa.glasmio.core.segmentedControlBackground
 import io.github.neoruaa.glasmio.core.swipeBackExcluded
 import io.github.neoruaa.glasmio.glass.BottomNavigationContact
 import io.github.neoruaa.glasmio.glass.GlassEmphasis
@@ -194,6 +199,7 @@ fun SearchPage(
     onSearchTypeChange: (SearchType) -> Unit = {},
     onArtistClick: (ArtistPreview) -> Unit = {},
     onAlbumClick: (AlbumPreview) -> Unit = {},
+    onMvClick: (MvPreview) -> Unit = {},
     /** 键盘收起时悬浮搜索栏的底边距（对齐底栏安全区）。 */
     searchBarRestBottomPadding: Dp = 20.dp,
     /** 当前是否正在展示位于悬浮搜索栏正上方的 MiniPlayer。 */
@@ -325,7 +331,7 @@ fun SearchPage(
                 .then(
                     if (showTabletTopSearchBar) {
                         Modifier
-                            .layerBackdrop(pageBackdrop)
+                            .layerBackdrop(pageBackdrop, reuseContent = true)
                             .trackBackdropPosition(pageBackdrop)
                     } else {
                         Modifier
@@ -464,6 +470,7 @@ fun SearchPage(
                                 items(
                                     items = recommendedPlaylists.take(if (useTabletLayout) 14 else 10),
                                     key = { "sp_${it.id}" },
+                                    contentType = { "search_playlist_card" },
                                 ) { pl ->
                                     SearchPopularPlaylistCard(
                                         playlist = pl,
@@ -548,19 +555,12 @@ fun SearchPage(
                         }
                     }
                 } else {
-                    // ── 已提交搜索：分段控件 + 结果 ──
+                    // ── 已提交搜索：全维度可横向滚动液态胶囊分类栏 + 结果 ──
                     item(key = "search-types", contentType = "search_seg") {
-                        GlasmioSegmentedControl(
-                            items = listOf(
-                                SearchType.SONG to stringResource(R.string.search_tab_songs),
-                                SearchType.ARTIST to stringResource(R.string.artist_label),
-                                SearchType.ALBUM to stringResource(R.string.album_label),
-                            ),
+                        SearchTypeChipRow(
                             selected = uiState.searchType,
+                            horizontalPadding = horizontalPadding,
                             onSelected = onSearchTypeChange,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = horizontalPadding),
                         )
                     }
 
@@ -661,6 +661,48 @@ fun SearchPage(
                                         album = album,
                                         showDivider = index < uiState.albums.lastIndex,
                                         onClick = { onAlbumClick(album) },
+                                    )
+                                }
+                            }
+
+                            SearchType.PLAYLIST -> {
+                                itemsIndexed(
+                                    items = uiState.playlists,
+                                    key = { index, pl -> "playlist_${pl.id}_$index" },
+                                    contentType = { _, _ -> "playlist" },
+                                ) { index, playlist ->
+                                    PlaylistResultRow(
+                                        playlist = playlist,
+                                        showDivider = index < uiState.playlists.lastIndex,
+                                        onClick = { onPlaylistClick(playlist.id, playlist.title, playlist.coverUrl) },
+                                    )
+                                }
+                            }
+
+                            SearchType.MV -> {
+                                itemsIndexed(
+                                    items = uiState.mvs,
+                                    key = { index, mv -> "mv_${mv.vid}_$index" },
+                                    contentType = { _, _ -> "mv" },
+                                ) { index, mv ->
+                                    MvResultRow(
+                                        mv = mv,
+                                        showDivider = index < uiState.mvs.lastIndex,
+                                        onClick = { onMvClick(mv) },
+                                    )
+                                }
+                            }
+
+                            SearchType.LYRIC -> {
+                                itemsIndexed(
+                                    items = uiState.lyricMatches,
+                                    key = { index, item -> "lyric_${item.song.id}_$index" },
+                                    contentType = { _, _ -> "lyric_match" },
+                                ) { index, match ->
+                                    LyricResultRow(
+                                        match = match,
+                                        showDivider = index < uiState.lyricMatches.lastIndex,
+                                        onClick = { onSongClick(match.song) },
                                     )
                                 }
                             }
@@ -912,6 +954,79 @@ private fun SearchUiState.isCurrentTypeEmpty(): Boolean = when (searchType) {
     SearchType.SONG -> songs.isEmpty()
     SearchType.ARTIST -> artists.isEmpty()
     SearchType.ALBUM -> albums.isEmpty()
+    SearchType.PLAYLIST -> playlists.isEmpty()
+    SearchType.MV -> mvs.isEmpty()
+    SearchType.LYRIC -> lyricMatches.isEmpty()
+}
+
+@Composable
+private fun SearchTypeChipRow(
+    selected: SearchType,
+    horizontalPadding: Dp,
+    onSelected: (SearchType) -> Unit,
+) {
+    val colors = LocalGlassColors.current
+    val haptics = LocalHapticFeedback.current
+    val pillShape = remember { Capsule() }
+    val tabs = listOf(
+        SearchType.SONG to stringResource(R.string.search_tab_songs),
+        SearchType.ARTIST to stringResource(R.string.artist_label),
+        SearchType.ALBUM to stringResource(R.string.album_label),
+        SearchType.PLAYLIST to stringResource(R.string.search_tab_playlists),
+        SearchType.MV to stringResource(R.string.search_tab_mvs),
+        SearchType.LYRIC to stringResource(R.string.search_tab_lyrics),
+    )
+
+    LazyRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .glasmioHorizontalEdgeToEdge()
+            .swipeBackExcluded(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = glasmioHorizontalContentPadding(PaddingValues(horizontal = horizontalPadding)),
+    ) {
+        items(items = tabs, key = { it.first.name }, contentType = { "search_tab_chip" }) { (type, label) ->
+            val isSelected = type == selected
+            val interactionSource = remember { MutableInteractionSource() }
+            val pressed by interactionSource.collectIsPressedAsState()
+            val scaleState = animateFloatAsState(
+                targetValue = if (pressed) 0.94f else 1f,
+                animationSpec = SpringPresets.liquidPress(),
+                label = "SearchChipScale",
+            )
+            Box(
+                modifier = Modifier
+                    .height(34.dp)
+                    .graphicsLayer {
+                        val s = scaleState.value
+                        scaleX = s
+                        scaleY = s
+                    }
+                    .clip(pillShape)
+                    .background(if (isSelected) colors.accent else colors.segmentedControlBackground)
+                    .clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        role = Role.Tab,
+                    ) {
+                        if (!isSelected) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelected(type)
+                        }
+                    }
+                    .padding(horizontal = 15.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    style = IosTypography.subheadline,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (isSelected) Color.White else colors.content,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -1017,13 +1132,18 @@ private fun ArtistResultRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (artist.songCount > 0) {
+                val artistSub = listOfNotNull(
+                    artist.songCount.takeIf { it > 0 }?.let { stringResource(R.string.search_result_artist_songs, it) },
+                    artist.albumCount.takeIf { it > 0 }?.let { stringResource(R.string.search_result_artist_albums, it) },
+                ).joinToString(" · ")
+                if (artistSub.isNotEmpty()) {
                     Text(
-                        text = stringResource(R.string.search_result_artist_songs, artist.songCount),
+                        text = artistSub,
                         fontSize = 12.sp,
                         lineHeight = 17.sp,
                         color = colors.secondaryContent,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -1065,7 +1185,7 @@ private fun AlbumResultRow(
                 modifier = Modifier
                     .size(50.dp)
                     .clip(shape)
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .background(colors.secondaryContent.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
                     .homeArtworkBorder(shape),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1120,6 +1240,291 @@ private fun AlbumResultRow(
             )
         }
     }
+}
+
+@Composable
+private fun PlaylistResultRow(
+    playlist: PlaylistPreview,
+    showDivider: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = LocalGlassColors.current
+    val shape = remember { ContinuousRoundedRectangle(8.dp) }
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 66.dp)
+                .clickable(role = Role.Button, onClick = onClick)
+                .padding(horizontal = IanHomeRowHorizontalPadding, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(50.dp)
+                    .clip(shape)
+                    .background(colors.secondaryContent.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
+                    .homeArtworkBorder(shape),
+                contentAlignment = Alignment.Center,
+            ) {
+                SfIcon(SfSymbol.MusicNoteList, null, tint = colors.secondaryContent.copy(alpha = 0.45f), size = 20.dp)
+                if (playlist.coverUrl.isNotBlank()) {
+                    IanAsyncImage(
+                        model = playlist.coverUrl,
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                        loadingSize = IanSmallArtworkLoadingSize,
+                    )
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = playlist.title,
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.content,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (playlist.playCount > 0L) {
+                    Text(
+                        text = stringResource(R.string.search_result_plays, formatSearchPlayCount(playlist.playCount)),
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = colors.secondaryContent,
+                        maxLines = 1,
+                    )
+                }
+            }
+            SfIcon(
+                systemName = "chevron.forward",
+                contentDescription = null,
+                tint = colors.tertiaryContent,
+                size = 14.dp,
+            )
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 78.dp, end = IanHomeRowHorizontalPadding),
+                thickness = 0.5.dp,
+                color = songListDividerColor(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MvResultRow(
+    mv: MvPreview,
+    showDivider: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = LocalGlassColors.current
+    val shape = remember { ContinuousRoundedRectangle(10.dp) }
+    val badgeShape = remember { Capsule() }
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 68.dp)
+                .clickable(role = Role.Button, onClick = onClick)
+                .padding(horizontal = IanHomeRowHorizontalPadding, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(92.dp)
+                    .height(52.dp)
+                    .clip(shape)
+                    .background(colors.secondaryContent.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
+                    .homeArtworkBorder(shape),
+                contentAlignment = Alignment.Center,
+            ) {
+                SfIcon("play.rectangle.fill", null, tint = colors.secondaryContent.copy(alpha = 0.45f), size = 22.dp)
+                if (mv.coverUrl.isNotBlank()) {
+                    IanAsyncImage(
+                        model = mv.coverUrl,
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                        loadingSize = IanSmallArtworkLoadingSize,
+                    )
+                }
+                if (mv.durationSeconds > 0) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(4.dp)
+                            .clip(badgeShape)
+                            .background(Color.Black.copy(alpha = 0.62f))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    ) {
+                        Text(
+                            text = formatSearchMvDuration(mv.durationSeconds),
+                            fontSize = 9.sp,
+                            lineHeight = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = mv.title,
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.content,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val sub = listOfNotNull(
+                    mv.artist.takeIf { it.isNotBlank() },
+                    mv.playCount.takeIf { it > 0L }?.let {
+                        stringResource(R.string.search_result_plays, formatSearchPlayCount(it))
+                    },
+                    mv.publishDate.takeIf { it.isNotBlank() },
+                ).joinToString(" · ")
+                if (sub.isNotEmpty()) {
+                    Text(
+                        text = sub,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = colors.secondaryContent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            SfIcon(
+                systemName = "play.circle.fill",
+                contentDescription = null,
+                tint = colors.accent.copy(alpha = 0.90f),
+                size = 20.dp,
+            )
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 120.dp, end = IanHomeRowHorizontalPadding),
+                thickness = 0.5.dp,
+                color = songListDividerColor(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun LyricResultRow(
+    match: LyricSearchMatch,
+    showDivider: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = LocalGlassColors.current
+    val coverShape = remember { ContinuousRoundedRectangle(8.dp) }
+    val snippetShape = remember { ContinuousRoundedRectangle(10.dp) }
+    Column(Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(role = Role.Button, onClick = onClick)
+                .padding(horizontal = IanHomeRowHorizontalPadding, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(coverShape)
+                        .background(colors.secondaryContent.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
+                        .homeArtworkBorder(coverShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    SfIcon(SfSymbol.MusicNote, null, tint = colors.secondaryContent.copy(alpha = 0.45f), size = 18.dp)
+                    if (match.song.albumUrl.isNotBlank()) {
+                        IanAsyncImage(
+                            model = match.song.albumUrl,
+                            contentDescription = null,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                            loadingSize = IanSmallArtworkLoadingSize,
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = match.song.title,
+                        fontSize = 15.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.content,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val meta = listOfNotNull(
+                        match.song.artist.takeIf { it.isNotBlank() },
+                        match.song.albumName.takeIf { it.isNotBlank() },
+                    ).joinToString(" · ")
+                    if (meta.isNotEmpty()) {
+                        Text(
+                            text = meta,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            color = colors.secondaryContent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                SongMoreMenuButton(song = match.song)
+            }
+            if (match.lyricSnippet.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 58.dp)
+                        .clip(snippetShape)
+                        .background(colors.secondaryContent.copy(alpha = if (colors.isDark) 0.10f else 0.06f))
+                        .padding(horizontal = 11.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        text = match.lyricSnippet,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp,
+                        color = colors.secondaryContent,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 74.dp, end = IanHomeRowHorizontalPadding),
+                thickness = 0.5.dp,
+                color = songListDividerColor(),
+            )
+        }
+    }
+}
+
+private fun formatSearchPlayCount(count: Long): String = when {
+    count >= 100_000_000L -> String.format(java.util.Locale.US, "%.1f亿", count / 100_000_000.0)
+    count >= 10_000L -> String.format(java.util.Locale.US, "%.1f万", count / 10_000.0)
+    else -> count.toString()
+}
+
+private fun formatSearchMvDuration(seconds: Int): String {
+    val safe = seconds.coerceAtLeast(0)
+    return String.format(java.util.Locale.US, "%02d:%02d", safe / 60, safe % 60)
 }
 
 /**

@@ -55,4 +55,26 @@ interface SearchRepository {
 
     /** 用户搜索首页快捷方式（只要条目，丢弃翻页游标）。 */
     suspend fun searchUserPreviews(query: String): List<SearchUserPreview> = emptyList()
+
+    /** MV 搜索（CGI `DoSearchForQQMusicMobile`，`search_type=4`）。 */
+    suspend fun searchMvs(
+        query: String,
+        page: Int = 1,
+        num: Int = 20,
+        searchId: String = "",
+    ): SearchPage<MvPreview> = SearchPage()
+
+    /** MV 搜索快捷方式（只要条目）。 */
+    suspend fun searchMvPreviews(query: String): List<MvPreview> = emptyList()
+
+    /** 歌词搜索（CGI `DoSearchForQQMusicMobile`，`search_type=7`，按歌词片段反查歌曲）。 */
+    suspend fun searchLyrics(
+        query: String,
+        page: Int = 1,
+        num: Int = 20,
+        searchId: String = "",
+    ): SearchPage<LyricSearchMatch> = SearchPage()
+
+    /** 歌词搜索快捷方式（只要条目）。 */
+    suspend fun searchLyricMatches(query: String): List<LyricSearchMatch> = emptyList()
 }

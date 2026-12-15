@@ -56,3 +56,13 @@ data class SearchUserPreview(
         coverUrl = coverUrl,
     )
 }
+
+/**
+ * 歌词搜索结果条目（`search_type=7` 的 `body.item_song[]`）：
+ * 保留真实可播 [Song] 及命中的歌词摘要片段 [lyricSnippet]，点击可直接起播对应歌曲。
+ */
+@Immutable
+data class LyricSearchMatch(
+    val song: Song,
+    val lyricSnippet: String = "",
+)

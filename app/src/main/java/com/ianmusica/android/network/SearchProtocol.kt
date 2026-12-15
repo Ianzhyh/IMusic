@@ -3,6 +3,8 @@ package com.ianmusica.android.network
 import android.util.Log
 import com.ianmusica.android.domain.AlbumPreview
 import com.ianmusica.android.domain.ArtistPreview
+import com.ianmusica.android.domain.LyricSearchMatch
+import com.ianmusica.android.domain.MvPreview
 import com.ianmusica.android.domain.PlaylistPreview
 import com.ianmusica.android.domain.SearchPage
 import com.ianmusica.android.domain.SearchRepository
@@ -17,25 +19,19 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * 搜索协议：转发到 [HttpTransport.apiService] 并把 network DTO 转换为 domain 模型。
+ * 搜索协议：统一优先走官方新版签名 Android CGI
+ * `music.search.SearchCgiService.DoSearchForQQMusicMobile`（经 [HttpTransport.postSignedMusicu]），
+ * 彻底根治老旧 `c.y.qq.com/soso/fcgi-bin/search_for_qq_cp` 灰度下线返回 HTTP 500 的问题，
+ * 并原生支持全部真实可搜类型：
+ * - 单曲（`search_type=0`）—— 附加 `music.adaptor.SearchAdaptor.do_search_v2` 二级现代兜底；
+ * - 歌手（`search_type=1`）—— 直取原生 `singer` 桶（含真实单曲数/专辑数/高清头像）；
+ * - 专辑（`search_type=2`）—— 直取原生 `item_album` 桶；
+ * - 歌单（`search_type=3`）—— 直取 `item_songlist` 桶（支持真分页）；
+ * - MV（`search_type=4`）—— 直取 `item_mv` 桶；
+ * - 歌词（`search_type=7`）—— 按歌词片段反查歌曲并保留命中歌词摘要；
+ * - 用户（`search_type=8`）—— 直取 `item_user` 桶（支持真分页）。
  *
- * 两条通道分工，互不影响：
- *
- * 1. **老接口 `search_for_qq_cp`**（[search] / [searchArtists] / [searchAlbums]）——
- *    单曲不传 `t`、专辑 `t=8`、歌手**不传 `t`** 而是从单曲结果里的 `singer[]` 聚合去重。
- *    为什么歌手要聚合：原来的 `client_search_cp?t=9` 已被腾讯关停（HTTP 500），
- *    而 `search_for_qq_cp?t=9` 实测返回的仍是「单曲 + 专辑」两个区段、**没有 singer 区段**。
- *    单曲结果里每首歌都带 `singer[{mid,name}]`，聚合后正好是「搜这个关键词能搜到作品的歌手」。
- *    **这条路径没有任何分页语义**（`n` 是接口默认值），行为与签名保持不变。
- *
- * 2. **CGI `music.search.SearchCgiService.DoSearchForQQMusicMobile`**（[searchPlaylists] / [searchUsers]）——
- *    走 [HttpTransport.postSignedMusicu] 的 `ag-1` 签名通道，支持 `search_type` 与**真正的分页**：
- *    请求侧 `page_num` 从 1 开始、`searchid` 为会话 ID；响应侧 `meta` 回传
- *    `searchid` / `nextpage` / `sum`，`nextpage == -1` 表示没有下一页。
- *    旧接口没有任何歌单/用户桶，所以新类型**只能**走这条 CGI，不要试图给 `search_for_qq_cp` 加 `t`。
- *
- * 报文形状参考上游 Python SDK 的 `search.py::search_by_type`（只读参考，本仓库为手写 JSON 解析，
- * 字段名一律用多别名 `optJSONArray` / `optString` 兜底）。
+ * 仅在现代签名通道全部异常时，单曲/歌手/专辑才尝试老接口 `search_for_qq_cp` 作最后兜底。
  */
 @Singleton
 class SearchProtocol @Inject constructor(
@@ -46,34 +42,38 @@ class SearchProtocol @Inject constructor(
     companion object {
         private const val TAG = "SearchProtocol"
 
-        /** 专辑搜索的 `t` 取值。 */
+        /** 老接口专辑搜索的 `t` 取值（最后兜底用）。 */
         private const val TYPE_ALBUM = 8
 
-        /** CGI 类型搜索：歌单（`SearchType.SONGLIST`）。 */
+        /** CGI 类型搜索编码（对齐 QQ 音乐 Android 协议）。 */
+        private const val SEARCH_TYPE_SONG = 0
+        private const val SEARCH_TYPE_SINGER = 1
+        private const val SEARCH_TYPE_ALBUM = 2
         private const val SEARCH_TYPE_SONGLIST = 3
-
-        /** CGI 类型搜索：用户（`SearchType.USER`）。 */
+        private const val SEARCH_TYPE_MV = 4
+        private const val SEARCH_TYPE_LYRIC = 7
         private const val SEARCH_TYPE_USER = 8
+
+        /** 单曲/歌手/专辑默认拉取条数。 */
+        private const val DEFAULT_MAIN_SEARCH_NUM = 30
 
         /** CGI 类型搜索的每页条数上限（服务端按 `num_per_page` 计费，过大容易被风控）。 */
         private const val MAX_TYPE_SEARCH_NUM = 60
 
-        /**
-         * 热搜 / 联想的条数上限。
-         *
-         * 设为 `Int.MAX_VALUE` 等价于「服务端给多少拿多少」—— 不再在客户端硬砍。
-         * 保留常量是为了让 `take()` 的意图显式可读，后续若要限流只改这一处。
-         */
+        /** 热搜 / 联想的条数上限（交由服务端自然返回）。 */
         private const val SERVER_ALL = Int.MAX_VALUE
 
-        /** 歌手头像：腾讯的固定图片服务，按 singer mid 拼（500px 高清）。 */
+        /** 歌手头像：腾讯固定图片服务，按 singer mid 拼（500px 高清）。 */
         private fun artistAvatarUrl(singerMid: String): String =
             if (singerMid.isEmpty()) "" else
                 "https://y.gtimg.cn/music/photo_new/T001R500x500M000$singerMid.jpg"
 
+        private fun albumCoverUrl(albumMid: String, size: Int = 500): String =
+            if (albumMid.isEmpty()) "" else
+                "https://y.gtimg.cn/music/photo_new/T002R${size}x${size}M000$albumMid.jpg"
+
         /**
-         * 热搜接口要求的会话 ID：高位随机 + 当天毫秒数，
-         * 与 [QQMusicApi](https://github.com/L-1124/QQMusicApi) 的 `get_searchID()` 同构。
+         * 会话 ID：高位随机 + 当天毫秒数。
          */
         private fun newSearchId(): String {
             val high = (1..20).random() * 18014398509481984L
@@ -82,10 +82,28 @@ class SearchProtocol @Inject constructor(
             return (high + mid + timeOfDay).toString()
         }
 
-        /** 歌单桶的候选字段名（手写解析，多别名兜底）。 */
-        private val SONGLIST_BUCKET_KEYS = listOf("item_songlist", "songlist", "v_songlist", "diss_list")
+        /** 清洗服务端高亮标签（`<em>...</em>`）与常见 HTML 实体。 */
+        internal fun cleanSearchText(raw: String): String {
+            if (raw.isEmpty()) return ""
+            return raw
+                .replace("<em>", "")
+                .replace("</em>", "")
+                .replace("&amp;", "&")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&apos;", "'")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&nbsp;", " ")
+                .trim()
+        }
 
-        /** 用户桶的候选字段名。 */
+        /** 各类型桶的候选字段名（手写解析，多别名兜底）。 */
+        private val SONG_BUCKET_KEYS = listOf("item_song", "song", "v_song", "list")
+        private val SINGER_BUCKET_KEYS = listOf("singer", "item_singer", "v_singer", "zhida_singer")
+        private val ALBUM_BUCKET_KEYS = listOf("item_album", "album", "v_album")
+        private val SONGLIST_BUCKET_KEYS = listOf("item_songlist", "songlist", "v_songlist", "diss_list")
+        private val MV_BUCKET_KEYS = listOf("item_mv", "mv", "v_mv", "mv_list")
         private val USER_BUCKET_KEYS = listOf("item_user", "user", "v_user", "user_list")
     }
 
@@ -110,11 +128,10 @@ class SearchProtocol @Inject constructor(
             val items = data?.optJSONArray("items") ?: return@withContext emptyList()
             (0 until items.length()).mapNotNull { index ->
                 val item = items.optJSONObject(index) ?: return@mapNotNull null
-                item.optString("hint")
-                    .ifBlank { item.optString("hint_hilight") }
-                    .replace("<em>", "")
-                    .replace("</em>", "")
-                    .takeIf { it.isNotBlank() }
+                cleanSearchText(
+                    item.optString("hint")
+                        .ifBlank { item.optString("hint_hilight") },
+                ).takeIf { it.isNotBlank() }
             }.distinct().take(SERVER_ALL)
         } catch (e: CancellationException) {
             throw e
@@ -139,10 +156,11 @@ class SearchProtocol @Inject constructor(
             val array = data?.optJSONArray("vec_hotkey") ?: return@withContext emptyList()
             (0 until array.length()).mapNotNull { index ->
                 val item = array.optJSONObject(index) ?: return@mapNotNull null
-                item.optString("query")
-                    .ifBlank { item.optString("title") }
-                    .ifBlank { item.optString("hotkey") }
-                    .takeIf { it.isNotBlank() }
+                cleanSearchText(
+                    item.optString("query")
+                        .ifBlank { item.optString("title") }
+                        .ifBlank { item.optString("hotkey") },
+                ).takeIf { it.isNotBlank() }
             }.distinct().take(SERVER_ALL)
         } catch (e: CancellationException) {
             throw e
@@ -152,12 +170,78 @@ class SearchProtocol @Inject constructor(
         }
     }
 
-    override suspend fun search(query: String): List<Song> = runSearch(query, type = null) { response ->
-        response.data?.song?.list?.map { it.toDomainModel() } ?: emptyList()
+    override suspend fun search(query: String): List<Song> = withContext(Dispatchers.IO) {
+        if (query.isBlank()) return@withContext emptyList()
+        val primaryError: Exception? = try {
+            val payload = buildTypeSearchPayload(
+                query = query,
+                searchType = SEARCH_TYPE_SONG,
+                page = 1,
+                num = DEFAULT_MAIN_SEARCH_NUM,
+                searchId = newSearchId(),
+            )
+            val root = transport.postSignedMusicu(payload)
+            val page = parseTypeSearchRoot(root, SEARCH_TYPE_SONG, 1, DEFAULT_MAIN_SEARCH_NUM, "", ::parseSongBucket)
+            if (page.items.isNotEmpty() || isCleanZeroCode(root)) {
+                return@withContext page.items
+            }
+            // 若 DoSearchForQQMusicMobile 返非 0 码，切到官方综合搜索 do_search_v2 再试
+            val v2Root = transport.postSignedMusicu(buildGeneralSearchPayload(query, DEFAULT_MAIN_SEARCH_NUM))
+            val v2Songs = parseTypeSearchRoot(v2Root, SEARCH_TYPE_SONG, 1, DEFAULT_MAIN_SEARCH_NUM, "", ::parseSongBucket).items
+            if (v2Songs.isNotEmpty() || isCleanZeroCode(v2Root)) {
+                return@withContext v2Songs
+            }
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "现代签名歌曲搜索失败，尝试兜底通道: $query", e)
+            e
+        }
+
+        // 二级现代兜底：SearchAdaptor.do_search_v2
+        try {
+            val v2Root = transport.postSignedMusicu(buildGeneralSearchPayload(query, DEFAULT_MAIN_SEARCH_NUM))
+            val v2Songs = parseTypeSearchRoot(v2Root, SEARCH_TYPE_SONG, 1, DEFAULT_MAIN_SEARCH_NUM, "", ::parseSongBucket).items
+            if (v2Songs.isNotEmpty() || isCleanZeroCode(v2Root)) {
+                return@withContext v2Songs
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "do_search_v2 歌曲兜底失败: $query", e)
+        }
+
+        // 最后兜底：老接口 search_for_qq_cp（若仍未下线则无缝接管；若也失败则抛出真实异常给 UI 展示重试）
+        runLegacySearchFallback(query, type = null, primaryError = primaryError) { response ->
+            response.data?.song?.list?.map { it.toDomainModel() } ?: emptyList()
+        }
     }
 
-    override suspend fun searchArtists(query: String): List<ArtistPreview> =
-        runSearch(query, type = null) { response ->
+    override suspend fun searchArtists(query: String): List<ArtistPreview> = withContext(Dispatchers.IO) {
+        if (query.isBlank()) return@withContext emptyList()
+        val primaryError: Exception? = try {
+            val payload = buildTypeSearchPayload(
+                query = query,
+                searchType = SEARCH_TYPE_SINGER,
+                page = 1,
+                num = DEFAULT_MAIN_SEARCH_NUM,
+                searchId = newSearchId(),
+            )
+            val root = transport.postSignedMusicu(payload)
+            val page = parseTypeSearchRoot(root, SEARCH_TYPE_SINGER, 1, DEFAULT_MAIN_SEARCH_NUM, "", ::parseSingerBucket)
+            if (page.items.isNotEmpty() || isCleanZeroCode(root)) {
+                return@withContext page.items
+            }
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "现代签名歌手搜索失败，尝试老接口兜底: $query", e)
+            e
+        }
+
+        runLegacySearchFallback(query, type = null, primaryError = primaryError) { response ->
             response.data?.song?.list
                 .orEmpty()
                 .flatMap { it.singer.orEmpty() }
@@ -167,21 +251,46 @@ class SearchProtocol @Inject constructor(
                     ArtistPreview(
                         id = singer.mid,
                         name = singer.name,
-                        coverUrl = artistAvatarUrl(singer.mid)
+                        coverUrl = artistAvatarUrl(singer.mid),
                     )
                 }
         }
+    }
 
-    override suspend fun searchAlbums(query: String): List<AlbumPreview> =
-        runSearch(query, type = TYPE_ALBUM) { response ->
+    override suspend fun searchAlbums(query: String): List<AlbumPreview> = withContext(Dispatchers.IO) {
+        if (query.isBlank()) return@withContext emptyList()
+        val primaryError: Exception? = try {
+            val payload = buildTypeSearchPayload(
+                query = query,
+                searchType = SEARCH_TYPE_ALBUM,
+                page = 1,
+                num = DEFAULT_MAIN_SEARCH_NUM,
+                searchId = newSearchId(),
+            )
+            val root = transport.postSignedMusicu(payload)
+            val page = parseTypeSearchRoot(root, SEARCH_TYPE_ALBUM, 1, DEFAULT_MAIN_SEARCH_NUM, "", ::parseAlbumBucket)
+            if (page.items.isNotEmpty() || isCleanZeroCode(root)) {
+                return@withContext page.items
+            }
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "现代签名专辑搜索失败，尝试老接口兜底: $query", e)
+            e
+        }
+
+        runLegacySearchFallback(query, type = TYPE_ALBUM, primaryError = primaryError) { response ->
             response.data?.album?.list?.map { it.toDomainModel() }?.filter { it.id.isNotEmpty() }
                 ?: emptyList()
         }
+    }
 
-    private suspend fun <T> runSearch(
+    private suspend fun <T> runLegacySearchFallback(
         query: String,
         type: Int?,
-        map: (QQMusicSearchResponse) -> List<T>
+        primaryError: Exception?,
+        map: (QQMusicSearchResponse) -> List<T>,
     ): List<T> {
         return try {
             val response = transport.apiService.search(query, type = type)
@@ -190,21 +299,17 @@ class SearchProtocol @Inject constructor(
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "search(type=$type) error: $query", e)
-            throw e
+            throw primaryError ?: e
         }
+    }
+
+    private fun isCleanZeroCode(root: JSONObject): Boolean {
+        val sub = root.optJSONObject("req_0") ?: root
+        return sub.optInt("code", root.optInt("code", -1)) == 0
     }
 
     // ------------------------------------------------------------ CGI 类型搜索（可翻页）
 
-    /**
-     * 歌单搜索（`search_type=3`，走 `DoSearchForQQMusicMobile`）。
-     *
-     * @param query 关键词
-     * @param page 页码，从 1 开始（小于 1 会被夹到 1）
-     * @param num 每页条数，夹在 `1..60`
-     * @param searchId 上一次响应的 [SearchPage.searchId]；空串表示新开一次搜索会话
-     * @return 条目 + `searchid` / `nextpage` 游标，`nextpage == -1` 时 [SearchPage.hasNext] 为 false
-     */
     override suspend fun searchPlaylists(
         query: String,
         page: Int,
@@ -219,11 +324,34 @@ class SearchProtocol @Inject constructor(
         parseItems = ::parsePlaylistBucket,
     )
 
-    /**
-     * 用户搜索（`search_type=8`，走 `DoSearchForQQMusicMobile`）。
-     *
-     * 参数与返回契约同 [searchPlaylists]。
-     */
+    override suspend fun searchMvs(
+        query: String,
+        page: Int,
+        num: Int,
+        searchId: String,
+    ): SearchPage<MvPreview> = searchByType(
+        query = query,
+        searchType = SEARCH_TYPE_MV,
+        page = page,
+        num = num,
+        searchId = searchId,
+        parseItems = ::parseMvBucket,
+    )
+
+    override suspend fun searchLyrics(
+        query: String,
+        page: Int,
+        num: Int,
+        searchId: String,
+    ): SearchPage<LyricSearchMatch> = searchByType(
+        query = query,
+        searchType = SEARCH_TYPE_LYRIC,
+        page = page,
+        num = num,
+        searchId = searchId,
+        parseItems = ::parseLyricBucket,
+    )
+
     override suspend fun searchUsers(
         query: String,
         page: Int,
@@ -238,19 +366,35 @@ class SearchProtocol @Inject constructor(
         parseItems = ::parseUserBucket,
     )
 
-    /** 歌单搜索首页快捷方式：只要条目。 */
     override suspend fun searchPlaylistPreviews(query: String): List<PlaylistPreview> =
-        searchPlaylists(query = query).items
+        searchPlaylists(query = query, num = 24).items
 
-    /** 用户搜索首页快捷方式：只要条目。 */
+    override suspend fun searchMvPreviews(query: String): List<MvPreview> =
+        searchMvs(query = query, num = 24).items
+
+    override suspend fun searchLyricMatches(query: String): List<LyricSearchMatch> =
+        searchLyrics(query = query, num = 24).items
+
     override suspend fun searchUserPreviews(query: String): List<SearchUserPreview> =
-        searchUsers(query = query).items
+        searchUsers(query = query, num = 20).items
+
+    private fun buildMobileSearchCommJson(): JSONObject {
+        val android = runCatching { jsonParser.buildAndroidCommJson() }.getOrNull()
+        val base = if (android != null && android.length() > 0) {
+            android
+        } else {
+            jsonParser.buildCommJson(ct = 11, cv = QimeiProvider.APP_VERSION_CODE)
+        }
+        // 实测 DoSearchForQQMusicMobile 必须使用 Android 字符串 ct="11"，否则单曲搜索会返空桶或 code=2001
+        base.put("ct", "11")
+        if (!base.has("v")) base.put("v", QimeiProvider.APP_VERSION_CODE)
+        if (!base.has("tmeAppID")) base.put("tmeAppID", "qqmusic")
+        return base
+    }
 
     /**
-     * 组装 `DoSearchForQQMusicMobile` 请求体（`comm` + `req_0`）。
-     *
-     * 单独抽出来是为了让单测能直接断言 `page_num` / `searchid` / `num_per_page` / `search_type` 的透传，
-     * 不必绕过 mock 传输层。
+     * 组装 `DoSearchForQQMusicMobile` 请求体（Android `comm` + `req_0`）。
+     * 实测 `highlight` / `grp` 须传整数 `1`（布尔值在 Android 通道单曲搜索会返回 `code=2001`）。
      */
     internal fun buildTypeSearchPayload(
         query: String,
@@ -259,7 +403,7 @@ class SearchProtocol @Inject constructor(
         num: Int,
         searchId: String,
     ): JSONObject = JSONObject().apply {
-        put("comm", jsonParser.buildCommJson(ct = 24, cv = 4747474))
+        put("comm", buildMobileSearchCommJson())
         put("req_0", JSONObject().apply {
             put("module", "music.search.SearchCgiService")
             put("method", "DoSearchForQQMusicMobile")
@@ -270,26 +414,35 @@ class SearchProtocol @Inject constructor(
                 put("num_per_page", num)
                 // 分页参数：page_num 从 1 开始（不是 0），服务端按它算偏移
                 put("page_num", page)
-                put("highlight", true)
-                put("grp", true)
+                put("highlight", 1)
+                put("grp", 1)
                 put("selectors", JSONObject())
                 put("vec_selectors", JSONArray())
             })
         })
     }
 
-    /**
-     * 解析 `DoSearchForQQMusicMobile` 响应。
-     *
-     * 报文形状（`meta` 与 `body` 都在 `req_0.data` 下，但也有网关把两者直接摊到 `req_0`）：
-     * ```json
-     * {"code":0,"req_0":{"code":0,"data":{
-     *   "meta":{"searchid":"...","nextpage":2,"perpage":10,"sum":123},
-     *   "body":{"item_songlist":[...]} }}}
-     * ```
-     *
-     * @param num 本次请求的每页条数，用于「服务端没给 `nextpage`」时按满页推断是否还有下一页
-     */
+    /** 组装 `music.adaptor.SearchAdaptor.do_search_v2` 综合搜索兜底报文。 */
+    internal fun buildGeneralSearchPayload(
+        query: String,
+        num: Int,
+    ): JSONObject = JSONObject().apply {
+        put("comm", buildMobileSearchCommJson())
+        put("req_0", JSONObject().apply {
+            put("module", "music.adaptor.SearchAdaptor")
+            put("method", "do_search_v2")
+            put("param", JSONObject().apply {
+                put("searchid", newSearchId())
+                put("search_type", 100)
+                put("query", query)
+                put("page_num", num)
+                put("page_id", 1)
+                put("highlight", 1)
+                put("grp", 1)
+            })
+        })
+    }
+
     internal fun <T : Any> parseTypeSearchRoot(
         root: JSONObject,
         searchType: Int,
@@ -300,7 +453,6 @@ class SearchProtocol @Inject constructor(
     ): SearchPage<T> {
         val sub = root.optJSONObject("req_0") ?: root
         val data = sub.optJSONObject("data") ?: sub
-        // 业务码非 0 视为空页（保留 searchid，便于调用方重试同一会话）
         val code = sub.optInt("code", root.optInt("code", 0))
         if (code != 0 && code != -10000 && data.length() == 0) {
             return SearchPage(page = page, searchId = fallbackSearchId)
@@ -318,13 +470,16 @@ class SearchProtocol @Inject constructor(
             ?: meta.optInt("total", 0)
 
         val bucketKeys = when (searchType) {
+            SEARCH_TYPE_SONG, SEARCH_TYPE_LYRIC -> SONG_BUCKET_KEYS
+            SEARCH_TYPE_SINGER -> SINGER_BUCKET_KEYS
+            SEARCH_TYPE_ALBUM -> ALBUM_BUCKET_KEYS
             SEARCH_TYPE_SONGLIST -> SONGLIST_BUCKET_KEYS
+            SEARCH_TYPE_MV -> MV_BUCKET_KEYS
             SEARCH_TYPE_USER -> USER_BUCKET_KEYS
-            else -> SONGLIST_BUCKET_KEYS + USER_BUCKET_KEYS
+            else -> SONG_BUCKET_KEYS + SONGLIST_BUCKET_KEYS + USER_BUCKET_KEYS
         }
         val items = parseItems(resolveBucket(data, sub, bucketKeys))
 
-        // nextpage：服务端显式给了就以它为准（-1 = 到底）；没给则按「满页即还有」推断
         val hasNextField = meta.has("nextpage") || meta.has("next_page")
         val rawNext = if (meta.has("nextpage")) meta.optInt("nextpage", -1) else meta.optInt("next_page", -1)
         val nextPage = if (hasNextField) {
@@ -342,11 +497,6 @@ class SearchProtocol @Inject constructor(
         )
     }
 
-    /**
-     * 在 `data` / `body` / 内层 `data` 三个容器里找到类型桶。
-     *
-     * 桶本身既可能是数组，也可能是 `{list:[...]}` 形态（不同网关版本），两种都兜。
-     */
     private fun resolveBucket(
         data: JSONObject,
         sub: JSONObject,
@@ -367,15 +517,155 @@ class SearchProtocol @Inject constructor(
         for (container in containers) {
             for (key in keys) {
                 val obj = container.optJSONObject(key) ?: continue
-                (obj.optJSONArray("list")
-                    ?: obj.optJSONArray("v_list")
-                    ?: obj.optJSONArray("items"))?.let { return it }
+                (obj.optJSONArray("items")
+                    ?: obj.optJSONArray("list")
+                    ?: obj.optJSONArray("v_list"))?.let { return it }
             }
         }
         return null
     }
 
-    /** 歌单桶 → [PlaylistPreview]（`id`/`tid`/`dissid`、`title`/`dissname`、`picurl`/`cover` 多别名兜底）。 */
+    /** 单曲桶 → [Song]（同时回填 songId 缓存、VIP 与 HR/SQ 品质角标）。 */
+    private fun parseSongObject(item: JSONObject): Song? {
+        val songmid = item.stringOf("mid", "songmid")
+        val title = cleanSearchText(item.stringOf("name", "title", "songname"))
+        if (songmid.isBlank() || title.isBlank()) return null
+
+        val songId = item.optInt("id", 0)
+        val songType = item.optInt("type", 0)
+        if (songId > 0) {
+            jsonParser.cacheSongId(songmid, songId, songType)
+        }
+
+        val singersArr = item.optJSONArray("singer")
+        val singerNames = mutableListOf<String>()
+        var firstArtistId = ""
+        if (singersArr != null) {
+            for (i in 0 until singersArr.length()) {
+                val s = singersArr.optJSONObject(i) ?: continue
+                val n = cleanSearchText(s.stringOf("name", "title"))
+                if (n.isNotBlank()) singerNames.add(n)
+                if (firstArtistId.isEmpty()) {
+                    firstArtistId = s.stringOf("mid", "singerMID")
+                }
+            }
+        }
+
+        val albumObj = item.optJSONObject("album")
+        val albumMid = albumObj?.stringOf("mid", "albummid").orEmpty().ifBlank { item.stringOf("albummid") }
+        val albumName = cleanSearchText(albumObj?.stringOf("name", "title").orEmpty().ifBlank { item.stringOf("albumname") })
+        val fileObj = item.optJSONObject("file")
+        val mediaMid = fileObj?.stringOf("media_mid").orEmpty().ifBlank { songmid }
+        val isVip = item.optJSONObject("pay")?.optInt("pay_play", 0) == 1
+        val qualityBadge = when {
+            (fileObj?.optInt("size_hires", 0) ?: 0) > 0 -> "HR"
+            (fileObj?.optInt("size_flac", 0) ?: 0) > 0 -> "SQ"
+            else -> ""
+        }
+
+        return Song(
+            id = songmid,
+            title = title,
+            artist = singerNames.joinToString("、").ifBlank { "未知歌手" },
+            albumUrl = albumCoverUrl(albumMid, 300),
+            albumUrlLarge = albumCoverUrl(albumMid, 800),
+            mediaMid = mediaMid,
+            interval = item.optInt("interval", 0),
+            artistId = firstArtistId,
+            albumId = albumMid,
+            albumName = albumName,
+            isVip = isVip,
+            qualityBadge = qualityBadge,
+        )
+    }
+
+    private fun parseSongBucket(array: JSONArray?): List<Song> {
+        if (array == null || array.length() == 0) return emptyList()
+        val out = ArrayList<Song>(array.length())
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            parseSongObject(item)?.let(out::add)
+        }
+        return out
+    }
+
+    /** 歌手桶 → [ArtistPreview]（`singerMID`/`mid`、`singerName`/`name`、`singerPic`/`pic`、`songNum`、`albumNum`）。 */
+    private fun parseSingerBucket(array: JSONArray?): List<ArtistPreview> {
+        if (array == null || array.length() == 0) return emptyList()
+        val out = ArrayList<ArtistPreview>(array.length())
+        val seen = HashSet<String>(array.length())
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            val mid = item.stringOf("singerMID", "singermid", "mid")
+            val name = cleanSearchText(item.stringOf("singerName", "singername", "name", "title"))
+            if (mid.isBlank() || name.isBlank() || !seen.add(mid)) continue
+            val rawPic = item.stringOf("singerPic", "singerpic", "pic", "head_url")
+            val coverUrl = if (rawPic.isNotBlank()) {
+                QqCoverUrlUtils.upgradeCoverUrl(rawPic, 500)
+            } else {
+                artistAvatarUrl(mid)
+            }
+            out.add(
+                ArtistPreview(
+                    id = mid,
+                    name = name,
+                    coverUrl = coverUrl,
+                    songCount = item.intOf("songNum", "song_num", "songnum"),
+                    albumCount = item.intOf("albumNum", "album_num", "albumnum"),
+                ),
+            )
+        }
+        return out
+    }
+
+    /** 专辑桶 → [AlbumPreview]（`albummid`/`albumMID`、`name`/`albumName`、`pic`、`publish_date`、`singer_list`）。 */
+    private fun parseAlbumBucket(array: JSONArray?): List<AlbumPreview> {
+        if (array == null || array.length() == 0) return emptyList()
+        val out = ArrayList<AlbumPreview>(array.length())
+        val seen = HashSet<String>(array.length())
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            val mid = item.stringOf("albummid", "albumMID", "mid")
+            val name = cleanSearchText(item.stringOf("name", "albumName", "title"))
+            if (mid.isBlank() || name.isBlank() || !seen.add(mid)) continue
+            val rawPic = item.stringOf("pic", "albumPic", "cover")
+            val coverUrl = if (rawPic.isNotBlank()) {
+                QqCoverUrlUtils.upgradeCoverUrl(rawPic, 500)
+            } else {
+                albumCoverUrl(mid, 500)
+            }
+            val singerList = item.optJSONArray("singer_list")
+            var artistName = ""
+            var artistId = item.stringOf("singerMID", "singermid")
+            if (singerList != null && singerList.length() > 0) {
+                val names = mutableListOf<String>()
+                for (i in 0 until singerList.length()) {
+                    val s = singerList.optJSONObject(i) ?: continue
+                    val n = cleanSearchText(s.stringOf("name", "title"))
+                    if (n.isNotBlank()) names.add(n)
+                    if (artistId.isEmpty()) artistId = s.stringOf("mid", "singerMID")
+                }
+                artistName = names.joinToString("、")
+            }
+            if (artistName.isBlank()) {
+                artistName = cleanSearchText(item.stringOf("singerName", "singer"))
+            }
+            out.add(
+                AlbumPreview(
+                    id = mid,
+                    name = name,
+                    coverUrl = coverUrl,
+                    date = item.stringOf("publish_date", "publicTime", "time_public"),
+                    artist = artistName,
+                    artistId = artistId,
+                    songCount = item.intOf("song_num", "songNum"),
+                ),
+            )
+        }
+        return out
+    }
+
+    /** 歌单桶 → [PlaylistPreview]。 */
     private fun parsePlaylistBucket(array: JSONArray?): List<PlaylistPreview> {
         if (array == null || array.length() == 0) return emptyList()
         val out = ArrayList<PlaylistPreview>(array.length())
@@ -383,9 +673,9 @@ class SearchProtocol @Inject constructor(
             val item = array.optJSONObject(index) ?: continue
             val basic = item.optJSONObject("basic") ?: item
             val id = basic.stringOf("dissid", "tid", "diss_id", "id")
-            val title = basic.stringOf("title", "dissname", "diss_name", "name")
+            val title = cleanSearchText(basic.stringOf("title", "dissname", "diss_name", "name"))
             if (id.isBlank() || title.isBlank()) continue
-            val rawCover = basic.stringOf("picurl", "diss_pic", "cover", "logo", "pic_url", "imgurl")
+            val rawCover = basic.stringOf("imgurl", "picurl", "diss_pic", "cover", "logo", "pic_url")
             val playCount = basic.longOf("listennum", "play_cnt", "playCnt", "access_num", "listen_num")
             out.add(
                 PlaylistPreview(
@@ -399,14 +689,62 @@ class SearchProtocol @Inject constructor(
         return out
     }
 
-    /** 用户桶 → [SearchUserPreview]（`uin`/`enc_uin`、`nick`/`nickname`、`head_url`/`head_pic` 多别名兜底）。 */
+    /** MV 桶 → [MvPreview]（`vid`/`v_id`、`mvname`/`title`、`pic`、`singername`、`duration`、`play_count`）。 */
+    private fun parseMvBucket(array: JSONArray?): List<MvPreview> {
+        if (array == null || array.length() == 0) return emptyList()
+        val out = ArrayList<MvPreview>(array.length())
+        val seen = HashSet<String>(array.length())
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            val vid = item.stringOf("vid", "v_id")
+            val title = cleanSearchText(item.stringOf("mvname", "mv_name", "title", "name"))
+            if (vid.isBlank() || title.isBlank() || !seen.add(vid)) continue
+            val artist = cleanSearchText(item.stringOf("singername", "singerName", "singer_name", "uploader_nick"))
+            val rawPic = item.stringOf("pic", "mv_pic_url", "cover", "live_pic")
+            out.add(
+                MvPreview(
+                    vid = vid,
+                    title = title,
+                    artist = artist,
+                    coverUrl = QqCoverUrlUtils.upgradeCoverUrl(rawPic, 600),
+                    durationSeconds = item.intOf("duration"),
+                    playCount = item.longOf("play_count", "playcnt", "listennum"),
+                    publishDate = item.stringOf("publish_date", "pubdate"),
+                ),
+            )
+        }
+        return out
+    }
+
+    /** 歌词搜索桶 → [LyricSearchMatch]（提取真实歌曲及清洗后的命中歌词摘要）。 */
+    private fun parseLyricBucket(array: JSONArray?): List<LyricSearchMatch> {
+        if (array == null || array.length() == 0) return emptyList()
+        val out = ArrayList<LyricSearchMatch>(array.length())
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            val song = parseSongObject(item) ?: continue
+            val rawContent = item.stringOf("content", "lyric", "desc")
+            val cleanedSnippet = cleanSearchText(
+                rawContent.replace("\\n", "\n"),
+            )
+                .lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .take(4)
+                .joinToString("\n")
+            out.add(LyricSearchMatch(song = song, lyricSnippet = cleanedSnippet))
+        }
+        return out
+    }
+
+    /** 用户桶 → [SearchUserPreview]。 */
     private fun parseUserBucket(array: JSONArray?): List<SearchUserPreview> {
         if (array == null || array.length() == 0) return emptyList()
         val out = ArrayList<SearchUserPreview>(array.length())
         for (index in 0 until array.length()) {
             val item = array.optJSONObject(index) ?: continue
             val id = item.stringOf("uin", "enc_uin", "encuin", "id")
-            val name = item.stringOf("nick", "nickname", "nick_name", "name", "title")
+            val name = cleanSearchText(item.stringOf("nick", "nickname", "nick_name", "name", "title"))
             if (id.isBlank() || name.isBlank()) continue
             val rawAvatar = item.stringOf("head_url", "head_pic", "headurl", "pic", "logo", "avatar")
             out.add(
@@ -415,7 +753,7 @@ class SearchProtocol @Inject constructor(
                     name = name,
                     coverUrl = QqCoverUrlUtils.upgradeCoverUrl(rawAvatar, 500),
                     fansCount = item.longOf("fans_num", "fansNum", "fans", "fan_num"),
-                    signature = item.stringOf("signature", "sign", "desc", "introduction"),
+                    signature = cleanSearchText(item.stringOf("signature", "sign", "desc", "introduction", "subtitle")),
                 ),
             )
         }
@@ -441,6 +779,7 @@ class SearchProtocol @Inject constructor(
             val root = transport.postSignedMusicu(payload)
             parseTypeSearchRoot(root, searchType, safePage, safeNum, sid, parseItems)
         }.onFailure {
+            if (it is CancellationException) throw it
             Log.w(TAG, "searchByType(type=$searchType, page=$safePage) 失败: $query", it)
         }.getOrElse {
             SearchPage(page = safePage, searchId = sid)
@@ -455,6 +794,20 @@ private fun JSONObject.stringOf(vararg keys: String): String {
         if (value.isNotBlank()) return value
     }
     return ""
+}
+
+/** 依次尝试多个字段名，返回第一个非零 int（兼容字符串形态的数字）。 */
+private fun JSONObject.intOf(vararg keys: String): Int {
+    for (key in keys) {
+        val raw = opt(key) ?: continue
+        val value = when (raw) {
+            is Number -> raw.toInt()
+            is String -> raw.toIntOrNull() ?: continue
+            else -> continue
+        }
+        if (value != 0) return value
+    }
+    return 0
 }
 
 /** 依次尝试多个字段名，返回第一个非零 long（兼容字符串形态的数字）。 */
