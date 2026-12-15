@@ -276,6 +276,11 @@ class IanMusicService : MediaSessionService() {
             .setSeekBackIncrementMs(SEEK_INCREMENT_MS)
             .setSeekForwardIncrementMs(SEEK_INCREMENT_MS)
             .build()
+            .apply {
+                volume = com.ianmusica.android.data.AppPreferences.appVolumeToGain(
+                    appPreferences.playerVolumeStateFlow.value,
+                )
+            }
 
         val intent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -379,6 +384,13 @@ class IanMusicService : MediaSessionService() {
         }
 
         castPlayerManager.initialize(this, mediaSession!!, forwardingPlayer!!)
+
+        // 同步应用内独立音量（仅作用于 ExoPlayer 音频链路，不改动系统媒体音量）
+        serviceScope.launch {
+            appPreferences.playerVolumeFlow.collect { fraction ->
+                exoPlayer?.volume = com.ianmusica.android.data.AppPreferences.appVolumeToGain(fraction)
+            }
+        }
 
         // 「无缝播放」设置生效。
         // 注意：setPauseAtEndOfMediaItems 只存在于 ExoPlayer 接口上（Player / MediaController 都没有），

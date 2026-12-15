@@ -263,4 +263,20 @@ class StreamProtocolTest {
 
         assertEquals("https://dl.stream.example.com/F000mm1.flac", result.url)
     }
+
+    @Test
+    fun `已登录但确认非 VIP 时优先直走第三方解析避免多轮官方空跑`() = runBlocking {
+        every { mockJsonParser.isLoggedIn() } returns true
+        streamProtocol.isAccountVipHint = false
+        coEvery { mockLinkResolver.resolve("song1", any()) } returns StreamResult(
+            "https://third.example.com/F000mm1.flac",
+            com.ianmusica.android.domain.AudioQuality.LOSSLESS,
+        )
+
+        val result = streamProtocol.getStreamUrl("song1")
+
+        assertEquals("https://third.example.com/F000mm1.flac", result.url)
+        io.mockk.coVerify(exactly = 0) { mockApiService.getPlaySingleSong(any()) }
+        io.mockk.coVerify(exactly = 0) { mockApiService.getVKey(any(), any()) }
+    }
 }

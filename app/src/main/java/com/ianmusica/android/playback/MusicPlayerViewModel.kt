@@ -10,6 +10,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
+import com.ianmusica.android.data.AppPreferences
 import com.ianmusica.android.data.repository.LyricsCacheRepository
 import com.ianmusica.android.data.repository.MusicRepository
 import com.ianmusica.android.data.repository.QQAccountRepository
@@ -164,6 +165,7 @@ class MusicPlayerViewModel @Inject constructor(
     private var retryDelayJob: Job? = null
     private var playSongJob: Job? = null
     private var lyricsLoadJob: Job? = null
+    private var activeLyricsSongmid: String = ""
     /**
      * 标记当前由错误恢复（重试 / 自动跳过 / 音质降级）发起的内部切歌或替换，
      * 避免 ExoPlayer 回调 `REASON_SEEK` / `REASON_PLAYLIST_CHANGED` 误清零 [failureTracker] 导致无限重试循环。
@@ -217,6 +219,30 @@ class MusicPlayerViewModel @Inject constructor(
         recentRadioPicks.addLast(songmid)
         while (recentRadioPicks.size > RADIO_RECENT_MAX) {
             recentRadioPicks.removeFirst()
+        }
+    }
+
+    /** 应用内独立播放音量（0f..1f 滑块位置，持久化，不修改系统媒体音量）。 */
+    private val _appVolume = MutableStateFlow(
+        runCatching { appPreferences.playerVolumeStateFlow.value }
+            .getOrDefault(AppPreferences.DEFAULT_PLAYER_VOLUME)
+            .coerceIn(0f, 1f),
+    )
+    val appVolumeFlow: StateFlow<Float> = _appVolume.asStateFlow()
+
+    @Volatile
+    private var isAdjustingAppVolume = false
+
+    /** 调节应用内独立音量：拖动过程零落盘直推 ExoPlayer 增益，松手或点击时持久化。 */
+    fun setAppVolume(fraction: Float, persist: Boolean = true) {
+        val clamped = fraction.coerceIn(0f, 1f)
+        isAdjustingAppVolume = !persist
+        _appVolume.value = clamped
+        mediaController?.volume = AppPreferences.appVolumeToGain(clamped)
+        if (persist) {
+            viewModelScope.launch {
+                runCatching { appPreferences.savePlayerVolume(clamped) }
+            }
         }
     }
 
@@ -375,6 +401,16 @@ class MusicPlayerViewModel @Inject constructor(
         }
 
         viewModelScope.launch {
+            appPreferences.playerVolumeFlow.collect { persisted ->
+                if (!isAdjustingAppVolume) {
+                    val clamped = persisted.coerceIn(0f, 1f)
+                    _appVolume.value = clamped
+                    mediaController?.volume = AppPreferences.appVolumeToGain(clamped)
+                }
+            }
+        }
+
+        viewModelScope.launch {
             musicRepository.favoriteSongsFlow.collect { favorites ->
                 _favoriteSongmidSet.value = favorites.map { it.songmid }.toSet()
                 val currentSongmid = _uiState.value.currentSongmid
@@ -448,6 +484,22 @@ class MusicPlayerViewModel @Inject constructor(
                 }
         }
 
+        // 兜底监听 currentSongmid 变化：无论由 onMediaItemTransition / playSong / 冷启动恢复触发，
+        // 只要当前曲目尚未触发歌词加载就立即补拉（命中与桌面歌词共享的 L1 缓存时 0ms 出词，绝不卡死在加载态）。
+        viewModelScope.launch {
+            _uiState.map { it.currentSongmid }
+                .distinctUntilChanged()
+                .collect { songmid ->
+                    if (songmid.isBlank()) {
+                        if (_uiState.value.lyricsLoading) {
+                            _uiState.update { it.copy(lyricsLoading = false) }
+                        }
+                    } else if (activeLyricsSongmid != songmid) {
+                        loadLyricsFor(songmid, forceReload = false)
+                    }
+                }
+        }
+
         // 连接 MediaSession 会触发 IanMusicService.onCreate → ExoPlayer.Builder().build()
         // （audio sink / renderer / audio session 全建一遍），历史实现是在 init 里同步发起，
         // 于是这一坨工作全压在首帧前的主线程上，直接表现为「冷启动卡一下」。
@@ -482,6 +534,7 @@ class MusicPlayerViewModel @Inject constructor(
         sessionConnector.connect(
             onConnected = { controller ->
                 mediaController = controller
+                controller.volume = AppPreferences.appVolumeToGain(_appVolume.value)
                 controller.addListener(playerListener)
                 if (controller.isPlaying) {
                     positionTracker.start(controller)
@@ -619,36 +672,24 @@ class MusicPlayerViewModel @Inject constructor(
             previousMediaItemIndex = currentIndex
 
             // 若不是同曲目内部重试/降级替换，取消上一曲的在途恢复与歌词加载
-            if (!wasInternalRecovery || _uiState.value.currentSongmid != currentItem?.songmid) {
+            val targetSongmid = currentItem?.songmid?.takeIf { it.isNotBlank() }
+                ?: mediaItem?.mediaId.orEmpty()
+            if (!wasInternalRecovery || _uiState.value.currentSongmid != targetSongmid) {
                 retryDelayJob?.cancel()
                 reloadJob?.cancel()
                 qualityFallbackJob?.cancel()
                 lyricsLoadJob?.cancel()
             }
 
-            _uiState.update { it.copy(lyrics = emptyList(), lyricsLoading = true) }
             positionTracker.setPosition(0L)
+            // 必须先同步刷新 UI 的 currentSongmid / 标题，再启动歌词加载，
+            // 防止命中桌面歌词预热的 L1 缓存时因 currentSongmid 仍是上一首而把歌词丢弃并卡死在 lyricsLoading=true。
+            updateState()
             if (currentItem != null) {
                 qualityFallbackFloorBySongmid.keys.retainAll(setOf(currentItem.songmid))
                 recordTrackPlayOnce(currentItem)
-                val targetSongmid = currentItem.songmid
-                lyricsLoadJob?.cancel()
-                lyricsLoadJob = viewModelScope.launch {
-                    val lyrics = lyricsLoader.loadFor(targetSongmid)
-                    if (_uiState.value.currentSongmid != targetSongmid) return@launch
-                    baseLyrics = lyrics
-                    _uiState.update {
-                        it.copy(
-                            lyrics = lyrics,
-                            lyricsLoading = false,
-                            availableTranslationStyles = emptyList(),
-                            selectedTranslationStyleId = null,
-                        )
-                    }
-                    loadMultiStyleTranslationsFor(targetSongmid)
-                }
             }
-            updateState()
+            loadLyricsFor(targetSongmid, forceReload = true)
             // Prefetch next song's lyrics into Room cache & preload next stream/head bytes
             prefetchNextLyrics()
             scheduleNextTrackPreload()
@@ -1110,12 +1151,74 @@ class MusicPlayerViewModel @Inject constructor(
             player.prepare()
             player.playWhenReady = true
 
-            _uiState.update { it.copy(lyrics = emptyList()) }
             positionTracker.setPosition(0L)
             updateState()
+            loadLyricsFor(songmid, forceReload = false)
             recordTrackPlayOnce(playlistItem)
             scheduleNextTrackPreload()
             maybePrefetchRadioAhead()
+        }
+    }
+
+    /**
+     * 统一歌词加载入口（单通道防竞态 + `try/finally` 永不卡死 `lyricsLoading = true`）：
+     * - 校验 `activeLyricsSongmid` 而非可能尚未刷新的旧 `currentSongmid`，命中桌面歌词 L1 缓存时 0ms 落库到 UI；
+     * - 空 songmid 或本地无歌词曲目立刻落为 `lyricsLoading = false`。
+     */
+    private fun loadLyricsFor(songmid: String, forceReload: Boolean = false) {
+        if (songmid.isBlank() || LocalTrackIds.isLocalTrackId(songmid)) {
+            lyricsLoadJob?.cancel()
+            activeLyricsSongmid = songmid
+            baseLyrics = emptyList()
+            _uiState.update {
+                it.copy(
+                    lyrics = emptyList(),
+                    lyricsLoading = false,
+                    availableTranslationStyles = emptyList(),
+                    selectedTranslationStyleId = null,
+                )
+            }
+            return
+        }
+        val state = _uiState.value
+        if (!forceReload && activeLyricsSongmid == songmid &&
+            (lyricsLoadJob?.isActive == true || (!state.lyricsLoading && state.lyrics.isNotEmpty()))
+        ) {
+            return
+        }
+        lyricsLoadJob?.cancel()
+        activeLyricsSongmid = songmid
+        _uiState.update {
+            if (it.currentSongmid == songmid && it.lyrics.isNotEmpty() && !forceReload) {
+                it.copy(lyricsLoading = false)
+            } else {
+                it.copy(lyrics = emptyList(), lyricsLoading = true)
+            }
+        }
+        lyricsLoadJob = viewModelScope.launch {
+            var loaded = emptyList<com.ianmusica.android.domain.LyricLine>()
+            try {
+                loaded = lyricsLoader.loadFor(songmid)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("MusicPlayerViewModel", "加载歌词异常: $songmid", e)
+            } finally {
+                if (activeLyricsSongmid == songmid) {
+                    baseLyrics = loaded
+                    _uiState.update {
+                        it.copy(
+                            lyrics = loaded,
+                            lyricsLoading = false,
+                            availableTranslationStyles = emptyList(),
+                            selectedTranslationStyleId = null,
+                        )
+                    }
+                }
+            }
+            if (activeLyricsSongmid == songmid && loaded.isNotEmpty()) {
+                loadMultiStyleTranslationsFor(songmid)
+            }
         }
     }
 
@@ -1367,6 +1470,7 @@ class MusicPlayerViewModel @Inject constructor(
         retryDelayJob?.cancel()
         qualityFallbackJob?.cancel()
         lyricsLoadJob?.cancel()
+        activeLyricsSongmid = ""
         player.stop()
         player.clearMediaItems()
         queueManager.setPlaylist(emptyList())
@@ -1386,6 +1490,7 @@ class MusicPlayerViewModel @Inject constructor(
                 currentIndex = 0,
                 playlist = emptyList(),
                 lyrics = emptyList(),
+                lyricsLoading = false,
                 playbackError = null,
                 audioQualityLabel = ""
             )

@@ -124,7 +124,7 @@ class BackendHardeningTest {
 
         // 让 vkeys 连续失败直至触发熔断，同时 tang 正常兜底
         failVkeys = true
-        repeat(3) {
+        repeat(QqMusicLinkResolver.VKEYS_CIRCUIT_BREAKER_THRESHOLD) {
             val fallback = resolver.resolveWithHints(
                 songmid = "003abc",
                 targetQuality = AudioQuality.VERY_HIGH,
@@ -143,5 +143,35 @@ class BackendHardeningTest {
         )
         assertEquals("https://dl.stream.qqmusic.qq.com/M800tang.mp3?vkey=tang", duringCooldown?.url)
         assertEquals(hitsAfterTripped, vkeysHits.get())
+    }
+
+    @Test
+    fun `QqMusicLinkResolver 过滤 0kbps 假直链与 12 声道杂音档并经自选档命中真无损`() = runTest {
+        val resolver = QqMusicLinkResolver(
+            jsonFetcher = { url ->
+                when {
+                    url.contains("quality=11") ->
+                        // 模拟上游对缺 Hi-Res 歌曲返回 0kbps 假直链（实测 HTTP 401）
+                        JSONObject("""{"code":0,"data":{"kbps":"0kbps","size":"0B","url":"http://ws.stream.qqmusic.qq.com/RS01fake.flac?vkey=bad"}}""")
+                    url.contains("quality=13") ->
+                        // 模拟 12 声道 Q003，必须被拦截避免立体声杂音
+                        JSONObject("""{"code":0,"data":{"kbps":"1200kbps","url":"https://dl.stream.qqmusic.qq.com/Q003noise.ogg?vkey=q"}}""")
+                    url.contains("vkeys") && !url.contains("quality=") ->
+                        // 不带 quality 的服务端自选档：直接返回真实 FLAC
+                        JSONObject("""{"code":0,"data":{"kbps":"950kbps","size":"28.4MB","url":"https://dl.stream.qqmusic.qq.com/F000real.flac?vkey=ok"}}""")
+                    else -> null
+                }
+            },
+            highQualityGraceWindowMs = 50L,
+        )
+
+        assertTrue(QqMusicLinkResolver.isZeroQualityPayload(JSONObject("""{"kbps":"0kbps"}""")))
+        assertTrue(QqMusicLinkResolver.isZeroQualityPayload(JSONObject("""{"size":"0B"}""")))
+        assertFalse(QqMusicLinkResolver.isZeroQualityPayload(JSONObject("""{"kbps":"950kbps","size":"28MB"}""")))
+
+        val resolved = resolver.resolve("003real", AudioQuality.HIRES)
+        assertNotNull(resolved)
+        assertEquals("https://dl.stream.qqmusic.qq.com/F000real.flac?vkey=ok", resolved?.url)
+        assertEquals(AudioQuality.LOSSLESS, resolved?.quality)
     }
 }

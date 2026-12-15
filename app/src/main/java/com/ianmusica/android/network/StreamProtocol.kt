@@ -90,13 +90,28 @@ class StreamProtocol @Inject constructor(
         val targetQuality = maxQualityOverride ?: AudioQuality.fromPrefKey(appPreferences.audioQualityStateFlow.value)
         try {
             val loggedIn = jsonParser.isLoggedIn()
-            // 未登录：官方 vkey 必然拿不到 VIP 地址，先走第三方并发竞速，减少无效 RTT
-            if (!loggedIn) {
-                linkResolver.resolve(songmid, targetQuality)?.let { return@withContext it }
+            val confirmedNonVip = loggedIn && isAccountVipHint == false
+            val preferThirdPartyFirst = !loggedIn || confirmedNonVip
+            // 未登录或已确认非 VIP：官方 vkey 对付费曲目/高音质必然无权或仅返 30s 试听，
+            // 直接优先走第三方并发竞速（~450ms 直出完整高音质），失败再回落官方 vkey 保障免费/已购曲目。
+            if (preferThirdPartyFirst) {
+                val cachedHints = synchronized(trackMetaCache) { trackMetaCache[songmid]?.availableQualities }
+                val fastResolved = if (!cachedHints.isNullOrEmpty() && cachedHints.size < AudioQuality.SELECTABLE_TIERS.size) {
+                    linkResolver.resolveWithHints(songmid, targetQuality, cachedHints)
+                } else {
+                    linkResolver.resolve(songmid, targetQuality)
+                }
+                if (!fastResolved?.url.isNullOrBlank()) {
+                    return@withContext if (!cachedHints.isNullOrEmpty()) {
+                        fastResolved.copy(availableQualities = cachedHints)
+                    } else {
+                        fastResolved
+                    }
+                }
             }
 
             val official = try {
-                officialStreamUrl(songmid, mediaMid, targetQuality, allowNonVipParallel = loggedIn)
+                officialStreamUrl(songmid, mediaMid, targetQuality, allowNonVipParallel = loggedIn && !confirmedNonVip)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -104,7 +119,7 @@ class StreamProtocol @Inject constructor(
                 null
             }
             if (official?.url != null) return@withContext official
-            if (!loggedIn) {
+            if (preferThirdPartyFirst) {
                 return@withContext (official ?: StreamResult(null, targetQuality)).copy(exhaustedFallback = true)
             }
 
@@ -273,8 +288,9 @@ class StreamProtocol @Inject constructor(
         val moduleName = if (useHighTierModule) "music.vkey.GetVkey" else "vkey.GetVkeyServer"
         val methodName = if (useHighTierModule) "UrlGetVkey" else "CgiGetVkey"
 
-        // 已登录但明确非 VIP 且本曲为付费曲目：并发启动第三方竞速，避免官方 vkey 落空后再白等一轮
-        if (allowNonVipParallel && meta.payPlay && isAccountVipHint == false) {
+        // 已登录但尚未确认拥有 VIP（冷启动资料加载前或非会员）且本曲为付费曲目：
+        // 并发启动第三方竞速，避免官方 vkey 落空后再白等一轮 RTT
+        if (allowNonVipParallel && meta.payPlay && isAccountVipHint != true) {
             return coroutineScope {
                 val officialJob = async {
                     try {

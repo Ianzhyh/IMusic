@@ -12,6 +12,7 @@ import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.ianmusica.android.di.ApplicationScope
 import com.ianmusica.android.domain.toJson
+import kotlin.math.pow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -56,7 +57,19 @@ class AppPreferences @Inject constructor(
         val LYRIC_CACHE_VERSION = androidx.datastore.preferences.core.intPreferencesKey("lyric_cache_version")
         val AUDIO_CACHE_LIMIT_MB = androidx.datastore.preferences.core.intPreferencesKey("audio_cache_limit_mb")
         val LAST_SYNCED_ACCOUNT_UIN = stringPreferencesKey("last_synced_account_uin")
+        val PLAYER_VOLUME = androidx.datastore.preferences.core.floatPreferencesKey("player_volume")
+        const val DEFAULT_PLAYER_VOLUME = 1f
         const val DEFAULT_AUDIO_CACHE_LIMIT_MB = 512
+
+        /** 将 0..1 滑块位置映射为符合人耳响度感知的 ExoPlayer 线性增益（0=静音、1=原电平 1.0）。 */
+        fun appVolumeToGain(fraction: Float): Float {
+            val f = fraction.coerceIn(0f, 1f)
+            return when {
+                f <= 0f -> 0f
+                f >= 1f -> 1f
+                else -> f.pow(1.6f)
+            }
+        }
         val AUDIO_CACHE_LIMIT_PRESETS_MB = listOf(200, 512, 1024, 2048)
 
         /** 搜索历史反序列化用的泛型 Type，提前解析避免 R8 剥掉匿名 TypeToken 的泛型签名。 */
@@ -477,6 +490,21 @@ class AppPreferences @Inject constructor(
     suspend fun saveLastSyncedAccountUin(uin: String) {
         dataStore.edit { preferences ->
             preferences[LAST_SYNCED_ACCOUNT_UIN] = uin.trim()
+        }
+    }
+
+    /** 应用内独立播放音量（0f..1f，默认 1f 满电平），不触碰系统媒体音量。 */
+    val playerVolumeFlow: Flow<Float> = safeData
+        .map { preferences -> (preferences[PLAYER_VOLUME] ?: DEFAULT_PLAYER_VOLUME).coerceIn(0f, 1f) }
+        .distinctUntilChanged()
+
+    val playerVolumeStateFlow: StateFlow<Float> =
+        playerVolumeFlow.stateIn(scope, SharingStarted.Eagerly, DEFAULT_PLAYER_VOLUME)
+
+    suspend fun savePlayerVolume(volume: Float) {
+        val clamped = volume.coerceIn(0f, 1f)
+        dataStore.edit { preferences ->
+            preferences[PLAYER_VOLUME] = clamped
         }
     }
 }

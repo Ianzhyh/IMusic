@@ -74,20 +74,60 @@ class QqMusicLinkResolver private constructor(
         /** 较低档位或兜底源先返回时，等待更高音质源的最大宽限时间。 */
         internal const val HIGH_QUALITY_GRACE_WINDOW_MS = 350L
 
-        /** 单源连续网络失败达到阈值后进入熔断冷却。 */
-        internal const val CIRCUIT_BREAKER_THRESHOLD = 3
-        internal const val CIRCUIT_BREAKER_COOLDOWN_MS = 60_000L
+        /** vkeys 主解析源连续失败阈值与短冷却（避免偶发抖动锁死未登录听歌 60 秒）。 */
+        internal const val VKEYS_CIRCUIT_BREAKER_THRESHOLD = 4
+        internal const val VKEYS_CIRCUIT_BREAKER_COOLDOWN_MS = 15_000L
+
+        /** tang 辅助解析源快速熔断与长隔离（实测不稳定时连续 2 次超时即静默 5 分钟，绝不拖慢起播）。 */
+        internal const val TANG_CIRCUIT_BREAKER_THRESHOLD = 2
+        internal const val TANG_CIRCUIT_BREAKER_COOLDOWN_MS = 300_000L
+
+        /** 兼容既有测试引用常量名。 */
+        internal const val CIRCUIT_BREAKER_THRESHOLD = VKEYS_CIRCUIT_BREAKER_THRESHOLD
+        internal const val CIRCUIT_BREAKER_COOLDOWN_MS = VKEYS_CIRCUIT_BREAKER_COOLDOWN_MS
+
+        /**
+         * 识别 `vkeys` 返回的假直链：当歌曲缺少所请求的音质档位（如无 Hi-Res 时请求 quality=11），
+         * 上游仍可能返回 `code=0` 与一条看似合法的 `http://ws.stream.qqmusic.qq.com/...` URL，
+         * 但 `kbps` 为 `"0kbps"`（实测 HEAD 返回 HTTP 401）。必须立刻过滤，避免交给播放器触发 401 报错。
+         */
+        internal fun isZeroQualityPayload(data: JSONObject?): Boolean {
+            if (data == null) return false
+            val kbpsRaw = data.optString("kbps", "").trim().lowercase()
+            if (kbpsRaw.isNotEmpty()) {
+                val digits = kbpsRaw.takeWhile { it.isDigit() || it == '.' }
+                val numeric = digits.toDoubleOrNull()
+                if (numeric != null && numeric <= 0.0) return true
+            }
+            val sizeRaw = data.optString("size", "").trim().lowercase()
+            if (sizeRaw == "0" || sizeRaw == "0b" || sizeRaw == "0mb" || sizeRaw == "0.00mb") {
+                return true
+            }
+            return false
+        }
     }
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(3500, TimeUnit.MILLISECONDS)
-            .readTimeout(4500, TimeUnit.MILLISECONDS)
-            .callTimeout(5500, TimeUnit.MILLISECONDS)
+            .connectTimeout(4000, TimeUnit.MILLISECONDS)
+            .readTimeout(6500, TimeUnit.MILLISECONDS)
+            .callTimeout(7500, TimeUnit.MILLISECONDS)
             .build()
     }
 
-    private class CircuitBreaker(private val nowMs: () -> Long) {
+    private val tangClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .connectTimeout(1800, TimeUnit.MILLISECONDS)
+            .readTimeout(2200, TimeUnit.MILLISECONDS)
+            .callTimeout(2500, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
+    private class CircuitBreaker(
+        private val nowMs: () -> Long,
+        private val threshold: Int,
+        private val cooldownMs: Long,
+    ) {
         private val consecutiveFailures = AtomicInteger(0)
         private val openUntilMs = AtomicLong(0L)
 
@@ -100,15 +140,23 @@ class QqMusicLinkResolver private constructor(
 
         fun recordFailure() {
             val count = consecutiveFailures.incrementAndGet()
-            if (count >= CIRCUIT_BREAKER_THRESHOLD) {
-                openUntilMs.set(nowMs() + CIRCUIT_BREAKER_COOLDOWN_MS)
+            if (count >= threshold) {
+                openUntilMs.set(nowMs() + cooldownMs)
                 consecutiveFailures.set(0)
             }
         }
     }
 
-    private val vkeysBreaker = CircuitBreaker(nowMsProvider)
-    private val tangBreaker = CircuitBreaker(nowMsProvider)
+    private val vkeysBreaker = CircuitBreaker(
+        nowMs = nowMsProvider,
+        threshold = VKEYS_CIRCUIT_BREAKER_THRESHOLD,
+        cooldownMs = VKEYS_CIRCUIT_BREAKER_COOLDOWN_MS,
+    )
+    private val tangBreaker = CircuitBreaker(
+        nowMs = nowMsProvider,
+        threshold = TANG_CIRCUIT_BREAKER_THRESHOLD,
+        cooldownMs = TANG_CIRCUIT_BREAKER_COOLDOWN_MS,
+    )
 
     private data class RankedCandidate(
         val result: StreamResult,
@@ -135,19 +183,23 @@ class QqMusicLinkResolver private constructor(
         val canUseVkeys = !vkeysBreaker.isOpen()
         val canUseTang = !tangBreaker.isOpen()
         if (!canUseVkeys && !canUseTang) {
-            // 双源全熔断时允许放行一次探测避免永久僵死
-            return@withContext resolveWithTang(songmid, clampedTarget)
-                ?: tiers.firstOrNull()?.let { fetchVkeysTier(songmid, it, clampedTarget) }
+            // 双源全熔断时优先轻探 vkeys 服务端自选档与 320k/标准档（绝不先卡死在超时的 tang 上）
+            return@withContext fetchVkeysAutoBest(songmid, clampedTarget)
+                ?: fetchVkeysTier(songmid, 8, clampedTarget)
+                ?: fetchVkeysTier(songmid, 4, clampedTarget)
+                ?: resolveWithTang(songmid, clampedTarget)
         }
 
-        // 第一轮：高并发竞速（vkeys 首档 + vkeys 安全快档 + tang 单请求全档）
+        // 第一轮：高并发竞速（vkeys 首档 + vkeys 安全快档 + 未熔断的 tang）
         val parallelHit = racePrimaryProviders(songmid, clampedTarget, tiers, canUseVkeys, canUseTang)
         if (parallelHit != null) return@withContext parallelHit
 
-        // 第二轮：若首轮均无可用链接且 vkeys 未熔断，最多补探剩余档位中前 2 档（避免长串行拖慢）
-        if (!vkeysBreaker.isOpen() && tiers.size > 2) {
+        // 第二轮：首轮未命中（如所选高阶档位返回 0kbps 假直链）时，先走 vkeys 服务端自选最高有效档（单次 ~450ms），
+        // 再沿剩余档位顺次兜底至标准音质，大幅提升未登录/非 VIP 可播曲目覆盖率。
+        if (!vkeysBreaker.isOpen()) {
+            fetchVkeysAutoBest(songmid, clampedTarget)?.let { return@withContext it }
             val tried = buildPrimaryVkeysTiers(tiers).toSet()
-            val remaining = tiers.filterNot { it in tried }.take(2)
+            val remaining = tiers.filterNot { it in tried }
             for (tier in remaining) {
                 if (vkeysBreaker.isOpen()) break
                 fetchVkeysTier(songmid, tier, clampedTarget)?.let { return@withContext it }
@@ -179,23 +231,41 @@ class QqMusicLinkResolver private constructor(
         val jobs = ArrayList<kotlinx.coroutines.Job>(3)
 
         if (canUseVkeys) {
-            val primaryTiers = buildPrimaryVkeysTiers(tiers)
-            primaryTiers.forEachIndexed { idx, qId ->
-                val rank = if (idx == 0) 2 else 1
+            if (targetQuality.level >= AudioQuality.LOSSLESS.level && tiers.isNotEmpty()) {
+                // 高阶无损/母带档：并行竞速「精确目标档」与「服务端自选最高有效档（单次 ~450ms 且自动绕开 0kbps 假直链）」
+                val exactTier = tiers.first()
                 jobs.add(
                     launch {
-                        val hit = fetchVkeysTier(songmid, qId, targetQuality)
+                        val hit = fetchVkeysTier(songmid, exactTier, targetQuality)
+                        channel.trySend(hit?.let { RankedCandidate(it, 2) })
+                    },
+                )
+                jobs.add(
+                    launch {
+                        val hit = fetchVkeysAutoBest(songmid, targetQuality)
+                        val rank = if (hit != null && hit.quality.level >= targetQuality.level) 2 else 1
                         channel.trySend(hit?.let { RankedCandidate(it, rank) })
                     },
                 )
+            } else {
+                val primaryTiers = buildPrimaryVkeysTiers(tiers)
+                primaryTiers.forEachIndexed { idx, qId ->
+                    val rank = if (idx == 0) 2 else 1
+                    jobs.add(
+                        launch {
+                            val hit = fetchVkeysTier(songmid, qId, targetQuality)
+                            channel.trySend(hit?.let { RankedCandidate(it, rank) })
+                        },
+                    )
+                }
             }
         }
         if (canUseTang) {
             jobs.add(
                 launch {
                     val hit = resolveWithTang(songmid, targetQuality)
-                    val rank = if (hit != null && hit.quality.level >= targetQuality.level) 2 else 1
-                    channel.trySend(hit?.let { RankedCandidate(it, rank) })
+                    // tang 作为辅助兜底源固定 rank=1，确保同档位时主源 vkeys 始终优先胜出
+                    channel.trySend(hit?.let { RankedCandidate(it, 1) })
                 },
             )
         }
@@ -234,12 +304,30 @@ class QqMusicLinkResolver private constructor(
         targetQuality: AudioQuality,
     ): StreamResult? {
         val url = "$VKEYS_ENDPOINT?mid=$songmid&quality=$qualityId"
+        return fetchVkeysUrl(url = url, songmid = songmid, tagQuality = qualityId.toString(), targetQuality = targetQuality)
+    }
+
+    /** 不传 quality 参数，由 vkeys 服务端直接返回本曲最高有效可播档位（实测单次 ~450ms 且自动跳过 0kbps 空档）。 */
+    private suspend fun fetchVkeysAutoBest(
+        songmid: String,
+        targetQuality: AudioQuality,
+    ): StreamResult? {
+        val url = "$VKEYS_ENDPOINT?mid=$songmid"
+        return fetchVkeysUrl(url = url, songmid = songmid, tagQuality = "auto", targetQuality = targetQuality)
+    }
+
+    private suspend fun fetchVkeysUrl(
+        url: String,
+        songmid: String,
+        tagQuality: String,
+        targetQuality: AudioQuality,
+    ): StreamResult? {
         val json = try {
-            fetchJson(url)
+            fetchJson(url, httpClient = client)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "vkeys 请求失败 quality=$qualityId: ${e.message}")
+            Log.w(TAG, "vkeys 请求失败 quality=$tagQuality: ${e.message}")
             vkeysBreaker.recordFailure()
             return null
         }
@@ -249,17 +337,27 @@ class QqMusicLinkResolver private constructor(
         }
         vkeysBreaker.recordSuccess()
         if (json.optInt("code", -1) != 0) return null
-        val link = json.optJSONObject("data")?.optString("url").orEmpty()
+        val data = json.optJSONObject("data") ?: return null
+        if (isZeroQualityPayload(data)) {
+            Log.d(TAG, "vkeys 过滤 0kbps 假直链 songmid=$songmid quality=$tagQuality")
+            return null
+        }
+        val link = data.optString("url").orEmpty()
         if (link.startsWith("http")) {
-            Log.i(TAG, "vkeys 解析成功 songmid=$songmid quality=$qualityId")
-            return StreamResult(link, AudioQuality.fromStreamUrl(link) ?: targetQuality)
+            val resolvedQuality = AudioQuality.fromStreamUrl(link) ?: targetQuality
+            if (!resolvedQuality.playable || resolvedQuality.encrypted || resolvedQuality == AudioQuality.ATMOS_71) {
+                Log.d(TAG, "vkeys 跳过不可直解/多声道档位 songmid=$songmid quality=$tagQuality resolved=$resolvedQuality")
+                return null
+            }
+            Log.i(TAG, "vkeys 解析成功 songmid=$songmid quality=$tagQuality")
+            return StreamResult(link, resolvedQuality)
         }
         return null
     }
 
     private suspend fun resolveWithTang(songmid: String, targetQuality: AudioQuality): StreamResult? {
         val json = try {
-            fetchJson("$TANG_ENDPOINT?mid=$songmid")
+            fetchJson("$TANG_ENDPOINT?mid=$songmid", httpClient = tangClient)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -275,21 +373,25 @@ class QqMusicLinkResolver private constructor(
         for (field in tangFieldWaterfall(targetQuality)) {
             val link = json.optString(field).orEmpty()
             if (link.startsWith("http")) {
+                val resolvedQuality = AudioQuality.fromStreamUrl(link) ?: targetQuality
+                if (!resolvedQuality.playable || resolvedQuality.encrypted || resolvedQuality == AudioQuality.ATMOS_71) {
+                    continue
+                }
                 Log.i(TAG, "tang 解析成功 songmid=$songmid field=$field")
-                return StreamResult(link, AudioQuality.fromStreamUrl(link) ?: targetQuality)
+                return StreamResult(link, resolvedQuality)
             }
         }
         return null
     }
 
-    private suspend fun fetchJson(url: String): JSONObject? {
+    private suspend fun fetchJson(url: String, httpClient: OkHttpClient = client): JSONObject? {
         jsonFetcherOverride?.let { return it(url) }
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", USER_AGENT)
             .get()
             .build()
-        val call = client.newCall(request)
+        val call = httpClient.newCall(request)
         return suspendCancellableCoroutine { cont ->
             cont.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {

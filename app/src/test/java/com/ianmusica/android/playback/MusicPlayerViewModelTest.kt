@@ -83,6 +83,8 @@ class MusicPlayerViewModelTest {
         every { appPreferences.audioQualityStateFlow } returns MutableStateFlow("无损")
         every { appPreferences.bgDriftSpeedFlow } returns flowOf(1f)
         every { appPreferences.bgColorIntensityFlow } returns flowOf(1f)
+        every { appPreferences.playerVolumeFlow } returns flowOf(1f)
+        every { appPreferences.playerVolumeStateFlow } returns MutableStateFlow(1f)
         radioModeState.value = false
         every { appPreferences.radioModeStateFlow } returns radioModeState
 
@@ -503,5 +505,56 @@ class MusicPlayerViewModelTest {
         assertEquals(6, queueManager.playlist.value.size)
         val appendedIds = queueManager.playlist.value.takeLast(3).map { it.songmid }.toSet()
         assertEquals(setOf("fm1", "rad1", "rad2"), appendedIds)
+    }
+
+    @Test
+    fun `切歌时歌词 L1 缓存同步命中且 currentSongmid 切换时不会卡在 lyricsLoading`() = runTest(testDispatcher) {
+        val sampleLines = listOf(
+            com.ianmusica.android.domain.LyricLine(timeMs = 1000L, text = "第一句歌词"),
+        )
+        coEvery { lyricsLoader.loadFor("mid_fast") } returns sampleLines
+        setPlaylist(
+            listOf(
+                PlaylistItem(songmid = "mid_prev", title = "Prev", artist = "A", albumUrl = ""),
+                PlaylistItem(songmid = "mid_fast", title = "Fast", artist = "B", albumUrl = ""),
+            ),
+            0,
+        )
+        setUiState(
+            viewModel.uiState.value.copy(
+                currentSongmid = "mid_prev",
+                lyrics = emptyList(),
+                lyricsLoading = false,
+            ),
+        )
+        // 模拟切歌到 mid_fast：触发响应式兜底加载并校验 lyricsLoading 必须归位 false
+        setUiState(
+            viewModel.uiState.value.copy(
+                currentSongmid = "mid_fast",
+                lyrics = emptyList(),
+                lyricsLoading = false,
+            ),
+        )
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertEquals("mid_fast", state.currentSongmid)
+        org.junit.Assert.assertFalse("歌词加载完成后绝不能卡在 lyricsLoading=true", state.lyricsLoading)
+        assertEquals(sampleLines, state.lyrics)
+    }
+
+    @Test
+    fun `应用内独立音量调节按人耳曲线写入播放器增益且仅在结束时落盘`() = runTest(testDispatcher) {
+        viewModel.setAppVolume(0.5f, persist = false)
+        assertEquals(0.5f, viewModel.appVolumeFlow.value, 1e-4f)
+        val expectedHalfGain = AppPreferences.appVolumeToGain(0.5f)
+        verify { mediaController.volume = expectedHalfGain }
+        io.mockk.coVerify(exactly = 0) { appPreferences.savePlayerVolume(any()) }
+
+        viewModel.setAppVolume(1.5f, persist = true)
+        advanceUntilIdle()
+        assertEquals(1f, viewModel.appVolumeFlow.value, 1e-4f)
+        verify { mediaController.volume = 1f }
+        io.mockk.coVerify(exactly = 1) { appPreferences.savePlayerVolume(1f) }
     }
 }
