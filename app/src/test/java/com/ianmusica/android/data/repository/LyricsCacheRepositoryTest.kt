@@ -11,6 +11,8 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
 import io.mockk.slot
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -174,5 +176,33 @@ class LyricsCacheRepositoryTest {
         assertEquals(healed, result)
         coVerify(exactly = 1) { lyricsProtocol.getLyrics(songmid) }
         coVerify(exactly = 1) { dao.insertLyric(any()) }
+    }
+
+    @Test
+    fun `getLyrics - Single-Flight 首位调用方被取消时绝不毒化或中断后续等待者`() = runTest {
+        val dao = mockk<MusicDao>(relaxed = true)
+        val lyricsProtocol = mockk<LyricsProtocol>(relaxed = true)
+        val repo = LyricsCacheRepository(dao, lyricsProtocol, this)
+
+        val songmid = "first_song_race"
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val expected = listOf(LyricLine(timeMs = 500L, text = "首曲第一句"))
+        coEvery { dao.getLyric(songmid) } returns null
+        coEvery { lyricsProtocol.getLyrics(songmid) } coAnswers {
+            gate.await()
+            expected
+        }
+
+        val caller1 = launch { repo.getLyrics(songmid) }
+        val caller2 = async { repo.getLyrics(songmid) }
+        testScheduler.runCurrent()
+
+        // 模拟首曲 onMediaItemTransition 取消首位调用方
+        caller1.cancel()
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(expected, caller2.await())
+        coVerify(exactly = 1) { lyricsProtocol.getLyrics(songmid) }
     }
 }

@@ -557,4 +557,40 @@ class MusicPlayerViewModelTest {
         verify { mediaController.volume = 1f }
         io.mockk.coVerify(exactly = 1) { appPreferences.savePlayerVolume(1f) }
     }
+
+    @Test
+    fun `冷启动首曲重复触发同曲目 transition 时不自杀取消且完整显示歌词`() = runTest(testDispatcher) {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val expectedLyrics = listOf(
+            com.ianmusica.android.domain.LyricLine(timeMs = 1000L, text = "冷启动首曲歌词"),
+        )
+        coEvery { lyricsLoader.loadFor("first_song") } coAnswers {
+            gate.await()
+            expectedLyrics
+        }
+        val item = PlaylistItem(songmid = "first_song", title = "首曲", artist = "歌手", albumUrl = "")
+        queueManager.setPlaylist(listOf(item))
+        every { mediaController.currentMediaItemIndex } returns 0
+
+        // 1. 模拟 onTimelineChanged 触发 currentSongmid 变化，启动首次歌词加载（挂起在网络 IO）
+        setUiState(viewModel.uiState.value.copy(currentSongmid = "first_song", lyrics = emptyList()))
+        runCurrent()
+
+        // 2. 紧接着触发 onMediaItemTransition（同曲目），旧实现会 cancel 任务1 并在 finally 清空歌词
+        val listenerField = MusicPlayerViewModel::class.java.getDeclaredField("playerListener")
+        listenerField.isAccessible = true
+        val listener = listenerField.get(viewModel) as androidx.media3.common.Player.Listener
+        listener.onMediaItemTransition(
+            androidx.media3.common.MediaItem.Builder().setMediaId("first_song").build(),
+            androidx.media3.common.Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED,
+        )
+        runCurrent()
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(expectedLyrics, viewModel.uiState.value.lyrics)
+        org.junit.Assert.assertFalse(viewModel.uiState.value.lyricsLoading)
+        io.mockk.coVerify(exactly = 1) { lyricsLoader.loadFor("first_song") }
+    }
 }

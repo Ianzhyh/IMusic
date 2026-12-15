@@ -100,34 +100,46 @@ class LyricsCacheRepository internal constructor(
 
     suspend fun getLyrics(songmid: String): List<LyricLine> {
         if (songmid.isBlank()) return emptyList()
-        ensureCacheVersionMigrated()
 
-        // 1. L1 内存命中（0 SQLite / 0 Gson）
-        val memHit = synchronized(memoryCache) { memoryCache[songmid] }
-        if (memHit != null) {
-            if (memHit.fetchedAt > 0 && System.currentTimeMillis() - memHit.fetchedAt > LYRICS_CACHE_TTL_MS) {
-                scope.launch { fetchAndCacheLyrics(songmid) }
+        // 1. L1 内存命中（已确认版本迁移完成时 0 SQLite / 0 Gson）
+        if (cacheMigrationChecked) {
+            val memHit = synchronized(memoryCache) { memoryCache[songmid] }
+            if (memHit != null) {
+                if (memHit.fetchedAt > 0 && System.currentTimeMillis() - memHit.fetchedAt > LYRICS_CACHE_TTL_MS) {
+                    scope.launch { fetchAndCacheLyrics(songmid) }
+                }
+                return memHit.lyrics
             }
-            return memHit.lyrics
         }
 
-        // 2. Single-Flight 并发去重（多消费者同取一首只查一次 Room/网络）
+        // 2. Single-Flight 并发去重（共享 IO 挂在应用级 scope 上执行，任意调用方取消只退出自身的 await()，
+        //    绝不中断或向同曲目其他等待者传播 CancellationException，彻底根治冷启动首曲竞态丢词）
         val newDeferred = CompletableDeferred<List<LyricLine>>()
         val existing = inFlight.putIfAbsent(songmid, newDeferred)
         if (existing != null) {
             return existing.await()
         }
 
-        return try {
-            val resolved = loadFromDiskOrNetwork(songmid)
-            newDeferred.complete(resolved)
-            resolved
-        } catch (t: Throwable) {
-            newDeferred.completeExceptionally(t)
-            throw t
-        } finally {
-            inFlight.remove(songmid, newDeferred)
+        scope.launch(Dispatchers.IO) {
+            try {
+                ensureCacheVersionMigrated()
+                val memHit = synchronized(memoryCache) { memoryCache[songmid] }
+                val resolved = if (memHit != null) {
+                    if (memHit.fetchedAt > 0 && System.currentTimeMillis() - memHit.fetchedAt > LYRICS_CACHE_TTL_MS) {
+                        scope.launch { fetchAndCacheLyrics(songmid) }
+                    }
+                    memHit.lyrics
+                } else {
+                    loadFromDiskOrNetwork(songmid)
+                }
+                newDeferred.complete(resolved)
+            } catch (t: Throwable) {
+                newDeferred.completeExceptionally(t)
+            } finally {
+                inFlight.remove(songmid, newDeferred)
+            }
         }
+        return newDeferred.await()
     }
 
     private suspend fun loadFromDiskOrNetwork(songmid: String): List<LyricLine> = withContext(Dispatchers.IO) {

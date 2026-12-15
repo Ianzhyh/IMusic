@@ -671,14 +671,17 @@ class MusicPlayerViewModel @Inject constructor(
             }
             previousMediaItemIndex = currentIndex
 
-            // 若不是同曲目内部重试/降级替换，取消上一曲的在途恢复与歌词加载
+            // 若不是同曲目内部重试/降级替换，取消上一曲的在途恢复；歌词仅在曲目真正变化时取消，
+            // 避免首曲连续触发 onTimelineChanged / onMediaItemTransition / 卡片元数据刷新时自杀丢词
             val targetSongmid = currentItem?.songmid?.takeIf { it.isNotBlank() }
                 ?: mediaItem?.mediaId.orEmpty()
             if (!wasInternalRecovery || _uiState.value.currentSongmid != targetSongmid) {
                 retryDelayJob?.cancel()
                 reloadJob?.cancel()
                 qualityFallbackJob?.cancel()
-                lyricsLoadJob?.cancel()
+                if (targetSongmid != activeLyricsSongmid) {
+                    lyricsLoadJob?.cancel()
+                }
             }
 
             positionTracker.setPosition(0L)
@@ -689,7 +692,7 @@ class MusicPlayerViewModel @Inject constructor(
                 qualityFallbackFloorBySongmid.keys.retainAll(setOf(currentItem.songmid))
                 recordTrackPlayOnce(currentItem)
             }
-            loadLyricsFor(targetSongmid, forceReload = true)
+            loadLyricsFor(targetSongmid, forceReload = false)
             // Prefetch next song's lyrics into Room cache & preload next stream/head bytes
             prefetchNextLyrics()
             scheduleNextTrackPreload()
@@ -1160,13 +1163,17 @@ class MusicPlayerViewModel @Inject constructor(
         }
     }
 
+    private var lyricsLoadGeneration: Long = 0L
+
     /**
-     * 统一歌词加载入口（单通道防竞态 + `try/finally` 永不卡死 `lyricsLoading = true`）：
-     * - 校验 `activeLyricsSongmid` 而非可能尚未刷新的旧 `currentSongmid`，命中桌面歌词 L1 缓存时 0ms 落库到 UI；
+     * 统一歌词加载入口（单调代号防覆写 + 幂等去重 + `try/finally` 永不卡死 `lyricsLoading = true`）：
+     * - 校验单调代号 `gen == lyricsLoadGeneration` 且未取消，杜绝旧协程被取消时在 `finally` 误清空同曲目新任务歌词；
+     * - 同曲目已在加载或已有词且非强制刷新时直接复用，避免首曲重复 transition 自杀；
      * - 空 songmid 或本地无歌词曲目立刻落为 `lyricsLoading = false`。
      */
     private fun loadLyricsFor(songmid: String, forceReload: Boolean = false) {
         if (songmid.isBlank() || LocalTrackIds.isLocalTrackId(songmid)) {
+            lyricsLoadGeneration++
             lyricsLoadJob?.cancel()
             activeLyricsSongmid = songmid
             baseLyrics = emptyList()
@@ -1186,6 +1193,7 @@ class MusicPlayerViewModel @Inject constructor(
         ) {
             return
         }
+        val gen = ++lyricsLoadGeneration
         lyricsLoadJob?.cancel()
         activeLyricsSongmid = songmid
         _uiState.update {
@@ -1197,14 +1205,16 @@ class MusicPlayerViewModel @Inject constructor(
         }
         lyricsLoadJob = viewModelScope.launch {
             var loaded = emptyList<com.ianmusica.android.domain.LyricLine>()
+            var cancelled = false
             try {
                 loaded = lyricsLoader.loadFor(songmid)
             } catch (e: CancellationException) {
+                cancelled = true
                 throw e
             } catch (e: Exception) {
                 android.util.Log.w("MusicPlayerViewModel", "加载歌词异常: $songmid", e)
             } finally {
-                if (activeLyricsSongmid == songmid) {
+                if (!cancelled && gen == lyricsLoadGeneration && activeLyricsSongmid == songmid) {
                     baseLyrics = loaded
                     _uiState.update {
                         it.copy(
@@ -1216,7 +1226,7 @@ class MusicPlayerViewModel @Inject constructor(
                     }
                 }
             }
-            if (activeLyricsSongmid == songmid && loaded.isNotEmpty()) {
+            if (!cancelled && gen == lyricsLoadGeneration && activeLyricsSongmid == songmid && loaded.isNotEmpty()) {
                 loadMultiStyleTranslationsFor(songmid)
             }
         }
@@ -1267,11 +1277,13 @@ class MusicPlayerViewModel @Inject constructor(
         }
 
         queueManager.setPlaylist(playableItems)
+        val targetStartSongmid = playableItems[safeStartIndex].songmid
+        val sameAsCurrent = targetStartSongmid.isNotBlank() && targetStartSongmid == _uiState.value.currentSongmid
         _uiState.update {
             it.copy(
                 isBuffering = true,
                 playbackError = null,
-                lyrics = emptyList()
+                lyrics = if (sameAsCurrent) it.lyrics else emptyList(),
             )
         }
         coverPrefetcher.prefetch(playableItems, safeStartIndex)
@@ -1297,6 +1309,7 @@ class MusicPlayerViewModel @Inject constructor(
             player.playWhenReady = true
 
             updateState()
+            loadLyricsFor(targetStartSongmid, forceReload = false)
             recordTrackPlayOnce(playableItems[safeStartIndex])
             scheduleNextTrackPreload()
             maybePrefetchRadioAhead()
