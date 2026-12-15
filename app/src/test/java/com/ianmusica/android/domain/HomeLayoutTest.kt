@@ -431,4 +431,29 @@ class HomeLayoutTest {
         // 顺序保留
         assertEquals(base.modules.map { it.id }, preset.modules.map { it.id })
     }
+
+    @Test
+    fun `v2 布局无损升级到 v3 扩大默认数量并保留用户自定义数量`() {
+        val v2Json = """
+            {"version":2,"modules":[
+              {"id":"BANNER","visible":true,"count":6,"columns":1},
+              {"id":"RADAR","visible":true,"count":9,"columns":1},
+              {"id":"KNOWS_YOU","visible":true,"count":11,"columns":1},
+              {"id":"RECOMMEND_PLAYLIST","visible":true,"count":12,"columns":2},
+              {"id":"TOPLIST","visible":true,"count":6,"columns":2}
+            ]}
+        """.trimIndent()
+
+        val migrated = parseHomeLayout(v2Json)
+
+        assertTrue(migrated.toJson().contains("\"version\":3"))
+        assertEquals(30, HomeLayoutDefaults.MAX_ITEM_COUNT)
+        // 旧 v2 出厂默认值（BANNER=6 / RADAR=9 / RECOMMEND_PLAYLIST=12 / TOPLIST=6）应无损升级到 v3 默认值
+        assertEquals(10, migrated.configFor(HomeModuleId.BANNER)!!.itemCount)
+        assertEquals(18, migrated.configFor(HomeModuleId.RADAR)!!.itemCount)
+        assertEquals(15, migrated.configFor(HomeModuleId.RECOMMEND_PLAYLIST)!!.itemCount)
+        assertEquals(10, migrated.configFor(HomeModuleId.TOPLIST)!!.itemCount)
+        // 用户自定义的 11 首（非旧默认值）必须原样保留
+        assertEquals(11, migrated.configFor(HomeModuleId.KNOWS_YOU)!!.itemCount)
+    }
 }

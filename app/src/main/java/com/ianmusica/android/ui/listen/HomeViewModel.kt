@@ -1,5 +1,6 @@
 package com.ianmusica.android.ui.listen
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 
@@ -23,21 +24,32 @@ import kotlinx.coroutines.launch
 
 import com.ianmusica.android.domain.*
 
+@Immutable
 sealed interface HomeUiState {
     object Loading : HomeUiState
+    @Immutable
     data class Error(val message: String) : HomeUiState
+    @Immutable
     data class Success(
         val playlists: List<PlaylistPreview> = emptyList(),
+        /** 独立「编辑严选」真实歌单源（歌单广场第 2 页 + 官方精选标签，不与「推荐歌单」复用）。 */
+        val editorPicks: List<PlaylistPreview> = emptyList(),
+        /** 真实 QQ 音乐首页推荐流卡片（Android 通道 RecommendFeed 下发的场景/精选歌单卡）。 */
+        val heroFeedCards: List<HomeFeedCard> = emptyList(),
         val toplists: List<ToplistPreview> = emptyList(),
-        /** 懂你的新歌：巅峰榜·新歌（topId=27）。 */
+        /** 纯华语新歌（`type=1 内地` + `type=6 港台` 并行聚合，最多 30 首，绝不混入英文歌）。 */
         val newSongsCn: List<Song> = emptyList(),
-        /** 你的雷达：巅峰榜·飙升（topId=62），字面意义上的「正在往上冲」。 */
+        /** 懂你的新歌（在纯华语新歌中按用户红心/常听歌手加权前置排序）。 */
+        val personalizedNewSongs: List<Song> = emptyList(),
+        /** 欧美新歌（`type=2`，供顶部 Hero 分语种卡片使用）。 */
+        val westernNewSongs: List<Song> = emptyList(),
+        /** 私人雷达（带用户红心/常听种子按 `HasMore` 分页拉足 30 首，不足才用飙升榜兜底）。 */
         val risingSongs: List<Song> = emptyList(),
-        /** 横幅：热门（搜索"热门"）。 */
+        /** 每日 30 首（Android 猜你喜欢电台多轮凑足 30 首，不足才用热歌榜兜底）。 */
         val hotSongs: List<Song> = emptyList(),
-        /** 根据你常听的歌单推荐：由本地「自建歌单 + 最近播放」推算歌手再搜作品。 */
+        /** 根据你常听的歌单推荐（相似推荐 + 猜你喜欢 + 私人雷达，拉足 30 首）。 */
         val forYouSongs: List<Song> = emptyList(),
-        /** 新碟上架：把新歌榜的曲目按专辑聚合出来的真实专辑。 */
+        /** 新碟上架：真实 QQ 音乐新碟接口（不足时回退从华语新歌提取）。 */
         val newAlbums: List<AlbumPreview> = emptyList(),
         /**
          * 「常听」：账号云端真实听歌排行（周榜 ∪ 月榜，按 `listenCnt` 降序）；
@@ -51,13 +63,16 @@ sealed interface HomeUiState {
     ) : HomeUiState
 }
 
+@Immutable
 sealed interface CategorySearchState {
     object Idle : CategorySearchState
     object Loading : CategorySearchState
+    @Immutable
     data class Success(
         val songs: List<Song> = emptyList(),
         val playlists: List<PlaylistPreview> = emptyList(),
     ) : CategorySearchState
+    @Immutable
     data class Error(val message: String) : CategorySearchState
 }
 
@@ -221,57 +236,78 @@ class HomeViewModel @Inject constructor(
         try {
             // 使用 supervisorScope 避免单个请求失败导致 "Parent job is Cancelling" 连锁崩溃
             kotlinx.coroutines.supervisorScope {
-                // 100% 真实 QQ 音乐 API（个性化推荐流 / 猜你喜欢电台 / 私人雷达 / 推荐新歌 / 真实新碟 / 协同过滤相似推荐 / 巅峰榜），
-                // 彻底移除关键词 "热门" 假搜索兜底。
+                // 100% 真实 QQ 音乐 API：Android 通道 RecommendFeed / 独立编辑严选 / 猜你喜欢电台(30首) /
+                // 带种子 HasMore 分页私人雷达(30首) / 纯华语新歌(type=1 内地 + type=6 港台) / 欧美新歌(type=2) / 真实新碟 / 巅峰榜
                 val playlistsDeferred = async { safeSource("推荐歌单") { playlistProtocol.getRecommendPlaylists() } }
+                val editorPicksDeferred = async { safeSource("编辑严选") { playlistProtocol.getEditorPickPlaylists(24) } }
+                val heroFeedDeferred = async { safeSource("首页精选流") { playlistProtocol.getHomeRecommendFeed(maxPages = 2) } }
                 val toplistsDeferred = async { safeSource("排行榜") { playlistProtocol.getToplist() } }
-                val guessDeferred = async { safeSource("猜你喜欢电台") { playlistProtocol.getGuessYouLikeSongs(20) } }
-                val radarDeferred = async { safeSource("私人雷达") { loadRadarSongs() } }
-                val realNewSongsDeferred = async { safeSource("推荐新歌") { playlistProtocol.getRealNewSongs(5) } }
-                val realNewAlbumsDeferred = async { safeSource("真实新碟") { playlistProtocol.getRealNewAlbums(20) } }
-                val newSongsToplistDeferred = async { safeSource("新歌榜") { playlistProtocol.getNewSongs(NEW_SONG_TOPLIST_ID) } }
+                val guessDeferred = async { safeSource("猜你喜欢电台") { playlistProtocol.getGuessYouLikeSongs(DAILY_30_LIMIT) } }
+                val chineseNewSongsDeferred = async { safeSource("纯华语新歌") { playlistProtocol.getChineseNewSongs() } }
+                val westernNewSongsDeferred = async { safeSource("欧美新歌") { playlistProtocol.getRealNewSongs(2) } }
+                val realNewAlbumsDeferred = async { safeSource("真实新碟") { playlistProtocol.getRealNewAlbums(NEW_ALBUM_LIMIT) } }
+                val mainlandToplistDeferred = async { safeSource("内地榜") { playlistProtocol.getNewSongs(MAINLAND_TOPLIST_ID) } }
                 val risingToplistDeferred = async { safeSource("飙升榜") { playlistProtocol.getNewSongs(RISING_TOPLIST_ID) } }
                 val hotToplistDeferred = async { safeSource("热歌榜") { playlistProtocol.getNewSongs(HOT_SONG_TOPLIST_ID) } }
                 val similarForYouDeferred = async { safeSource("相似推荐") { loadSongsForYou() } }
                 val frequentDeferred = async { safeFrequent() }
+                val radarDeferred = async { safeSource("私人雷达") { loadRadarSongs() } }
 
                 val playlists = playlistsDeferred.await()
+                val rawEditorPicks = editorPicksDeferred.await()
+                val heroFeedCards = heroFeedDeferred.await()
                 val toplists = toplistsDeferred.await()
                 val guessSongs = guessDeferred.await()
-                val radarSongs = radarDeferred.await()
-                val realNewSongs = realNewSongsDeferred.await()
+                val chineseNewSongs = chineseNewSongsDeferred.await()
+                val westernNewSongs = westernNewSongsDeferred.await().take(DAILY_30_LIMIT)
                 val realNewAlbums = realNewAlbumsDeferred.await()
-                val newSongsToplist = newSongsToplistDeferred.await()
+                val mainlandToplist = mainlandToplistDeferred.await()
                 val risingToplist = risingToplistDeferred.await()
                 val hotToplist = hotToplistDeferred.await()
                 val similarForYou = similarForYouDeferred.await()
                 val frequent = frequentDeferred.await()
+                val radarSongs = radarDeferred.await()
 
-                val newSongsCn = realNewSongs.ifEmpty { newSongsToplist }
-                // 逐源补位而不是 ifEmpty 二选一：只要主源返回了 1 首，ifEmpty 就永不回退，
-                // 界面会长期只显示 3~5 首（相似推荐/雷达单次返回条数本来就少）。
+                // 纯华语新歌：仅使用 type=1(内地)+type=6(港台)，空时才回落内地榜(topId=5)，彻底杜绝英文歌混入
+                val newSongsCn = mergeSongs(
+                    minCount = DAILY_30_LIMIT,
+                    limit = DAILY_30_LIMIT,
+                    chineseNewSongs,
+                    mainlandToplist,
+                )
+                // 「懂你的新歌」：把用户红心/常听歌手的作品在纯华语新歌中置顶加权，打造差异化体验
+                val preferredArtists = buildPreferredArtistSet(frequent.songs)
+                val personalizedNewSongs = personalizeNewSongs(newSongsCn, preferredArtists)
+
+                // 「私人雷达」：真实雷达按 HasMore 拉足 30 首，不足才由飙升榜与内地榜补齐
                 val risingSongs = mergeSongs(
                     minCount = RADAR_MIN_COUNT,
                     limit = FOR_YOU_LIMIT,
                     radarSongs,
                     risingToplist,
-                    newSongsToplist,
+                    mainlandToplist,
                 )
+                // 「每日 30 首」：猜你喜欢电台拉满 30 首，不足由热歌榜补齐
                 val hotSongs = mergeSongs(
-                    minCount = FOR_YOU_FALLBACK_COUNT,
-                    limit = FOR_YOU_LIMIT,
+                    minCount = DAILY_30_LIMIT,
+                    limit = DAILY_30_LIMIT,
                     guessSongs,
                     hotToplist,
                     newSongsCn,
                 )
+                // 「根据你常听的歌单推荐」：相似推荐 + 猜你喜欢 + 私人雷达，拉足 30 首
                 val forYouSongs = mergeSongs(
-                    minCount = FOR_YOU_FALLBACK_COUNT,
+                    minCount = FOR_YOU_LIMIT,
                     limit = FOR_YOU_LIMIT,
                     similarForYou,
                     guessSongs,
                     radarSongs,
                     hotToplist,
                 )
+                // 独立「编辑严选」：剔除已出现在推荐歌单前 15 的重复歌单，确保两大板块内容独立
+                val primaryPlaylistIds = playlists.take(15).mapTo(HashSet()) { it.id }
+                val editorPicks = rawEditorPicks.filterNot { it.id in primaryPlaylistIds }
+                    .ifEmpty { rawEditorPicks }
                 val newAlbums = realNewAlbums.ifEmpty { buildNewAlbums(newSongsCn) }
 
                 // 全部为空说明网络/接口整体不可用，此时报错才有意义
@@ -286,8 +322,12 @@ class HomeViewModel @Inject constructor(
                     _uiState.update {
                         HomeUiState.Success(
                             playlists = playlists,
+                            editorPicks = editorPicks,
+                            heroFeedCards = heroFeedCards,
                             toplists = toplists,
                             newSongsCn = newSongsCn,
+                            personalizedNewSongs = personalizedNewSongs,
+                            westernNewSongs = westernNewSongs,
                             risingSongs = risingSongs,
                             hotSongs = hotSongs,
                             forYouSongs = forYouSongs,
@@ -323,35 +363,79 @@ class HomeViewModel @Inject constructor(
     ): List<Song> {
         val out = LinkedHashMap<String, Song>()
         for (source in sources) {
+            // 仅在切换到下一个兜底源之前检查是否已攒够 minCount：
+            // 主源本身若已有 30 首应完整保留至 limit，绝不在内层循环按 minCount 腰斩。
             if (out.size >= minCount) break
             for (song in source) {
                 if (song.id.isBlank()) continue
                 out.putIfAbsent(song.id, song)
-                if (out.size >= minCount) break
+                if (out.size >= limit) break
             }
         }
         return out.values.take(limit)
     }
 
     /**
-     * 私人雷达：单页 `GetRadarSong` 只回 3~5 首，逐页取到够 [RADAR_MIN_COUNT] 首为止（最多 [RADAR_MAX_PAGES] 页）。
-     *
-     * 之前只取第 1 页，于是「你的雷达」永远只显示 5 首。按页累加既不改协议，也不牺牲首屏
-     * ——第一页拿到就返回，只有不足时才补第二页。
+     * 私人雷达：从用户红心与最近播放中提取已知数字 songId 作为 `FavSongs` / `EntranceSongs` 种子，
+     * 依据服务端 `HasMore` 分页拉足 [RADAR_MIN_COUNT]（30 首），单源不足或无更多时平滑停止。
      */
     private suspend fun loadRadarSongs(): List<Song> {
+        val favSeedMids = runCatching {
+            musicRepository.favoriteSongsFlow.first().take(20).map { it.songmid }
+        }.getOrDefault(emptyList())
+        val recentSeedMids = runCatching {
+            musicRepository.recentSongsFlow.first().take(20).map { it.songmid }
+        }.getOrDefault(emptyList())
+        val favIds = playlistProtocol.getCachedSongNumericIds(favSeedMids, maxCount = 20)
+        val entranceIds = playlistProtocol.getCachedSongNumericIds(recentSeedMids, maxCount = 20)
+
         val out = LinkedHashMap<String, Song>()
         for (page in 1..RADAR_MAX_PAGES) {
-            val pageSongs = runCatching { playlistProtocol.getRadarSongs(page) }.getOrDefault(emptyList())
+            val pageResult = runCatching {
+                playlistProtocol.getRadarSongsPage(
+                    page = page,
+                    favSongIds = favIds,
+                    entranceSongIds = entranceIds,
+                )
+            }.getOrNull() ?: break
+            val pageSongs = pageResult.songs
             if (pageSongs.isEmpty()) break
             var added = 0
             for (song in pageSongs) {
                 if (song.id.isBlank()) continue
                 if (out.putIfAbsent(song.id, song) == null) added++
             }
-            if (out.size >= RADAR_MIN_COUNT || added == 0) break
+            if (out.size >= RADAR_MIN_COUNT || added == 0 || !pageResult.hasMore) break
         }
         return out.values.toList()
+    }
+
+    private suspend fun buildPreferredArtistSet(frequentSongs: List<Song>): Set<String> {
+        val artists = LinkedHashSet<String>()
+        frequentSongs.take(15).forEach { song ->
+            song.artist.split("/", "、", ",").forEach { part ->
+                part.trim().lowercase().takeIf { it.isNotEmpty() }?.let(artists::add)
+            }
+        }
+        runCatching { musicRepository.favoriteSongsFlow.first().take(20) }
+            .getOrDefault(emptyList())
+            .forEach { fav ->
+                fav.artist.split("/", "、", ",").forEach { part ->
+                    part.trim().lowercase().takeIf { it.isNotEmpty() }?.let(artists::add)
+                }
+            }
+        return artists
+    }
+
+    private fun personalizeNewSongs(newSongs: List<Song>, preferredArtists: Set<String>): List<Song> {
+        if (newSongs.size <= 3 || preferredArtists.isEmpty()) return newSongs
+        val matched = mutableListOf<Song>()
+        val others = mutableListOf<Song>()
+        for (song in newSongs) {
+            val hit = song.artist.split("/", "、", ",").any { it.trim().lowercase() in preferredArtists }
+            if (hit) matched += song else others += song
+        }
+        return if (matched.isNotEmpty()) matched + others else newSongs
     }
 
     /** 单个数据源失败或超时时返回空列表并记录，防止单个慢接口拖垮整个首页首屏渲染。 */
@@ -558,6 +642,8 @@ class HomeViewModel @Inject constructor(
          */
         const val NEW_SONG_TOPLIST_ID = 27
         const val HOT_SONG_TOPLIST_ID = 26
+        /** 巅峰榜·内地：作为纯华语新歌接口不可用时的华语兜底榜，避免全语种新歌榜混入外语歌。 */
+        const val MAINLAND_TOPLIST_ID = 5
 
         /** 巅峰榜·飙升：字面意义就是"正在往上冲"，作为「你的雷达」的回退源。 */
         const val RISING_TOPLIST_ID = 62
@@ -568,26 +654,29 @@ class HomeViewModel @Inject constructor(
         /** 画像最多读几个自建歌单（避免首页加载被大量本地 IO 拖慢）。 */
         const val PLAYLIST_SEED_LIMIT = 5
 
-        /** 「根据你常听」最多展示多少首（模块展示数量上限是 24）。 */
-        const val FOR_YOU_LIMIT = 24
+        /** 「每日 30 首」与各推荐曲目池的完整拉取上限（解除 9/12 首硬截断）。 */
+        const val DAILY_30_LIMIT = 30
 
-        /** 没有本地画像时退回热门内容的条数。 */
-        const val FOR_YOU_FALLBACK_COUNT = 9
+        /** 「根据你常听」数据池上限（完整 30 首，主页默认展示 18 首、播放入队 30 首）。 */
+        const val FOR_YOU_LIMIT = 30
 
-        /** 「你的雷达」至少凑够多少首（单源 `GetRadarSong` 只给 3~5 首，不足时用飙升榜补齐）。 */
-        const val RADAR_MIN_COUNT = 9
+        /** 没有本地画像时退回热门内容的保底条数。 */
+        const val FOR_YOU_FALLBACK_COUNT = 18
 
-        /** 雷达最多补拉几页（每页约 5 首，3 页足够覆盖模块最大展示量）。 */
-        const val RADAR_MAX_PAGES = 3
+        /** 「你的雷达」目标凑够 30 首（按 HasMore 分页累加，不足才用飙升榜补齐）。 */
+        const val RADAR_MIN_COUNT = 30
 
-        /** 「新碟上架」最多聚合多少张专辑（新歌榜一次给 30 首，够覆盖模块的展示数量上限）。 */
+        /** 雷达最多补拉页数（每页约 4~6 首，8 页稳定覆盖 30 首）。 */
+        const val RADAR_MAX_PAGES = 8
+
+        /** 「新碟上架」最多聚合多少张专辑。 */
         const val NEW_ALBUM_LIMIT = 30
 
-        /** 「常听」模块最多取多少首（模块展示上限 24，这里给足余量）。 */
-        const val FREQUENT_LIMIT = 24
+        /** 「常听」模块最多取多少首。 */
+        const val FREQUENT_LIMIT = 30
 
         /** 「常听」至少凑够多少首：云端周榜常只回 5 首，不足时用本地真实播放次数补齐。 */
-        const val FREQUENT_MIN_COUNT = 9
+        const val FREQUENT_MIN_COUNT = 12
     }
 
 }

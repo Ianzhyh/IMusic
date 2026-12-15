@@ -73,8 +73,18 @@ class HomeViewModelTest {
         toplists: List<ToplistPreview> = emptyList()
     ) {
         coEvery { playlistProtocol.getRecommendPlaylists() } returns playlists
+        coEvery { playlistProtocol.getEditorPickPlaylists(any()) } returns emptyList()
+        coEvery { playlistProtocol.getHomeRecommendFeed(any()) } returns emptyList()
         coEvery { playlistProtocol.getToplist() } returns toplists
         coEvery { playlistProtocol.getNewSongs(any()) } returns emptyList()
+        coEvery { playlistProtocol.getChineseNewSongs() } returns emptyList()
+        coEvery { playlistProtocol.getRealNewSongs(any()) } returns emptyList()
+        coEvery { playlistProtocol.getRealNewAlbums(any()) } returns emptyList()
+        coEvery { playlistProtocol.getGuessYouLikeSongs(any()) } returns emptyList()
+        coEvery { playlistProtocol.getSimilarSongs(any()) } returns emptyList()
+        coEvery { playlistProtocol.getRadarSongs(any()) } returns emptyList()
+        coEvery { playlistProtocol.getRadarSongsPage(any(), any(), any()) } returns com.ianmusica.android.domain.RadarPageResult(emptyList(), false)
+        coEvery { playlistProtocol.getCachedSongNumericIds(any()) } returns emptyList()
         coEvery { searchProtocol.search("热门") } returns emptyList()
     }
 
@@ -104,28 +114,36 @@ class HomeViewModelTest {
      * 而 `GetRadarSong` 单页只回 3~5 首，于是雷达永远停在 5 首。现在必须累计翻页 + 逐源补齐。
      */
     @Test
-    fun `雷达单页不足时翻页并用飙升榜补齐`() = runTest(testDispatcher) {
+    fun `雷达单页不足时按 HasMore 翻页并用飙升榜补满 30 首且无 9 首截断`() = runTest(testDispatcher) {
         stubRepoSuccess()
-        coEvery { playlistProtocol.getRadarSongs(1) } returns (1..5).map {
-            com.ianmusica.android.domain.Song(id = "radar$it", title = "雷达$it", artist = "A", albumUrl = "")
-        }
-        coEvery { playlistProtocol.getRadarSongs(2) } returns (6..9).map {
-            com.ianmusica.android.domain.Song(id = "radar$it", title = "雷达$it", artist = "A", albumUrl = "")
-        }
-        coEvery { playlistProtocol.getNewSongs(62) } returns listOf(
-            com.ianmusica.android.domain.Song(id = "top1", title = "飙升", artist = "B", albumUrl = "")
+        coEvery { playlistProtocol.getRadarSongsPage(1, any(), any()) } returns com.ianmusica.android.domain.RadarPageResult(
+            songs = (1..12).map {
+                com.ianmusica.android.domain.Song(id = "radar$it", title = "雷达$it", artist = "A", albumUrl = "")
+            },
+            hasMore = true,
         )
+        coEvery { playlistProtocol.getRadarSongsPage(2, any(), any()) } returns com.ianmusica.android.domain.RadarPageResult(
+            songs = (13..22).map {
+                com.ianmusica.android.domain.Song(id = "radar$it", title = "雷达$it", artist = "A", albumUrl = "")
+            },
+            hasMore = false,
+        )
+        coEvery { playlistProtocol.getNewSongs(62) } returns (1..15).map {
+            com.ianmusica.android.domain.Song(id = "top$it", title = "飙升$it", artist = "B", albumUrl = "")
+        }
 
         viewModel = newViewModel()
         advanceUntilIdle()
 
         val state = viewModel.uiState.value as HomeUiState.Success
         assertEquals(
-            "雷达必须翻页补齐到 RADAR_MIN_COUNT 以上，而不是停在 5 首",
+            "雷达必须翻页并由飙升榜补齐到 RADAR_MIN_COUNT(30) 首，彻底消除旧版 9 首截断",
             HomeViewModel.RADAR_MIN_COUNT,
             state.risingSongs.size,
         )
         assertEquals("radar1", state.risingSongs.first().id)
+        assertTrue(state.risingSongs.any { it.id == "radar22" })
+        assertTrue(state.risingSongs.any { it.id == "top1" })
     }
 
     /**
@@ -142,7 +160,7 @@ class HomeViewModelTest {
         coEvery { playlistProtocol.getSimilarSongs("seed1") } returns (1..5).map {
             com.ianmusica.android.domain.Song(id = "sim$it", title = "相似$it", artist = "A", albumUrl = "")
         }
-        coEvery { playlistProtocol.getGuessYouLikeSongs(any()) } returns (6..12).map {
+        coEvery { playlistProtocol.getGuessYouLikeSongs(any()) } returns (6..25).map {
             com.ianmusica.android.domain.Song(id = "guess$it", title = "猜你$it", artist = "C", albumUrl = "")
         }
 
@@ -196,7 +214,7 @@ class HomeViewModelTest {
     @Test
     fun `新碟上架按专辑聚合去重`() = runTest(testDispatcher) {
         stubRepoSuccess()
-        coEvery { playlistProtocol.getNewSongs(27) } returns listOf(
+        coEvery { playlistProtocol.getChineseNewSongs() } returns listOf(
             com.ianmusica.android.domain.Song(
                 id = "s1", title = "歌1", artist = "A", albumUrl = "cover1",
                 albumId = "alb1", albumName = "专辑一", albumUrlLarge = "cover1big"
@@ -289,14 +307,35 @@ class HomeViewModelTest {
      * 同时确认已经不再白白请求那份没人用的欧美榜（3）。
      */
     @Test
-    fun `首页只请求新歌榜且不再请求无人使用的欧美榜`() = runTest(testDispatcher) {
-        stubRepoSuccess()
+    fun `首页华语新歌严格走纯华语接口且编辑严选与官方精选流独立`() = runTest(testDispatcher) {
+        stubRepoSuccess(
+            playlists = listOf(PlaylistPreview("p1", "推荐歌单1", "c1")),
+        )
+        coEvery { playlistProtocol.getChineseNewSongs() } returns listOf(
+            com.ianmusica.android.domain.Song(id = "cn1", title = "晴天", artist = "周杰伦", albumUrl = "c1"),
+        )
+        coEvery { playlistProtocol.getEditorPickPlaylists(any()) } returns listOf(
+            PlaylistPreview("p1", "推荐歌单1", "c1"),
+            PlaylistPreview("ed1", "编辑严选独享", "c2"),
+        )
+        coEvery { playlistProtocol.getHomeRecommendFeed(any()) } returns listOf(
+            com.ianmusica.android.domain.HomeFeedCard(
+                id = "feed_pl_1",
+                title = "深夜车厢民谣",
+                subtitle = "官方编辑精选",
+                coverUrl = "https://img/feed.jpg",
+                playlistId = "998877",
+            ),
+        )
         viewModel = newViewModel()
         advanceUntilIdle()
 
-        coVerify(exactly = 1) { playlistProtocol.getNewSongs(27) }
-        coVerify(exactly = 0) { playlistProtocol.getNewSongs(5) }
-        coVerify(exactly = 0) { playlistProtocol.getNewSongs(3) }
+        coVerify(exactly = 1) { playlistProtocol.getChineseNewSongs() }
+        coVerify(exactly = 0) { playlistProtocol.getRealNewSongs(5) }
+        val state = viewModel.uiState.value as HomeUiState.Success
+        assertEquals(listOf("cn1"), state.newSongsCn.map { it.id })
+        assertEquals(listOf("ed1"), state.editorPicks.map { it.id })
+        assertEquals(listOf("998877"), state.heroFeedCards.map { it.playlistId })
     }
 
     @Test
@@ -327,9 +366,17 @@ class HomeViewModelTest {
 
     @Test
     fun `全部数据源都失败时状态由 Loading 转为 Error`() = runTest(testDispatcher) {
+        stubRepoSuccess()
         coEvery { playlistProtocol.getRecommendPlaylists() } throws RuntimeException("boom")
+        coEvery { playlistProtocol.getEditorPickPlaylists(any()) } throws RuntimeException("boom")
+        coEvery { playlistProtocol.getHomeRecommendFeed(any()) } throws RuntimeException("boom")
         coEvery { playlistProtocol.getToplist() } throws RuntimeException("boom")
         coEvery { playlistProtocol.getNewSongs(any()) } throws RuntimeException("boom")
+        coEvery { playlistProtocol.getChineseNewSongs() } throws RuntimeException("boom")
+        coEvery { playlistProtocol.getRealNewSongs(any()) } throws RuntimeException("boom")
+        coEvery { playlistProtocol.getRealNewAlbums(any()) } throws RuntimeException("boom")
+        coEvery { playlistProtocol.getGuessYouLikeSongs(any()) } throws RuntimeException("boom")
+        coEvery { playlistProtocol.getRadarSongsPage(any(), any(), any()) } throws RuntimeException("boom")
         coEvery { searchProtocol.search(any()) } throws RuntimeException("boom")
 
         viewModel = HomeViewModel(playlistProtocol, searchProtocol, appPreferences, musicRepository, accountRepository)
@@ -349,10 +396,9 @@ class HomeViewModelTest {
     @Test
     fun `单个数据源失败时首页降级而不是报错`() = runTest(testDispatcher) {
         val playlists = listOf(PlaylistPreview("p1", "每日推荐", "cover"))
-        coEvery { playlistProtocol.getRecommendPlaylists() } returns playlists
-        coEvery { playlistProtocol.getToplist() } returns emptyList()
-        coEvery { playlistProtocol.getNewSongs(any()) } returns emptyList()
-        // 搜索接口挂掉（模拟上游 500）
+        stubRepoSuccess(playlists = playlists)
+        // 搜索接口与猜你喜欢挂掉（模拟上游 500）
+        coEvery { playlistProtocol.getGuessYouLikeSongs(any()) } throws RuntimeException("HTTP 500")
         coEvery { searchProtocol.search(any()) } throws RuntimeException("HTTP 500")
 
         viewModel = HomeViewModel(playlistProtocol, searchProtocol, appPreferences, musicRepository, accountRepository)

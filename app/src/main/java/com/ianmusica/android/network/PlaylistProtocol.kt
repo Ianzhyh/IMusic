@@ -4,9 +4,11 @@ import android.util.Log
 import com.ianmusica.android.data.AppPreferences
 import com.ianmusica.android.domain.AlbumPreview
 import com.ianmusica.android.domain.DiscoverCategory
+import com.ianmusica.android.domain.HomeFeedCard
 import com.ianmusica.android.domain.PlaylistDetailResult
 import com.ianmusica.android.domain.PlaylistPreview
 import com.ianmusica.android.domain.PlaylistRepository
+import com.ianmusica.android.domain.RadarPageResult
 import com.ianmusica.android.domain.Song
 import com.ianmusica.android.domain.ToplistPreview
 import kotlinx.coroutines.CancellationException
@@ -196,68 +198,143 @@ class PlaylistProtocol @Inject constructor(
         emptyList()
     }
 
-    /** 个性化首页推荐流（music.recommend.RecommendFeed.get_recommend_feed）。 */
-    private suspend fun fetchRecommendFeedPlaylists(): List<PlaylistPreview> {
-        val dataJson = JSONObject().apply {
-            put("comm", jsonParser.buildCommJson())
-            put("req_1", JSONObject().apply {
-                put("module", "music.recommend.RecommendFeed")
-                put("method", "get_recommend_feed")
-                put("param", JSONObject().apply {
-                    put("direction", 0)
-                    put("page", 1)
-                    put("s_num", 0)
-                    put("v_cache", JSONArray())
+    /**
+     * 真实个性化首页推荐流（`music.recommend.RecommendFeed.get_recommend_feed`）：
+     * 优先走 Android 通道（`ct=11`）并按 `direction=1 / page+1 / s_num / v_cache` 支持翻页续拉，
+     * 完整提取官方楼层中的精选歌单/主题场景卡片供顶部 Hero 与推荐歌单使用。
+     */
+    override suspend fun getHomeRecommendFeed(maxPages: Int): List<HomeFeedCard> = withContext(Dispatchers.IO) {
+        val pages = maxPages.coerceIn(1, 3)
+        val androidCards = fetchRecommendFeedPages(useAndroidComm = true, maxPages = pages)
+        if (androidCards.isNotEmpty()) return@withContext androidCards
+        fetchRecommendFeedPages(useAndroidComm = false, maxPages = 1)
+    }
+
+    private suspend fun fetchRecommendFeedPages(
+        useAndroidComm: Boolean,
+        maxPages: Int,
+    ): List<HomeFeedCard> {
+        val seenCardIds = LinkedHashSet<String>()
+        val seenShelfIds = LinkedHashSet<String>()
+        val cardsOut = ArrayList<HomeFeedCard>()
+        var sNum = 0
+
+        for (page in 1..maxPages) {
+            val dataJson = JSONObject().apply {
+                put("comm", if (useAndroidComm) jsonParser.buildAndroidCommJson() else jsonParser.buildCommJson())
+                put("req_1", JSONObject().apply {
+                    put("module", "music.recommend.RecommendFeed")
+                    put("method", "get_recommend_feed")
+                    put("param", JSONObject().apply {
+                        put("direction", if (page == 1) 0 else 1)
+                        put("page", page)
+                        put("s_num", sNum)
+                        put("v_cache", JSONArray().apply { seenShelfIds.forEach { put(it) } })
+                    })
                 })
-            })
-        }
-        val jsonObj = postMusicu(dataJson)
-        val playlists = mutableListOf<PlaylistPreview>()
-        val reqData = jsonObj.optJSONObject("req_1")?.optJSONObject("data") ?: return emptyList()
-        val shelves = reqData.optJSONArray("v_shelf") ?: return emptyList()
-        for (i in 0 until shelves.length()) {
-            val shelf = shelves.optJSONObject(i) ?: continue
-            val niches = shelf.optJSONArray("v_niche") ?: continue
-            for (j in 0 until niches.length()) {
-                val niche = niches.optJSONObject(j) ?: continue
-                val cards = niche.optJSONArray("v_card") ?: continue
-                for (k in 0 until cards.length()) {
-                    val card = cards.optJSONObject(k) ?: continue
-                    val cardType = card.optInt("type", -1)
-                    val jumpType = card.optInt("jumptype", -1)
-                    // 歌单卡：type=500 或 jumptype=10014
-                    if (cardType != 500 && jumpType != 10014) continue
-                    val dissId = card.optString("id", "").takeIf { it.all(Char::isDigit) && it.isNotEmpty() } ?: continue
-                    val cover = card.optString("cover", "").ifEmpty { card.optString("pic", "") }
-                        .replace("http://", "https://")
-                    if (cover.isEmpty()) continue
-                    playlists.add(
-                        RecommendPlaylist(
-                            dissId = dissId,
-                            dissName = card.optString("title", ""),
-                            imgUrl = cover,
-                            listenNum = card.optInt("cnt", 0),
-                            creator = PlaylistCreator(
-                                name = card.optJSONObject("miscellany")?.optString("rcmdtemplate", "") ?: ""
-                            )
-                        ).toDomainModel()
-                    )
+            }
+            val jsonObj = try {
+                postMusicu(dataJson)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("PlaylistProtocol", "getHomeRecommendFeed page=$page android=$useAndroidComm failed", e)
+                break
+            }
+            val reqData = jsonObj.optJSONObject("req_1")?.optJSONObject("data") ?: break
+            val shelves = reqData.optJSONArray("v_shelf") ?: break
+            if (shelves.length() == 0) break
+
+            sNum += shelves.length()
+            var addedThisPage = 0
+            for (i in 0 until shelves.length()) {
+                val shelf = shelves.optJSONObject(i) ?: continue
+                val shelfId = shelf.optString("id", "").ifBlank { shelf.optInt("id", 0).takeIf { it > 0 }?.toString().orEmpty() }
+                if (shelfId.isNotEmpty()) seenShelfIds += shelfId
+                val shelfTitle = shelf.optString("title_content", "").trim()
+                val niches = shelf.optJSONArray("v_niche") ?: continue
+                for (j in 0 until niches.length()) {
+                    val niche = niches.optJSONObject(j) ?: continue
+                    val nicheTitle = niche.optString("title_content", "").trim()
+                    val cards = niche.optJSONArray("v_card") ?: continue
+                    for (k in 0 until cards.length()) {
+                        val card = cards.optJSONObject(k) ?: continue
+                        val cardType = card.optInt("type", -1)
+                        val jumpType = card.optInt("jumptype", -1)
+                        // 仅接收可稳定跳转到歌单详情的歌单/场景精选卡（type=500 或 jumptype=10014）
+                        if (cardType != 500 && jumpType != 10014) continue
+                        val dissId = card.optString("id", "").trim()
+                            .takeIf { it.isNotEmpty() && it.all(Char::isDigit) } ?: continue
+                        val title = card.optString("title", "").trim()
+                        if (title.isEmpty()) continue
+                        val rawCover = card.optString("cover", "").ifEmpty { card.optString("pic", "") }
+                            .replace("http://", "https://")
+                        if (rawCover.isEmpty()) continue
+                        if (!seenCardIds.add(dissId)) continue
+
+                        val cover = QqCoverUrlUtils.upgradeCoverUrl(rawCover, 800)
+                        val misc = card.optJSONObject("miscellany")
+                        val rcmdLabel = misc?.optString("rcmdtemplate", "").orEmpty().trim()
+                        val subTitle = card.optString("sub_title", "").trim()
+                            .ifEmpty { rcmdLabel }
+                            .ifEmpty { nicheTitle }
+                        val badge = rcmdLabel.ifEmpty { shelfTitle }.take(12)
+                        cardsOut.add(
+                            HomeFeedCard(
+                                id = "feed_$dissId",
+                                title = title,
+                                subtitle = subTitle,
+                                badge = badge,
+                                coverUrl = cover,
+                                playlistId = dissId,
+                                playCount = card.optLong("cnt", 0L),
+                                shelfTitle = shelfTitle,
+                            ),
+                        )
+                        addedThisPage++
+                    }
                 }
             }
+            if (cardsOut.size >= 18 || addedThisPage == 0) break
         }
-        return playlists
+        return cardsOut
+    }
+
+    /** 个性化首页推荐流歌单（复用 Android 通道分页 RecommendFeed）。 */
+    private suspend fun fetchRecommendFeedPlaylists(): List<PlaylistPreview> =
+        getHomeRecommendFeed(maxPages = 2).map { card ->
+            PlaylistPreview(
+                id = card.playlistId,
+                title = card.title,
+                coverUrl = card.coverUrl,
+                playCount = card.playCount,
+            )
+        }
+
+    /** 独立「编辑严选」真实歌单源：歌单广场第 2 页偏移 + 官方精选标签补齐，与推荐歌单互不切片复用。 */
+    override suspend fun getEditorPickPlaylists(limit: Int): List<PlaylistPreview> = withContext(Dispatchers.IO) {
+        val target = limit.coerceIn(10, 30)
+        val (page2, officialTag) = coroutineScope {
+            val a = async { safePlaylists("EditorSquareP2") { fetchPlaylistSquareFeed(from = 30, size = target) } }
+            val b = async { safePlaylists("EditorOfficialTag") { fetchPlaylistSquareByTag(3317, target) } }
+            Pair(a.await(), b.await())
+        }
+        val merged = (page2 + officialTag).distinctBy { it.id }
+        if (merged.size >= 10) return@withContext merged.take(target)
+        val classicTag = safePlaylists("EditorClassicTag") { fetchPlaylistSquareByTag(71, target) }
+        (merged + classicTag).distinctBy { it.id }.take(target)
     }
 
     /** 歌单广场官方推荐流（music.playlist.PlaylistSquare.GetRecommendFeed）。 */
-    private suspend fun fetchPlaylistSquareFeed(): List<PlaylistPreview> {
+    private suspend fun fetchPlaylistSquareFeed(from: Int = 0, size: Int = 30): List<PlaylistPreview> {
         val dataJson = JSONObject().apply {
             put("comm", jsonParser.buildCommJson())
             put("req_1", JSONObject().apply {
                 put("module", "music.playlist.PlaylistSquare")
                 put("method", "GetRecommendFeed")
                 put("param", JSONObject().apply {
-                    put("From", 0)
-                    put("Size", 30)
+                    put("From", from)
+                    put("Size", size)
                 })
             })
         }
@@ -396,75 +473,120 @@ class PlaylistProtocol @Inject constructor(
         }
     }
 
-    /** 真实个性化「猜你喜欢 / 私人漫游电台」（music.radioProxy.MbTrackRadioSvr.get_radio_track, id=99）。 */
+    /**
+     * 真实个性化「猜你喜欢 / 私人漫游电台」（`music.radioProxy.MbTrackRadioSvr.get_radio_track`, id=99）。
+     * 统一使用 Android 通道（`ct=11`）：对照 `QQMusicApi` 实测，Android 通道匿名与登录态均可用；
+     * 若单次下发条数少于目标数（常见 5~10 首/批），自动带入已获 `song_ids` 补拉最多 3 轮凑足 30 首。
+     */
     override suspend fun getGuessYouLikeSongs(count: Int): List<Song> = withContext(Dispatchers.IO) {
+        val target = count.coerceIn(5, 30)
+        val collected = LinkedHashMap<String, Song>()
+        val seenNumericIds = LinkedHashSet<Long>()
+        val maxRounds = 4
         try {
-            val comm = if (jsonParser.isLoggedIn()) jsonParser.buildAndroidCommJson() else jsonParser.buildCommJson()
-            val dataJson = JSONObject().apply {
-                put("comm", comm)
-                put("req_1", JSONObject().apply {
-                    put("module", "music.radioProxy.MbTrackRadioSvr")
-                    put("method", "get_radio_track")
-                    put("param", JSONObject().apply {
-                        put("id", 99)
-                        put("num", count.coerceIn(5, 30))
-                        put("from", 0)
-                        put("scene", 0)
-                        put("song_ids", JSONArray())
+            for (round in 0 until maxRounds) {
+                val remaining = (target - collected.size).coerceAtLeast(5)
+                val dataJson = JSONObject().apply {
+                    put("comm", jsonParser.buildAndroidCommJson())
+                    put("req_1", JSONObject().apply {
+                        put("module", "music.radioProxy.MbTrackRadioSvr")
+                        put("method", "get_radio_track")
+                        put("param", JSONObject().apply {
+                            put("id", 99)
+                            put("num", remaining.coerceIn(5, 30))
+                            put("from", 0)
+                            put("scene", 0)
+                            put("song_ids", JSONArray().apply { seenNumericIds.take(30).forEach { put(it) } })
+                        })
                     })
-                })
-            }
-            val root = postMusicu(dataJson)
-            val data = root.optJSONObject("req_1")?.optJSONObject("data")
-            val tracks = data?.optJSONArray("tracks") ?: data?.optJSONArray("songlist")
-            if (tracks != null && tracks.length() > 0) {
-                val result = mutableListOf<Song>()
+                }
+                val root = postMusicu(dataJson)
+                val data = root.optJSONObject("req_1")?.optJSONObject("data")
+                val tracks = data?.optJSONArray("tracks") ?: data?.optJSONArray("songlist")
+                if (tracks == null || tracks.length() == 0) break
+                var added = 0
                 for (i in 0 until tracks.length()) {
                     val obj = tracks.optJSONObject(i) ?: continue
-                    jsonParser.parseSongObject(obj)?.let(result::add)
+                    val numericId = obj.optLong("id", 0L)
+                    if (numericId > 0L) seenNumericIds += numericId
+                    val song = jsonParser.parseSongObject(obj) ?: continue
+                    if (song.id.isNotBlank() && collected.putIfAbsent(song.id, song) == null) {
+                        added++
+                    }
                 }
-                if (result.isNotEmpty()) return@withContext result
+                if (collected.size >= target || added == 0) break
             }
+            if (collected.isNotEmpty()) return@withContext collected.values.take(target)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w("PlaylistProtocol", "getGuessYouLikeSongs error", e)
         }
-        // 未登录或电台通道受限时使用真实私人雷达第 2 页
+        // 电台通道受限时回退真实私人雷达第 2 页
         getRadarSongs(page = 2)
     }
 
-    /** 真实「私人雷达」推荐曲目（music.recommend.TrackRelationServer.GetRadarSong，解析 VecSongs[].Track）。 */
-    override suspend fun getRadarSongs(page: Int): List<Song> = withContext(Dispatchers.IO) {
+    /** 真实「私人雷达」推荐曲目（兼容既有单页签名，内部委托带 `HasMore` 的 Android 分页实现）。 */
+    override suspend fun getRadarSongs(page: Int): List<Song> =
+        getRadarSongsPage(page = page).songs
+
+    /**
+     * 真实「私人雷达」分页接口（`music.recommend.TrackRelationServer.GetRadarSong`）：
+     * 使用 Android 通道（`ct=11`）并透传用户红心/常听数字 `songId` 种子与服务端 `HasMore` 标记。
+     */
+    override suspend fun getRadarSongsPage(
+        page: Int,
+        favSongIds: List<Long>,
+        entranceSongIds: List<Long>,
+    ): RadarPageResult = withContext(Dispatchers.IO) {
         try {
             val dataJson = JSONObject().apply {
-                put("comm", jsonParser.buildCommJson())
+                put("comm", jsonParser.buildAndroidCommJson())
                 put("req_1", JSONObject().apply {
                     put("module", "music.recommend.TrackRelationServer")
                     put("method", "GetRadarSong")
                     put("param", JSONObject().apply {
                         put("Page", page)
                         put("ReqType", 0)
-                        put("FavSongs", JSONArray())
-                        put("EntranceSongs", JSONArray())
+                        put("FavSongs", JSONArray().apply { favSongIds.take(20).forEach { put(it) } })
+                        put("EntranceSongs", JSONArray().apply { entranceSongIds.take(20).forEach { put(it) } })
                     })
                 })
             }
             val root = postMusicu(dataJson)
-            val data = root.optJSONObject("req_1")?.optJSONObject("data") ?: return@withContext emptyList()
+            val data = root.optJSONObject("req_1")?.optJSONObject("data")
+                ?: return@withContext RadarPageResult(emptyList(), hasMore = false)
             val tracks = data.optJSONArray("VecSongs")
                 ?: data.optJSONArray("Tracks")
                 ?: data.optJSONArray("tracks")
-                ?: return@withContext emptyList()
+                ?: return@withContext RadarPageResult(emptyList(), hasMore = false)
             val result = mutableListOf<Song>()
             for (i in 0 until tracks.length()) {
                 val item = tracks.optJSONObject(i) ?: continue
                 val trackObj = item.optJSONObject("Track") ?: item.optJSONObject("track") ?: item
                 jsonParser.parseSongObject(trackObj)?.let(result::add)
             }
-            result
+            val hasMore = data.optBoolean("HasMore", false) || data.optInt("HasMore", 0) == 1
+            RadarPageResult(songs = result, hasMore = hasMore)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Log.w("PlaylistProtocol", "getRadarSongs error", e)
-            emptyList()
+            Log.w("PlaylistProtocol", "getRadarSongsPage page=$page error", e)
+            RadarPageResult(emptyList(), hasMore = false)
         }
+    }
+
+    override fun getCachedSongNumericIds(songmids: List<String>, maxCount: Int): List<Long> {
+        if (songmids.isEmpty() || maxCount <= 0) return emptyList()
+        val out = LinkedHashSet<Long>(minOf(songmids.size, maxCount))
+        for (mid in songmids) {
+            val id = jsonParser.getCachedSongId(mid)
+            if (id != null && id > 0) {
+                out += id.toLong()
+                if (out.size >= maxCount) break
+            }
+        }
+        return out.toList()
     }
 
     /** 真实「新碟上架」（newalbum.NewAlbumServer.get_new_album_info）。 */
@@ -513,7 +635,7 @@ class PlaylistProtocol @Inject constructor(
         }
     }
 
-    /** 真实「最新推荐新歌」（newsong.NewSongServer.get_new_song_info）。 */
+    /** 真实「最新推荐新歌」（newsong.NewSongServer.get_new_song_info：1=内地, 2=欧美, 3=日本, 4=韩国, 5=最新, 6=港台）。 */
     override suspend fun getRealNewSongs(type: Int): List<Song> = withContext(Dispatchers.IO) {
         try {
             val dataJson = JSONObject().apply {
@@ -535,10 +657,33 @@ class PlaylistProtocol @Inject constructor(
                 jsonParser.parseSongObject(s)?.let(out::add)
             }
             out
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Log.w("PlaylistProtocol", "getRealNewSongs error", e)
+            Log.w("PlaylistProtocol", "getRealNewSongs type=$type error", e)
             emptyList()
         }
+    }
+
+    /**
+     * 纯华语新歌：并行拉取 `type=1`（内地）与 `type=6`（港台）并交错去重合并。
+     * 避免使用 `type=5`（全语种最新）导致「华语新歌」混入欧美/日韩歌曲。
+     */
+    override suspend fun getChineseNewSongs(): List<Song> = withContext(Dispatchers.IO) {
+        val (mainland, hktw) = coroutineScope {
+            val a = async { getRealNewSongs(1) }
+            val b = async { getRealNewSongs(6) }
+            Pair(a.await(), b.await())
+        }
+        if (mainland.isEmpty()) return@withContext hktw
+        if (hktw.isEmpty()) return@withContext mainland
+        val merged = LinkedHashMap<String, Song>(mainland.size + hktw.size)
+        val maxLen = maxOf(mainland.size, hktw.size)
+        for (i in 0 until maxLen) {
+            mainland.getOrNull(i)?.takeIf { it.id.isNotBlank() }?.let { merged.putIfAbsent(it.id, it) }
+            hktw.getOrNull(i)?.takeIf { it.id.isNotBlank() }?.let { merged.putIfAbsent(it.id, it) }
+        }
+        merged.values.toList()
     }
 
     /** 根据曲目 songmid 获取相似歌曲（music.recommend.TrackRelationServer.GetSimilarSongs）。 */

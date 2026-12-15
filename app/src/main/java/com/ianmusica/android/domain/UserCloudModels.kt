@@ -144,6 +144,26 @@ data class HomeFeedBundle(
     val dailySongs: List<Song> = emptyList(),
 )
 
+/** 真实 QQ 音乐首页推荐流卡片（来自 `RecommendFeed.get_recommend_feed` 的精选歌单/场景卡）。 */
+@Immutable
+data class HomeFeedCard(
+    val id: String,
+    val title: String,
+    val subtitle: String = "",
+    val badge: String = "",
+    val coverUrl: String,
+    val playlistId: String = "",
+    val playCount: Long = 0L,
+    val shelfTitle: String = "",
+)
+
+/** 单页私人雷达结果（透传服务端 `HasMore` 以便准确按页拉足目标曲目数）。 */
+@Immutable
+data class RadarPageResult(
+    val songs: List<Song>,
+    val hasMore: Boolean,
+)
+
 /** 发现页歌单分类（对应 QQ 音乐歌单广场真实 categoryId）。 */
 @Immutable
 data class DiscoverCategory(

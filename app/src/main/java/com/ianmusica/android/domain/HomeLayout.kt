@@ -75,8 +75,8 @@ enum class HomePreset { MINIMAL, DISCOVER, MINE }
 object HomeLayoutDefaults {
 
     const val MIN_ITEM_COUNT = 2
-    const val MAX_ITEM_COUNT = 24
-    const val DEFAULT_ITEM_COUNT = 8
+    const val MAX_ITEM_COUNT = 30
+    const val DEFAULT_ITEM_COUNT = 15
     const val MIN_COLUMNS = 1
     const val MAX_COLUMNS = 6
     const val DEFAULT_COLUMNS = 3
@@ -84,17 +84,32 @@ object HomeLayoutDefaults {
     const val MAX_RADIUS = 24
     const val DEFAULT_RADIUS = 12
 
-    /** 默认顺序即改造前写死的渲染顺序，保证升级后观感不变。 */
+    /** v2 出厂默认展示数量（供 v2 → v3 无损迁移识别“未被用户改动过的默认值”）。 */
+    private val V2_DEFAULT_COUNTS: Map<HomeModuleId, Int> = mapOf(
+        HomeModuleId.BANNER to 6,
+        HomeModuleId.FREQUENT to 9,
+        HomeModuleId.RECOMMEND_PLAYLIST to 12,
+        HomeModuleId.PLAYLIST_BASED to 9,
+        HomeModuleId.TOPLIST to 6,
+        HomeModuleId.KNOWS_YOU to 9,
+        HomeModuleId.EDITOR_PICKS to 9,
+        HomeModuleId.RADAR to 9,
+        HomeModuleId.NEW_RELEASES to 9,
+    )
+
+    internal fun v2DefaultCountOf(id: HomeModuleId): Int? = V2_DEFAULT_COUNTS[id]
+
+    /** 默认顺序即改造前写死的渲染顺序，v3 解除 9/12 首过小默认展示限制。 */
     fun modules(): List<HomeModuleConfig> = listOf(
-        HomeModuleConfig(HomeModuleId.BANNER, itemCount = 6, columns = 2),
-        HomeModuleConfig(HomeModuleId.FREQUENT, itemCount = 9, columns = 3),
-        HomeModuleConfig(HomeModuleId.RECOMMEND_PLAYLIST, itemCount = 12, columns = 3),
-        HomeModuleConfig(HomeModuleId.PLAYLIST_BASED, itemCount = 9, columns = 3),
-        HomeModuleConfig(HomeModuleId.TOPLIST, itemCount = 6, columns = 3),
-        HomeModuleConfig(HomeModuleId.KNOWS_YOU, itemCount = 9, columns = 3),
-        HomeModuleConfig(HomeModuleId.EDITOR_PICKS, itemCount = 9, columns = 3),
-        HomeModuleConfig(HomeModuleId.RADAR, itemCount = 9, columns = 3),
-        HomeModuleConfig(HomeModuleId.NEW_RELEASES, itemCount = 9, columns = 3)
+        HomeModuleConfig(HomeModuleId.BANNER, itemCount = 10, columns = 2),
+        HomeModuleConfig(HomeModuleId.FREQUENT, itemCount = 18, columns = 3),
+        HomeModuleConfig(HomeModuleId.RECOMMEND_PLAYLIST, itemCount = 15, columns = 3),
+        HomeModuleConfig(HomeModuleId.PLAYLIST_BASED, itemCount = 18, columns = 3),
+        HomeModuleConfig(HomeModuleId.TOPLIST, itemCount = 10, columns = 3),
+        HomeModuleConfig(HomeModuleId.KNOWS_YOU, itemCount = 18, columns = 3),
+        HomeModuleConfig(HomeModuleId.EDITOR_PICKS, itemCount = 15, columns = 3),
+        HomeModuleConfig(HomeModuleId.RADAR, itemCount = 18, columns = 3),
+        HomeModuleConfig(HomeModuleId.NEW_RELEASES, itemCount = 15, columns = 3)
     )
 
     /**
@@ -169,7 +184,7 @@ fun HomeLayout.toJson(): String {
     }.toString()
 }
 
-const val CURRENT_VERSION = 2
+const val CURRENT_VERSION = 3
 
 /**
  * JSON → 布局。任何缺失/非法字段都回落到默认值，**绝不抛异常**
@@ -179,6 +194,7 @@ fun parseHomeLayout(json: String?): HomeLayout {
     if (json.isNullOrBlank()) return HomeLayout()
     return try {
         val root = JSONObject(json)
+        val storedVersion = root.optInt("version", 1)
         val defaults = HomeLayoutDefaults.modules().associateBy { it.id }
         val seen = mutableSetOf<HomeModuleId>()
         val parsed = mutableListOf<HomeModuleConfig>()
@@ -190,12 +206,21 @@ fun parseHomeLayout(json: String?): HomeLayout {
                 val id = HomeModuleId.fromKey(o.optString("id")) ?: continue   // 白名单
                 if (!seen.add(id)) continue                                    // 去重
                 val base = defaults.getValue(id)
+                val rawCount = o.optInt("count", base.itemCount)
+                // v2 → v3 无损迁移：若存储值仍等于旧出厂默认值则自动升级至 v3 默认值，用户主动改过的数量原样保留。
+                val migratedCount = if (storedVersion < CURRENT_VERSION &&
+                    rawCount == HomeLayoutDefaults.v2DefaultCountOf(id)
+                ) {
+                    base.itemCount
+                } else {
+                    rawCount
+                }
                 parsed.add(
                     base.copy(
                         visible = o.optBoolean("visible", base.visible),
                         customTitle = o.optString("title").takeIf { it.isNotBlank() },
                         itemCount = clamp(
-                            o.optInt("count", base.itemCount),
+                            migratedCount,
                             HomeLayoutDefaults.MIN_ITEM_COUNT,
                             HomeLayoutDefaults.MAX_ITEM_COUNT
                         ),

@@ -1,5 +1,8 @@
 package com.ianmusica.android.ui.listen
 
+import android.graphics.RenderEffect
+import android.graphics.Shader
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -51,6 +54,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -64,17 +68,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.dropShadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -82,17 +93,25 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.compose.AsyncImagePainter
+import coil.compose.rememberAsyncImagePainter
+import coil.request.ImageRequest
+import coil.size.Precision
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.AlbumPreview
 import com.ianmusica.android.domain.CloudPlaylist
 import com.ianmusica.android.domain.HomeDensity
+import com.ianmusica.android.domain.HomeFeedCard
 import com.ianmusica.android.domain.HomeLayout
 import com.ianmusica.android.domain.HomeLayoutDefaults
 import com.ianmusica.android.domain.HomeModuleConfig
 import com.ianmusica.android.domain.HomeModuleId
+import kotlin.math.ceil
 import com.ianmusica.android.domain.HomePreset
 import com.ianmusica.android.domain.PlaylistCard as DomainPlaylistCard
 import com.ianmusica.android.domain.PlaylistPreview
@@ -527,13 +546,13 @@ private fun HomeModuleSection(
 ) {
     val hasContent = when (module.id) {
         HomeModuleId.BANNER -> state.forYouSongs.isNotEmpty() || state.hotSongs.isNotEmpty() ||
-            state.risingSongs.isNotEmpty() || state.newSongsCn.isNotEmpty()
+            state.risingSongs.isNotEmpty() || state.newSongsCn.isNotEmpty() ||
+                state.heroFeedCards.isNotEmpty() || state.westernNewSongs.isNotEmpty()
         HomeModuleId.PLAYLIST_BASED -> state.forYouSongs.isNotEmpty()
-        HomeModuleId.RECOMMEND_PLAYLIST,
-        HomeModuleId.EDITOR_PICKS,
-        -> state.playlists.isNotEmpty()
+        HomeModuleId.RECOMMEND_PLAYLIST -> state.playlists.isNotEmpty()
+        HomeModuleId.EDITOR_PICKS -> state.editorPicks.isNotEmpty() || state.playlists.isNotEmpty()
         HomeModuleId.TOPLIST -> state.toplists.isNotEmpty()
-        HomeModuleId.KNOWS_YOU -> state.newSongsCn.isNotEmpty()
+        HomeModuleId.KNOWS_YOU -> state.personalizedNewSongs.isNotEmpty() || state.newSongsCn.isNotEmpty()
         HomeModuleId.RADAR -> state.risingSongs.isNotEmpty()
         HomeModuleId.NEW_RELEASES -> state.newAlbums.isNotEmpty()
         HomeModuleId.FREQUENT -> state.frequentSongs.isNotEmpty()
@@ -580,7 +599,10 @@ private fun HomeModuleSection(
             HomeModuleId.BANNER -> {
                 EditorialHeroCarousel(
                     state = state,
+                    maxCards = module.itemCount,
                     onPlayTracks = onPlayAll,
+                    onOpenPlaylist = onPlaylistClick,
+                    onPlayPlaylistNow = onPlayPlaylistNow,
                 )
             }
 
@@ -597,12 +619,16 @@ private fun HomeModuleSection(
             }
 
             HomeModuleId.PLAYLIST_BASED -> {
-                val items = state.forYouSongs.windowFrom(sourceOffset, effectiveItemCount)
+                val pool = state.forYouSongs
+                val items = pool.windowFrom(sourceOffset, effectiveItemCount)
                 if (items.isNotEmpty()) {
                     CompactSongsRow(
                         songs = items,
                         songsPerColumn = module.columns,
-                        onSongClick = onSongClick,
+                        onSongClick = { song ->
+                            val idx = pool.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
+                            onPlayAll(pool, idx)
+                        },
                         onAddToPlaylistClick = onAddToPlaylistClick,
                     )
                 }
@@ -621,19 +647,24 @@ private fun HomeModuleSection(
             }
 
             HomeModuleId.KNOWS_YOU -> {
-                val items = state.newSongsCn.windowFrom(sourceOffset, effectiveItemCount)
+                val pool = state.personalizedNewSongs.ifEmpty { state.newSongsCn }
+                val items = pool.windowFrom(sourceOffset, effectiveItemCount)
                 if (items.isNotEmpty()) {
                     NewSongsRow(
                         songs = items,
                         columns = module.columns,
-                        onSongClick = onSongClick,
+                        onSongClick = { song ->
+                            val idx = pool.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
+                            onPlayAll(pool, idx)
+                        },
                         onAddToPlaylistClick = onAddToPlaylistClick,
                     )
                 }
             }
 
             HomeModuleId.EDITOR_PICKS -> {
-                val items = state.playlists.windowFrom(sourceOffset, effectiveItemCount)
+                val pool = state.editorPicks.ifEmpty { state.playlists.drop(12).ifEmpty { state.playlists } }
+                val items = pool.windowFrom(sourceOffset, effectiveItemCount)
                 if (items.isNotEmpty()) {
                     PlaylistRow(
                         items = items,
@@ -645,19 +676,24 @@ private fun HomeModuleSection(
             }
 
             HomeModuleId.RADAR -> {
-                val items = state.risingSongs.windowFrom(sourceOffset, effectiveItemCount)
+                val pool = state.risingSongs
+                val items = pool.windowFrom(sourceOffset, effectiveItemCount)
                 if (items.isNotEmpty()) {
                     CompactSongsRow(
                         songs = items,
                         songsPerColumn = module.columns,
-                        onSongClick = onSongClick,
+                        onSongClick = { song ->
+                            val idx = pool.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
+                            onPlayAll(pool, idx)
+                        },
                         onAddToPlaylistClick = onAddToPlaylistClick,
                     )
                 }
             }
 
             HomeModuleId.FREQUENT -> {
-                val items = state.frequentSongs.windowFrom(sourceOffset, effectiveItemCount)
+                val pool = state.frequentSongs
+                val items = pool.windowFrom(sourceOffset, effectiveItemCount)
                 if (items.isNotEmpty()) {
                     val formatTemplate = stringResource(
                         if (state.frequentFromCloud) R.string.listen_frequent_cloud_times
@@ -671,7 +707,10 @@ private fun HomeModuleSection(
                     CompactSongsRow(
                         songs = items,
                         songsPerColumn = module.columns,
-                        onSongClick = onSongClick,
+                        onSongClick = { song ->
+                            val idx = pool.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
+                            onPlayAll(pool, idx)
+                        },
                         onAddToPlaylistClick = onAddToPlaylistClick,
                         subtitleSuffixes = listenSuffixes,
                     )
@@ -692,10 +731,7 @@ private fun HomeModuleSection(
     }
 }
 
-private fun sharedSourceKeyOf(id: HomeModuleId): HomeModuleId? = when (id) {
-    HomeModuleId.RECOMMEND_PLAYLIST, HomeModuleId.EDITOR_PICKS -> HomeModuleId.RECOMMEND_PLAYLIST
-    else -> null
-}
+private fun sharedSourceKeyOf(id: HomeModuleId): HomeModuleId? = null
 private fun homeSourceOffsets(modules: List<HomeModuleConfig>): Map<HomeModuleId, Int> {
     val used = mutableMapOf<HomeModuleId, Int>()
     val offsets = mutableMapOf<HomeModuleId, Int>()
@@ -854,7 +890,11 @@ private fun PlaylistRow(
         horizontalArrangement = Arrangement.spacedBy(IanHomeCardSpacing),
         contentPadding = glasmioHorizontalContentPadding(PaddingValues(horizontal = horizontalPad)),
     ) {
-        itemsIndexed(items = items, key = { _, pl -> pl.id }) { _, playlist ->
+        itemsIndexed(
+            items = items,
+            key = { _, pl -> pl.id },
+            contentType = { _, _ -> "playlist_card" },
+        ) { _, playlist ->
             PlaylistCard(
                 playlist = playlist,
                 width = cardWidth,
@@ -900,7 +940,11 @@ private fun ToplistRow(
         horizontalArrangement = Arrangement.spacedBy(IanHomeCardSpacing),
         contentPadding = glasmioHorizontalContentPadding(PaddingValues(horizontal = horizontalPad)),
     ) {
-        itemsIndexed(items = items, key = { idx, tl -> "tl_${tl.id}_$idx" }) { idx, toplist ->
+        itemsIndexed(
+            items = items,
+            key = { idx, tl -> "tl_${tl.id}_$idx" },
+            contentType = { _, _ -> "toplist_card" },
+        ) { idx, toplist ->
             ToplistCard(
                 toplist = toplist,
                 staggerIndex = idx,
@@ -947,7 +991,11 @@ private fun NewSongsRow(
         horizontalArrangement = Arrangement.spacedBy(IanHomeCardSpacing),
         contentPadding = glasmioHorizontalContentPadding(PaddingValues(horizontal = horizontalPad)),
     ) {
-        itemsIndexed(items = songs, key = { _, song -> song.id }) { _, song ->
+        itemsIndexed(
+            items = songs,
+            key = { _, song -> song.id },
+            contentType = { _, _ -> "new_song_card" },
+        ) { _, song ->
             NewSongCard(
                 track = song,
                 width = cardWidth,
@@ -992,7 +1040,11 @@ private fun AlbumRow(
         horizontalArrangement = Arrangement.spacedBy(IanHomeCardSpacing),
         contentPadding = glasmioHorizontalContentPadding(PaddingValues(horizontal = horizontalPad)),
     ) {
-        itemsIndexed(items = albums, key = { _, album -> album.id }) { _, album ->
+        itemsIndexed(
+            items = albums,
+            key = { _, album -> album.id },
+            contentType = { _, _ -> "album_card" },
+        ) { _, album ->
             AlbumCard(
                 album = album,
                 width = cardWidth,
@@ -1043,7 +1095,11 @@ private fun CompactSongsRow(
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         contentPadding = glasmioHorizontalContentPadding(PaddingValues(horizontal = horizontalPad)),
     ) {
-        itemsIndexed(items = chunked, key = { idx, _ -> "chunk_$idx" }) { _, chunk ->
+        itemsIndexed(
+            items = chunked,
+            key = { idx, _ -> "chunk_$idx" },
+            contentType = { _, _ -> "compact_song_column" },
+        ) { _, chunk ->
             Column(modifier = Modifier.width(columnWidth)) {
                 chunk.forEachIndexed { idx, song ->
                     CompactSongItem(
@@ -1123,21 +1179,30 @@ private fun homeGreetingText(): String {
     return stringResource(resId)
 }
 
+@Immutable
 private data class HomeEditorialHeroCardData(
     val id: String,
     val displayTitle: String,
     val subtitle: String,
-    val tracks: List<Song>,
+    val coverUrl: String,
+    val bottomCaption: String,
+    val tracks: List<Song> = emptyList(),
+    val playlist: PlaylistPreview? = null,
 )
 
 /**
- * 首页顶部全出血竖版编辑推荐画廊（For You / Daily 30 / Radar / New）：
- * 全部采用 QQ 音乐真实曲单数据，顶部粗体中英双行标题，底部左侧首曲歌名-歌手，右下角纯白圆形播放按钮。
+ * 首页顶部全出血竖版编辑推荐画廊（8~10 张真实卡片）：
+ * - 前 4 张全真核心个推频道：For You（30 首）/ Daily 30（30 首）/ Radar（30 首）/ 纯华语新歌（内地+港台 30 首）；
+ * - 随后拼接欧美新歌（`type=2`）与 QQ 音乐 Android 通道真实 `RecommendFeed` 场景/精选歌单卡，
+ *   手机与平板均提供多屏流畅横滑。
  */
 @Composable
 private fun EditorialHeroCarousel(
     state: HomeUiState.Success,
+    maxCards: Int,
     onPlayTracks: (List<Song>, Int) -> Unit,
+    onOpenPlaylist: (id: String, title: String, coverUrl: String) -> Unit,
+    onPlayPlaylistNow: (PlaylistPreview) -> Unit,
 ) {
     val forYouTitle = stringResource(R.string.home_hero_for_you_title)
     val forYouSubtitle = stringResource(R.string.home_hero_for_you_subtitle)
@@ -1147,12 +1212,20 @@ private fun EditorialHeroCarousel(
     val radarSubtitle = stringResource(R.string.home_hero_radar_subtitle)
     val newTitle = stringResource(R.string.home_hero_new_title)
     val newSubtitle = stringResource(R.string.home_hero_new_subtitle)
+    val westernTitle = stringResource(R.string.home_hero_western_title)
+    val westernSubtitle = stringResource(R.string.home_hero_western_subtitle)
+    val feedBadgeFallback = stringResource(R.string.home_hero_feed_badge)
+    val feedSubtitleFallback = stringResource(R.string.home_hero_feed_default_subtitle)
+    val targetLimit = maxCards.coerceIn(4, 14)
 
     val cards = remember(
         state.forYouSongs,
         state.hotSongs,
         state.risingSongs,
         state.newSongsCn,
+        state.westernNewSongs,
+        state.heroFeedCards,
+        targetLimit,
         forYouTitle,
         forYouSubtitle,
         dailyTitle,
@@ -1161,8 +1234,13 @@ private fun EditorialHeroCarousel(
         radarSubtitle,
         newTitle,
         newSubtitle,
+        westernTitle,
+        westernSubtitle,
+        feedBadgeFallback,
+        feedSubtitleFallback,
     ) {
         val usedFirstIds = mutableSetOf<String>()
+        val usedCovers = mutableSetOf<String>()
         fun distinctFirst(list: List<Song>): List<Song> {
             if (list.isEmpty()) return emptyList()
             val pickIdx = list.indexOfFirst { it.id.isNotBlank() && it.id !in usedFirstIds }
@@ -1171,24 +1249,51 @@ private fun EditorialHeroCarousel(
             ordered.firstOrNull()?.id?.takeIf { it.isNotBlank() }?.let { usedFirstIds.add(it) }
             return ordered
         }
-        buildList {
-            val forYouPool = distinctFirst(state.forYouSongs.ifEmpty { state.hotSongs })
-            if (forYouPool.isNotEmpty()) {
-                add(HomeEditorialHeroCardData("for_you", forYouTitle, forYouSubtitle, forYouPool))
-            }
-            val dailyPool = distinctFirst(state.hotSongs.ifEmpty { state.forYouSongs })
-            if (dailyPool.isNotEmpty()) {
-                add(HomeEditorialHeroCardData("daily_30", dailyTitle, dailySubtitle, dailyPool))
-            }
-            val radarPool = distinctFirst(state.risingSongs)
-            if (radarPool.isNotEmpty()) {
-                add(HomeEditorialHeroCardData("radar", radarTitle, radarSubtitle, radarPool))
-            }
-            val newPool = distinctFirst(state.newSongsCn)
-            if (newPool.isNotEmpty()) {
-                add(HomeEditorialHeroCardData("new_cn", newTitle, newSubtitle, newPool))
-            }
+        fun trackHeroCard(id: String, title: String, subtitle: String, tracks: List<Song>): HomeEditorialHeroCardData? {
+            val first = tracks.firstOrNull() ?: return null
+            val cover = QqCoverUrlUtils.upgradeCoverUrl(first.albumUrlLarge.ifBlank { first.albumUrl }, 800)
+            usedCovers += cover
+            val caption = if (first.artist.isNotBlank()) "${first.title} - ${first.artist}" else first.title
+            return HomeEditorialHeroCardData(
+                id = id,
+                displayTitle = title,
+                subtitle = subtitle,
+                coverUrl = cover,
+                bottomCaption = caption,
+                tracks = tracks,
+            )
         }
+        buildList {
+            trackHeroCard("for_you", forYouTitle, forYouSubtitle, distinctFirst(state.forYouSongs.ifEmpty { state.hotSongs }))?.let(::add)
+            trackHeroCard("daily_30", dailyTitle, dailySubtitle, distinctFirst(state.hotSongs.ifEmpty { state.forYouSongs }))?.let(::add)
+            trackHeroCard("radar", radarTitle, radarSubtitle, distinctFirst(state.risingSongs))?.let(::add)
+            trackHeroCard("new_cn", newTitle, newSubtitle, distinctFirst(state.newSongsCn))?.let(::add)
+            trackHeroCard("new_western", westernTitle, westernSubtitle, distinctFirst(state.westernNewSongs))?.let(::add)
+
+            // 追加 QQ 音乐 Android 通道真实 RecommendFeed 下发的场景/主题精选歌单卡，扩充至 8~10+ 张
+            for (feedCard in state.heroFeedCards) {
+                if (size >= targetLimit) break
+                if (feedCard.playlistId.isBlank() || feedCard.coverUrl.isBlank()) continue
+                if (!usedCovers.add(feedCard.coverUrl)) continue
+                val badgeTitle = feedCard.badge.ifBlank { feedBadgeFallback }
+                val sub = feedCard.subtitle.ifBlank { feedSubtitleFallback }
+                add(
+                    HomeEditorialHeroCardData(
+                        id = feedCard.id,
+                        displayTitle = badgeTitle,
+                        subtitle = sub,
+                        coverUrl = feedCard.coverUrl,
+                        bottomCaption = feedCard.title,
+                        playlist = PlaylistPreview(
+                            id = feedCard.playlistId,
+                            title = feedCard.title,
+                            coverUrl = feedCard.coverUrl,
+                            playCount = feedCard.playCount,
+                        ),
+                    ),
+                )
+            }
+        }.take(targetLimit)
     }
     if (cards.isEmpty()) return
 
@@ -1198,10 +1303,11 @@ private fun EditorialHeroCarousel(
     val cardWidth: Dp
     val cardHeight: Dp
     if (windowWidth >= 600.dp) {
-        val visibleCount = cards.size.coerceIn(2, 4)
-        cardWidth = ((windowWidth - horizontalPad * 2 - 12.dp * (visibleCount - 1)) / visibleCount)
-            .coerceIn(180.dp, 300.dp)
-        cardHeight = (cardWidth * 1.22f).coerceAtMost(300.dp)
+        // 平板端按 2.55~3.4 张/屏自适应，露出下一张边缘并保证 8~10 张卡可畅快横滑
+        val visibleCount = if (windowWidth >= 960.dp) 3.4f else 2.55f
+        cardWidth = ((windowWidth - horizontalPad * 2 - 12.dp * (visibleCount - 1f)) / visibleCount)
+            .coerceIn(196.dp, 272.dp)
+        cardHeight = (cardWidth * 1.24f).coerceAtMost(310.dp)
     } else {
         // 精致双卡并排 + 第三张轻露边缘的黄金比例（约 168×226dp）
         cardWidth = ((windowWidth - horizontalPad * 2 - 12.dp) / 2.08f)
@@ -1230,10 +1336,137 @@ private fun EditorialHeroCarousel(
                 card = card,
                 cardWidth = cardWidth,
                 cardHeight = cardHeight,
-                onPlay = { onPlayTracks(card.tracks, 0) },
+                onCardClick = {
+                    val pl = card.playlist
+                    if (pl != null) {
+                        onOpenPlaylist(pl.id, pl.title, pl.coverUrl)
+                    } else if (card.tracks.isNotEmpty()) {
+                        onPlayTracks(card.tracks, 0)
+                    }
+                },
+                onPlay = {
+                    val pl = card.playlist
+                    if (pl != null) {
+                        onPlayPlaylistNow(pl)
+                    } else if (card.tracks.isNotEmpty()) {
+                        onPlayTracks(card.tracks, 0)
+                    }
+                },
             )
         }
     }
+}
+
+private class HeroBlurLayerCache {
+    var painterState: Any? = null
+    var size: IntSize = IntSize.Zero
+    var density: Float = 0f
+    var direction: LayoutDirection? = null
+}
+
+/**
+ * 顶部 Hero 卡上下柔焦羽化覆盖层：
+ * 以 `192×192` 轻量解码并在 `0.5f` 缩放离屏 `GraphicsLayer` 中仅烘焙一次模糊与上下羽化蒙版，
+ * 滚动时直接 `drawLayer(cachedLayer)` 零实时模糊开销，保持与全分辨率 18dp 模糊一致的视觉通透感。
+ */
+@Composable
+private fun HeroArtworkSoftBlurOverlay(
+    coverUrl: String,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val request = remember(coverUrl, context) {
+        ImageRequest.Builder(context)
+            .data(coverUrl)
+            .size(192, 192)
+            .precision(Precision.INEXACT)
+            .crossfade(false)
+            .build()
+    }
+    val painter = rememberAsyncImagePainter(model = request)
+    val painterState = painter.state
+    if (painterState !is AsyncImagePainter.State.Success) return
+
+    val sourceLayer = rememberGraphicsLayer()
+    val cachedLayer = rememberGraphicsLayer()
+    val cache = remember { HeroBlurLayerCache() }
+
+    Box(
+        modifier = modifier.drawBehind {
+            val layerSize = IntSize(
+                ceil(size.width).toInt().coerceAtLeast(1),
+                ceil(size.height).toInt().coerceAtLeast(1),
+            )
+            val blurSize = IntSize(
+                ceil(size.width * 0.5f).toInt().coerceAtLeast(1),
+                ceil(size.height * 0.5f).toInt().coerceAtLeast(1),
+            )
+            val needsRecord = cache.painterState !== painterState ||
+                cache.size != layerSize ||
+                cache.density != density ||
+                cache.direction != layoutDirection
+            if (needsRecord) {
+                val blurRadiusPx = (18.dp.toPx() * 0.5f).coerceAtLeast(1f)
+                sourceLayer.clip = true
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    sourceLayer.renderEffect = RenderEffect.createBlurEffect(
+                        blurRadiusPx,
+                        blurRadiusPx,
+                        Shader.TileMode.CLAMP,
+                    ).asComposeRenderEffect()
+                }
+                sourceLayer.record(this, layoutDirection, blurSize) {
+                    val srcW = painter.intrinsicSize.width
+                    val srcH = painter.intrinsicSize.height
+                    if (srcW > 0f && srcH > 0f) {
+                        val dstW = blurSize.width.toFloat()
+                        val dstH = blurSize.height.toFloat()
+                        val cropScale = maxOf(dstW / srcW, dstH / srcH)
+                        val drawW = srcW * cropScale
+                        val drawH = srcH * cropScale
+                        val left = (dstW - drawW) / 2f
+                        val top = (dstH - drawH) / 2f
+                        with(painter) {
+                            drawContext.transform.translate(left, top)
+                            draw(androidx.compose.ui.geometry.Size(drawW, drawH))
+                            drawContext.transform.translate(-left, -top)
+                        }
+                    } else {
+                        with(painter) {
+                            draw(androidx.compose.ui.geometry.Size(blurSize.width.toFloat(), blurSize.height.toFloat()))
+                        }
+                    }
+                }
+                val maskBrush = Brush.verticalGradient(
+                    0.00f to Color.Black,
+                    0.24f to Color.Black.copy(alpha = 0.88f),
+                    0.44f to Color.Transparent,
+                    0.68f to Color.Transparent,
+                    0.86f to Color.Black.copy(alpha = 0.86f),
+                    1.00f to Color.Black,
+                    startY = 0f,
+                    endY = blurSize.height.toFloat(),
+                )
+                cachedLayer.clip = true
+                cachedLayer.compositingStrategy = androidx.compose.ui.graphics.layer.CompositingStrategy.Offscreen
+                cachedLayer.record(this, layoutDirection, blurSize) {
+                    drawLayer(sourceLayer)
+                    drawRect(brush = maskBrush, blendMode = BlendMode.DstIn)
+                }
+                cache.painterState = painterState
+                cache.size = layerSize
+                cache.density = density
+                cache.direction = layoutDirection
+            }
+            scale(
+                scaleX = size.width / blurSize.width.toFloat(),
+                scaleY = size.height / blurSize.height.toFloat(),
+                pivot = Offset.Zero,
+            ) {
+                drawLayer(cachedLayer)
+            }
+        },
+    )
 }
 
 @Composable
@@ -1241,20 +1474,13 @@ private fun HomeEditorialHeroCard(
     card: HomeEditorialHeroCardData,
     cardWidth: Dp,
     cardHeight: Dp,
+    onCardClick: () -> Unit,
     onPlay: () -> Unit,
 ) {
-    val firstTrack = card.tracks.firstOrNull() ?: return
     val colors = LocalGlassColors.current
     val shape = remember { ContinuousRoundedRectangle(22.dp) }
     val playDesc = stringResource(R.string.browse_play_all)
-    val coverUrl = remember(firstTrack.albumUrlLarge, firstTrack.albumUrl) {
-        QqCoverUrlUtils.upgradeCoverUrl(firstTrack.albumUrlLarge.ifBlank { firstTrack.albumUrl }, 800)
-    }
-    val trackCaption = if (firstTrack.artist.isNotBlank()) {
-        "${firstTrack.title} - ${firstTrack.artist}"
-    } else {
-        firstTrack.title
-    }
+    val placeholderBg = colors.secondaryContent.copy(alpha = if (colors.isDark) 0.14f else 0.08f)
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val pressScaleState = animateFloatAsState(
@@ -1280,48 +1506,28 @@ private fun HomeEditorialHeroCard(
                     offset = DpOffset(0.dp, 5.dp),
                 ),
             )
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
             .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .background(placeholderBg)
             .homeArtworkBorder(shape)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
                 role = Role.Button,
-                onClick = onPlay,
+                onClick = onCardClick,
             ),
     ) {
         // 底层：清晰全出血封面
         IanAsyncImage(
-            model = coverUrl,
+            model = card.coverUrl,
             contentDescription = card.displayTitle,
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop,
         )
 
-        // 上下渐进光学模糊蒙版：顶部标题区与底部曲目区柔和羽化模糊，中央画面保持锐利
-        AsyncImage(
-            model = coverUrl,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                .drawWithContent {
-                    drawContent()
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            0.00f to Color.Black,
-                            0.24f to Color.Black.copy(alpha = 0.88f),
-                            0.44f to Color.Transparent,
-                            0.68f to Color.Transparent,
-                            0.86f to Color.Black.copy(alpha = 0.86f),
-                            1.00f to Color.Black,
-                        ),
-                        blendMode = BlendMode.DstIn,
-                    )
-                }
-                .blur(18.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle),
+        // 上下渐进光学模糊蒙版（一次烘焙至半分辨率离屏层，滚动零模糊重算）
+        HeroArtworkSoftBlurOverlay(
+            coverUrl = card.coverUrl,
+            modifier = Modifier.fillMaxSize(),
         )
 
         // 顶部柔和微暗纱，确保浅色封面上白色主标题同样清晰可读
@@ -1393,7 +1599,7 @@ private fun HomeEditorialHeroCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = trackCaption,
+                text = card.bottomCaption,
                 fontSize = 12.5.sp,
                 lineHeight = 16.sp,
                 fontWeight = FontWeight.Bold,
@@ -1448,12 +1654,12 @@ private fun PlaylistCard(
             .width(width)
             .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick),
     ) {
+        val placeholderBg = colors.secondaryContent.copy(alpha = if (colors.isDark) 0.14f else 0.08f)
         Box(
             modifier = Modifier
                 .size(width)
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                 .clip(shape)
-                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .background(placeholderBg)
                 .homeArtworkBorder(shape),
         ) {
             IanAsyncImage(
@@ -1547,12 +1753,12 @@ private fun NewSongCard(
                 onLongClick = onLongClick,
             ),
     ) {
+        val placeholderBg = colors.secondaryContent.copy(alpha = if (colors.isDark) 0.14f else 0.08f)
         Box(
             modifier = Modifier
                 .size(width)
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                 .clip(shape)
-                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .background(placeholderBg)
                 .homeArtworkBorder(shape),
         ) {
             IanAsyncImage(
@@ -1598,12 +1804,12 @@ private fun AlbumCard(
             .width(width)
             .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick),
     ) {
+        val placeholderBg = colors.secondaryContent.copy(alpha = if (colors.isDark) 0.14f else 0.08f)
         Box(
             modifier = Modifier
                 .size(width)
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                 .clip(shape)
-                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .background(placeholderBg)
                 .homeArtworkBorder(shape),
         ) {
             IanAsyncImage(
@@ -1639,7 +1845,8 @@ private fun AlbumCard(
 private fun ShimmerCard() {
     val cardRadius = LocalHomeCardRadius.current
     val shape = remember(cardRadius) { ContinuousRoundedRectangle(cardRadius) }
-    val placeholder = MaterialTheme.colorScheme.surfaceVariant
+    val colors = LocalGlassColors.current
+    val placeholder = colors.secondaryContent.copy(alpha = if (colors.isDark) 0.14f else 0.08f)
     Column(modifier = Modifier.width(146.dp)) {
         Box(
             modifier = Modifier
@@ -1701,7 +1908,8 @@ private fun ModuleSkeleton(module: HomeModuleConfig, title: String) {
 
 @Composable
 private fun ShimmerListItem() {
-    val placeholder = MaterialTheme.colorScheme.surfaceVariant
+    val colors = LocalGlassColors.current
+    val placeholder = colors.secondaryContent.copy(alpha = if (colors.isDark) 0.14f else 0.08f)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1761,12 +1969,12 @@ fun CompactSongItem(
             ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        val placeholderBg = colors.secondaryContent.copy(alpha = if (colors.isDark) 0.14f else 0.08f)
         Box(
             modifier = Modifier
                 .size(IanHomeSongCoverSize)
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                 .clip(shape)
-                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .background(placeholderBg)
                 .homeArtworkBorder(shape),
             contentAlignment = Alignment.Center,
         ) {
