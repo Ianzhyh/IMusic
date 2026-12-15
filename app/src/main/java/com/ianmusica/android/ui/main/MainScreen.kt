@@ -752,6 +752,7 @@ fun MainScreen(
                 contentBackdrop = pageContentBackdrop,
                 modifier = Modifier.fillMaxSize(),
                 sidebar = {
+                    if (useTabletLayout) {
                     val hideSidebarLabel = stringResource(R.string.sidebar_hide)
                     val unifiedSidebarPlaylists = remember(
                         userProfile != null,
@@ -768,6 +769,7 @@ fun MainScreen(
                     }
                     val totalPlaylistCount = unifiedSidebarPlaylists.totalCount
                     val sidebarSearchUiState by searchViewModel.uiState.collectAsStateWithLifecycle()
+                    LaunchedEffect(Unit) { searchViewModel.ensureHotSearchLoaded() }
                     val sidebarFocusManager = LocalFocusManager.current
                     fun finishSidebarNavigation() {
                         sidebarFocusManager.clearFocus()
@@ -978,16 +980,19 @@ fun MainScreen(
                             }
                         }
                     }
+                    }
                 },
                 overlay = {
                     // ── 2b. Glasmio 原生底部导航条 + 独立液态搜索球（仅手机竖屏；进出搜索页与悬浮搜索栏同步形变交接）──
+                    val morphBelowMax by remember { derivedStateOf { searchMorphAnim.value < 0.992f } }
+                    val morphAboveMin by remember { derivedStateOf { searchMorphAnim.value > 0.008f } }
                     val showBottomNavHost = !useTabletLayout && (
                         showsBottomNav ||
-                            (isSearchRoute && searchEnteredFromMainTab && searchMorphAnim.value < 0.992f)
+                            (isSearchRoute && searchEnteredFromMainTab && morphBelowMax)
                         )
                     androidx.compose.animation.AnimatedVisibility(
                         visible = showBottomNavHost,
-                        enter = if (searchMorphAnim.value > 0.008f) {
+                        enter = if (morphAboveMin) {
                             EnterTransition.None
                         } else {
                             fadeIn(tween(180)) + slideInVertically(SpringPresets.liquidSheet()) { it / 2 }
@@ -1202,6 +1207,13 @@ fun MainScreen(
                                     scaleY = s
                                 }
                             }
+                            .drawWithContent {
+                                // 全屏播放器完全展开且非拖拽/形变过渡期：跳过底层主页面绘制，零 GPU 过绘，
+                                // 同时完整保留组合与滚动位置，下滑瞬间第 0 帧即刻恢复绘制。
+                                if (!isFullScreenPlayerOpen || isPlayerTransitioning) {
+                                    drawContent()
+                                }
+                            }
                             .layerBackdrop(pageContentBackdrop, reuseContent = true)
                             .trackBackdropPosition(pageContentBackdrop),
                     ) {
@@ -1394,7 +1406,9 @@ fun MainScreen(
                                         }
 
                                         is Screen.Search -> {
+                                            LaunchedEffect(Unit) { searchViewModel.ensureHotSearchLoaded() }
                                             val searchUiState by searchViewModel.uiState.collectAsStateWithLifecycle()
+                                            var activeSearchMv by remember { mutableStateOf<com.ianmusica.android.domain.MvPreview?>(null) }
                                             val recommendedPlaylists = (homeUiState as? HomeUiState.Success)?.playlists.orEmpty()
                                             SearchPage(
                                                 uiState = searchUiState,
@@ -1418,6 +1432,12 @@ fun MainScreen(
                                                 onRemoveHistoryItem = { searchViewModel.removeSearchHistory(it) },
                                                 onClearHistory = { searchViewModel.clearSearchHistory() },
                                                 onSearchTypeChange = { searchViewModel.setSearchType(it) },
+                                                onMvClick = { mv ->
+                                                    if (playbackState.isPlaying) {
+                                                        musicPlayerViewModel.playOrPause()
+                                                    }
+                                                    activeSearchMv = mv
+                                                },
                                                 onArtistClick = { artist ->
                                                     navigateTo(Screen.ArtistDetail(artist.id, artist.name, artist.coverUrl))
                                                 },
@@ -1438,6 +1458,24 @@ fun MainScreen(
                                                 isSplitSidebar = isSplitSidebar,
                                                 focusRequestKey = searchRefocusNonce,
                                             )
+                                            activeSearchMv?.let { tappedMv ->
+                                                val searchMvViewModel: com.ianmusica.android.ui.mv.MvViewModel = hiltViewModel()
+                                                val searchMvPlayerState by searchMvViewModel.playerState.collectAsStateWithLifecycle()
+                                                LaunchedEffect(tappedMv.vid) {
+                                                    searchMvViewModel.openMv(tappedMv)
+                                                }
+                                                searchMvPlayerState?.let { active ->
+                                                    com.ianmusica.android.ui.mv.MvPlayerDialog(
+                                                        state = active,
+                                                        onSelectQuality = { searchMvViewModel.selectQuality(it) },
+                                                        onRetry = { searchMvViewModel.openMv(active.mv) },
+                                                        onDismiss = {
+                                                            searchMvViewModel.closeMv()
+                                                            activeSearchMv = null
+                                                        },
+                                                    )
+                                                }
+                                            }
                                         }
 
                                         is Screen.Library -> {
@@ -2075,6 +2113,12 @@ fun MainScreen(
                         onArtistClick = { openCurrentPlayerArtist() },
                         initialTabletPanel = pendingTabletPlayerPanel,
                         tabletPanelRequestKey = tabletPlayerPanelNonce,
+                        currentUserNickname = userProfile?.nickname.orEmpty(),
+                        currentUserAvatarUrl = userProfile?.avatarUrl.orEmpty(),
+                        onLoginClick = {
+                            isFullScreenPlayerOpen = false
+                            navigateTo(Screen.Account)
+                        },
                         backgroundAlphaProvider = {
                             if (isPlayerTransitioning) playerBackgroundAlpha(playerExpandAnim.value) else 1f
                         },
@@ -2314,6 +2358,7 @@ fun MainScreen(
                     )
                 }
 
+                if (showSongInfoSheet || showRelationsSheet) {
                 val songInsight by musicPlayerViewModel.songInsight.collectAsStateWithLifecycle()
                 val dynamicCoverStatus by musicPlayerViewModel.dynamicCoverDiagnosticFlow.collectAsStateWithLifecycle()
 
@@ -2357,6 +2402,7 @@ fun MainScreen(
                     )
                 }
 
+                }
                 if (showCommentSheet && playbackState.currentSongmid.isNotEmpty()) {
                     val commentViewModel: CommentViewModel = hiltViewModel()
                     CommentSheet(
@@ -2364,6 +2410,11 @@ fun MainScreen(
                         songTitle = playbackState.currentTitle,
                         viewModel = commentViewModel,
                         onDismiss = { showCommentSheet = false },
+                        onLoginClick = {
+                            showCommentSheet = false
+                            isFullScreenPlayerOpen = false
+                            navigateTo(Screen.Account)
+                        },
                         currentUserNickname = userProfile?.nickname.orEmpty(),
                         currentUserAvatarUrl = userProfile?.avatarUrl.orEmpty(),
                     )

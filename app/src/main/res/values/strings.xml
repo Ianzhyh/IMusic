@@ -347,7 +347,12 @@
     <string name="artist_load_failed">歌手信息加载失败，请重试</string>
     <string name="album_no_songs">该专辑暂无歌曲</string>
     <string name="search_tab_songs">单曲</string>
+    <string name="search_tab_playlists">歌单</string>
+    <string name="search_tab_mvs">MV</string>
+    <string name="search_tab_lyrics">歌词</string>
     <string name="search_result_artist_songs">%1$d 首</string>
+    <string name="search_result_artist_albums">%1$d 张专辑</string>
+    <string name="search_result_plays">%1$s 播放</string>
 
     <!-- Editable home layout -->
     <string name="home_customize">自定义</string>
@@ -391,6 +396,12 @@
     <string name="comments_time_minutes">%1$d 分钟前</string>
     <string name="comments_time_hours">%1$d 小时前</string>
     <string name="comments_time_days">%1$d 天前</string>
+    <string name="comments_time_same_year_date">%1$s月%2$d日</string>
+    <string name="comments_time_full_date">%3$d年%1$s月%2$d日</string>
+    <string name="comments_empty_desc">听完这首歌，来留下第一条乐评吧</string>
+    <string name="comments_retry">重新加载</string>
+    <string name="comments_login_to_comment">登录后发表乐评与点赞</string>
+    <string name="comments_close">关闭评论</string>
     <string name="comments_input_placeholder">写下你的乐评…</string>
     <string name="comments_send">发送评论</string>
     <string name="comments_like">点赞评论</string>
@@ -626,6 +637,10 @@
     <string name="home_hero_radar_subtitle">私人雷达-发现好歌</string>
     <string name="home_hero_new_title">New</string>
     <string name="home_hero_new_subtitle">华语新歌-抢先听</string>
+    <string name="home_hero_western_title">Global</string>
+    <string name="home_hero_western_subtitle">欧美新歌-热力首发</string>
+    <string name="home_hero_feed_badge">精选</string>
+    <string name="home_hero_feed_default_subtitle">为你挑选的好歌单</string>
     <!-- Round 13: Media Viewer, Comment Actions, Song Info & Artist Jump -->
     <string name="player_song_info">歌曲信息</string>
     <string name="song_info_title">歌曲名</string>

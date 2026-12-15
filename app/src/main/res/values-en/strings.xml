@@ -294,7 +294,12 @@
     <string name="artist_load_failed">Failed to load artist, please retry</string>
     <string name="album_no_songs">This album has no songs</string>
     <string name="search_tab_songs">Songs</string>
+    <string name="search_tab_playlists">Playlists</string>
+    <string name="search_tab_mvs">MVs</string>
+    <string name="search_tab_lyrics">Lyrics</string>
     <string name="search_result_artist_songs">%1$d songs</string>
+    <string name="search_result_artist_albums">%1$d albums</string>
+    <string name="search_result_plays">%1$s plays</string>
 
     <!-- Editable home layout -->
     <string name="home_customize">Customize</string>
@@ -338,6 +343,12 @@
     <string name="comments_time_minutes">%1$d min ago</string>
     <string name="comments_time_hours">%1$d h ago</string>
     <string name="comments_time_days">%1$d d ago</string>
+    <string name="comments_time_same_year_date">%1$s %2$d</string>
+    <string name="comments_time_full_date">%1$s %2$d, %3$d</string>
+    <string name="comments_empty_desc">Be the first to share your thoughts on this track</string>
+    <string name="comments_retry">Try Again</string>
+    <string name="comments_login_to_comment">Sign in to post and like comments</string>
+    <string name="comments_close">Close Comments</string>
     <string name="comments_input_placeholder">Write a comment…</string>
     <string name="comments_send">Post Comment</string>
     <string name="comments_like">Like Comment</string>
@@ -571,7 +582,11 @@
     <string name="home_hero_radar_title">Radar</string>
     <string name="home_hero_radar_subtitle">Personal Radar</string>
     <string name="home_hero_new_title">New</string>
-    <string name="home_hero_new_subtitle">Fresh New Releases</string>
+    <string name="home_hero_new_subtitle">Chinese New Releases</string>
+    <string name="home_hero_western_title">Global</string>
+    <string name="home_hero_western_subtitle">Global New Releases</string>
+    <string name="home_hero_feed_badge">Featured</string>
+    <string name="home_hero_feed_default_subtitle">Picked for your taste</string>
     <!-- Round 13: Media Viewer, Comment Actions, Song Info & Artist Jump -->
     <string name="player_song_info">Song Info</string>
     <string name="song_info_title">Title</string>

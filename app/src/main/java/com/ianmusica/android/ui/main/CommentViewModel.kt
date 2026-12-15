@@ -1,5 +1,6 @@
 package com.ianmusica.android.ui.main
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.ianmusica.android.domain.Comment
@@ -8,6 +9,7 @@ import com.ianmusica.android.domain.CommentSortType
 import com.ianmusica.android.domain.CommentVerifyRequiredException
 import com.ianmusica.android.ui.components.AppToastManager
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -15,8 +17,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
+@Immutable
 sealed interface CommentUiState {
     data object Loading : CommentUiState
+    @Immutable
     data class Success(
         val comments: List<Comment>,
         val total: Int,
@@ -48,6 +52,7 @@ sealed interface CommentUiState {
 }
 
 /** 回复目标：主评论 + 具体被回复评论 + 被回复者昵称与原评论摘要。 */
+@Immutable
 data class CommentReplyTarget(
     val parentCommentId: String,
     val targetCommentId: String,
@@ -93,6 +98,8 @@ class CommentViewModel @Inject constructor(
         get() = repository.isLoggedIn
 
     private var loadJob: Job? = null
+    private var avatarHydrationJob: Job? = null
+    private var activeSongmid: String = ""
     private var page = 1
     private var nextCursor = ""
     private val replyPages = mutableMapOf<String, Int>()
@@ -108,6 +115,8 @@ class CommentViewModel @Inject constructor(
 
     fun load(songmid: String, sort: CommentSortType = _sortType.value) {
         loadJob?.cancel()
+        avatarHydrationJob?.cancel()
+        activeSongmid = songmid
         page = 1
         nextCursor = ""
         replyPages.clear()
@@ -160,7 +169,7 @@ class CommentViewModel @Inject constructor(
             // Avatar / IdentityPic / PdStaticPic / VipIcon 实测全空，只有展开后走
             // GetReplyCommentList 才有真头像。这里对有预览回复的评论自动补拉一次，
             // 把真头像填进 previewReplies，避免折叠态只显示首字母圆圈。
-            hydratePreviewReplyAvatars(songmid, mergedComments)
+            hydratePreviewReplyAvatars(songmid, sort, mergedComments)
         }
     }
 
@@ -175,7 +184,11 @@ class CommentViewModel @Inject constructor(
      * 楼中楼接口（`GetReplyCommentList`）返回的是完整结构，带真头像。所以这里对有回复、
      * 且预览回复缺头像的主评论补拉一次，把真头像填进去。
      */
-    private fun hydratePreviewReplyAvatars(songmid: String, comments: List<Comment>) {
+    private fun hydratePreviewReplyAvatars(
+        songmid: String,
+        sortAtStart: CommentSortType,
+        comments: List<Comment>,
+    ) {
         val targets = comments.filter { parent ->
             parent.id.isNotBlank() &&
                 parent.previewReplies.isNotEmpty() &&
@@ -184,10 +197,12 @@ class CommentViewModel @Inject constructor(
         }
         if (targets.isEmpty()) return
         targets.forEach { parent -> hydratedPreviewIds += parent.id }
-        viewModelScope.launch {
+        avatarHydrationJob?.cancel()
+        avatarHydrationJob = viewModelScope.launch {
             val songAtStart = songmid
             targets.forEach { parent ->
-                val result = runCatching {
+                if (activeSongmid != songAtStart || _sortType.value != sortAtStart) return@launch
+                val result = try {
                     repository.getReplies(
                         songmid = songAtStart,
                         parentCommentId = parent.id,
@@ -195,7 +210,12 @@ class CommentViewModel @Inject constructor(
                         num = PAGE_SIZE,
                         cursor = "",
                     )
-                }.getOrNull() ?: return@forEach
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    return@forEach
+                }
+                if (activeSongmid != songAtStart || _sortType.value != sortAtStart) return@launch
                 val fetched = result.comments
                 if (fetched.isEmpty()) return@forEach
                 val byId = fetched.associateBy { it.id }
@@ -274,7 +294,7 @@ class CommentViewModel @Inject constructor(
             )
             // 翻页接口返回的是精简结构：预览回复只有 24 个字段且 Avatar 为空串
             // （首屏推荐流有 69 个字段且带真头像）。所以翻页后同样要补拉一次。
-            hydratePreviewReplyAvatars(songmid, merged)
+            hydratePreviewReplyAvatars(songmid, activeSort, merged)
         }
     }
 

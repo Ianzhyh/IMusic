@@ -91,7 +91,9 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.ianmusica.android.ui.components.TabletPlayerCommentsPanel
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
@@ -113,7 +115,7 @@ import com.ianmusica.android.ui.components.MeshGradientBackground
 import com.ianmusica.android.ui.components.PlayerControls
 import com.ianmusica.android.ui.components.ProgressSection
 import com.ianmusica.android.ui.components.SpringPresets
-import com.ianmusica.android.ui.components.SystemVolumeSlider
+import com.ianmusica.android.ui.components.PlayerVolumeRow
 import com.ianmusica.android.ui.components.rememberIsCompactLandscape
 import com.ianmusica.android.ui.components.rememberPlayerDragGestures
 import com.ianmusica.android.ui.components.rememberWindowWidthSizeClass
@@ -426,6 +428,7 @@ private fun PlayerFooterAction(
 /** 平板/横屏全屏播放页右侧分栏内容状态（仿 MeiloX `AppleMusicTabletLayout`）。 */
 enum class PlayerTabletRightPanel {
     LYRICS,
+    COMMENTS,
     QUEUE,
     NONE,
 }
@@ -450,9 +453,11 @@ fun FullScreenPlayer(
     foregroundAlphaProvider: () -> Float = { 1f },
     initialTabletPanel: PlayerTabletRightPanel = PlayerTabletRightPanel.LYRICS,
     tabletPanelRequestKey: Int = 0,
+    currentUserNickname: String = "",
+    currentUserAvatarUrl: String = "",
+    onLoginClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val backdrop = rememberLayerBackdrop()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val coverHaptics = LocalHapticFeedback.current
@@ -564,12 +569,12 @@ fun FullScreenPlayer(
     } else {
         showLyrics
     }
-    var playerRootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val playerRootCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .onGloballyPositioned { playerRootCoords = it }
+            .onGloballyPositioned { playerRootCoordsRef[0] = it }
             .offset { IntOffset(0, pageOffsetY.value.toInt()) }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -594,7 +599,7 @@ fun FullScreenPlayer(
                     palette = albumPalette,
                     flowSpeed = bgDriftSpeed,
                     colorIntensity = bgColorIntensity,
-                    backdrop = backdrop,
+                    backdrop = null,
                     isPlaying = uiState.isPlaying,
                     behindLyrics = effectiveBehindLyrics,
                     songKey = uiState.currentSongmid.ifBlank { uiState.currentAlbumUrl },
@@ -602,10 +607,12 @@ fun FullScreenPlayer(
                 )
 
                 PlayerBackgroundStyle.AMBIENT -> PlayerBackgroundLayer(
-                    backdrop = backdrop,
+                    backdrop = null,
                     palette = albumPalette,
                     driftSpeed = bgDriftSpeed,
                     colorIntensity = bgColorIntensity,
+                    isPlaying = uiState.isPlaying,
+                    isVisible = isOpen,
                     behindLyrics = effectiveBehindLyrics,
                 )
 
@@ -614,7 +621,9 @@ fun FullScreenPlayer(
                     palette = albumPalette,
                     driftSpeed = bgDriftSpeed,
                     colorIntensity = bgColorIntensity,
-                    backdrop = backdrop,
+                    backdrop = null,
+                    isPlaying = uiState.isPlaying,
+                    isVisible = isOpen,
                     behindLyrics = effectiveBehindLyrics,
                 )
 
@@ -622,14 +631,16 @@ fun FullScreenPlayer(
                     palette = albumPalette,
                     driftSpeed = bgDriftSpeed,
                     colorIntensity = bgColorIntensity,
-                    backdrop = backdrop,
+                    backdrop = null,
+                    isPlaying = uiState.isPlaying,
+                    isVisible = isOpen,
                     behindLyrics = effectiveBehindLyrics,
                 )
 
                 PlayerBackgroundStyle.CLASSIC -> StaticDeepBackground(
                     palette = albumPalette,
                     colorIntensity = bgColorIntensity,
-                    backdrop = backdrop,
+                    backdrop = null,
                     behindLyrics = effectiveBehindLyrics,
                 )
 
@@ -639,7 +650,7 @@ fun FullScreenPlayer(
                     palette = albumPalette,
                     flowSpeed = bgDriftSpeed,
                     colorIntensity = bgColorIntensity,
-                    backdrop = backdrop,
+                    backdrop = null,
                     isPlaying = uiState.isPlaying,
                     behindLyrics = effectiveBehindLyrics,
                     songKey = uiState.currentSongmid.ifBlank { uiState.currentAlbumUrl },
@@ -655,7 +666,6 @@ fun FullScreenPlayer(
                     alpha = foregroundAlphaProvider().coerceIn(0f, 1f)
                 },
         ) {
-        GlasmioGlassBackdropHost(backdrop = backdrop) {
             val unifiedGestures = rememberPlayerDragGestures(
                 dragOffsetX = dragOffsetX,
                 dragOffsetY = dragOffsetY,
@@ -682,7 +692,7 @@ fun FullScreenPlayer(
                     onArtistClick = onArtistClick,
                     unifiedGestures = unifiedGestures,
                     dragOffsetXProvider = { dragOffsetX.value },
-                    playerRootCoordsProvider = { playerRootCoords },
+                    playerRootCoordsProvider = { playerRootCoordsRef[0] },
                     onArtworkBoundsChanged = onArtworkBoundsChanged,
                     artworkHiddenProvider = artworkHiddenProvider,
                     dynamicCover = if (isOpen && dynamicCoverEnabled) activeDynamicCover else null,
@@ -692,6 +702,9 @@ fun FullScreenPlayer(
                         viewModel.reportDynamicCoverPlaybackError(failedProvider, reason)
                     },
                     onLongPressCover = { url -> viewerCoverUrl = url },
+                    currentUserNickname = currentUserNickname,
+                    currentUserAvatarUrl = currentUserAvatarUrl,
+                    onLoginClick = onLoginClick,
                 )
             } else {
             val hdCoverUrl = remember(uiState.currentAlbumUrl) {
@@ -742,7 +755,7 @@ fun FullScreenPlayer(
                     AppleMusicFullBleedDynamicCover(
                         cover = activeDynamicCover,
                         isPlaying = uiState.isPlaying,
-                        isVisible = hasFullBleedDynamicCover,
+                        isVisible = hasFullBleedDynamicCover && isOpen,
                         bridgeColor = albumPalette?.base ?: Color(0xFF1A1826),
                         hideForMorphProvider = artworkHiddenProvider,
                         alphaProvider = { fullBleedDynamicAlphaState.value },
@@ -856,35 +869,41 @@ fun FullScreenPlayer(
                                 label = "lyricsOffset",
                             )
 
-                            // 歌词面板（外层仅做位移动画，淡入由 LyricsSurface 直接并入 BlendMode.Plus 单一离屏层，彻底消除进入首帧深色闪烁）
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .fillMaxWidth()
-                                    .height((maxHeight - lyricsModeSize - 4.dp).coerceAtLeast(0.dp))
-                                    .graphicsLayer {
-                                        translationY = if (lyricsAlphaState.value <= 0.001f) 10000f else lyricsOffsetState.value.toPx()
-                                    },
-                            ) {
-                                val positionState = viewModel.currentPositionMs.collectAsStateWithLifecycle()
-                                val lyricSettings by viewModel.lyricSettingsFlow.collectAsStateWithLifecycle(
-                                    initialValue = LyricSettings(),
-                                )
-                                LyricsSurface(
-                                    lyrics = uiState.lyrics,
-                                    isLoading = uiState.lyricsLoading,
-                                    positionState = positionState,
-                                    settings = lyricSettings,
-                                    onSeekTo = { viewModel.seekTo(it) },
-                                    isPlaying = uiState.isPlaying,
-                                    isVisible = isOpen && showLyrics,
-                                    bottomPadding = 40.dp,
-                                    entryAlphaProvider = { lyricsAlphaState.value },
-                                    onControlsVisibilityChange = { visible ->
-                                        if (showLyrics) controlsVisible = visible
-                                    },
-                                    modifier = Modifier.fillMaxSize(),
-                                )
+                            // 歌词面板：关闭且退场动画完成后彻底卸载，消除未看歌词时的 60Hz 订阅与排版开销；
+                            // 展开期间淡入直接并入 BlendMode.Plus 单一离屏层，无深色闪帧。
+                            val shouldMountLyrics by remember {
+                                androidx.compose.runtime.derivedStateOf { showLyrics || lyricsAlphaState.value > 0.001f }
+                            }
+                            if (shouldMountLyrics) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .fillMaxWidth()
+                                        .height((maxHeight - lyricsModeSize - 4.dp).coerceAtLeast(0.dp))
+                                        .graphicsLayer {
+                                            translationY = if (lyricsAlphaState.value <= 0.001f) 10000f else lyricsOffsetState.value.toPx()
+                                        },
+                                ) {
+                                    val positionState = viewModel.currentPositionMs.collectAsStateWithLifecycle()
+                                    val lyricSettings by viewModel.lyricSettingsFlow.collectAsStateWithLifecycle(
+                                        initialValue = LyricSettings(),
+                                    )
+                                    LyricsSurface(
+                                        lyrics = uiState.lyrics,
+                                        isLoading = uiState.lyricsLoading,
+                                        positionState = positionState,
+                                        settings = lyricSettings,
+                                        onSeekTo = { viewModel.seekTo(it) },
+                                        isPlaying = uiState.isPlaying,
+                                        isVisible = isOpen && showLyrics,
+                                        bottomPadding = 40.dp,
+                                        entryAlphaProvider = { lyricsAlphaState.value },
+                                        onControlsVisibilityChange = { visible ->
+                                            if (showLyrics) controlsVisible = visible
+                                        },
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
                             }
 
                             val coverShape = remember(showLyrics) {
@@ -892,9 +911,9 @@ fun FullScreenPlayer(
                             }
                             val targetShadowAlpha = if (!showLyrics && uiState.isPlaying) 0.42f else 0.14f
                             val targetVisualScale = if (!showLyrics && !uiState.isPlaying) 0.84f else 1f
-                            var portraitArtworkCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+                            val portraitArtworkCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
                             fun publishPortraitArtworkBounds(coords: LayoutCoordinates?) {
-                                val root = playerRootCoords ?: return
+                                val root = playerRootCoordsRef[0] ?: return
                                 if (!root.isAttached) return
                                 // 沉浸封面态直接上报顶屏全宽目标区域，让缩回/展开小播放器直飞与全宽封面无缝衔接
                                 if (isImmersiveCoverActive) {
@@ -925,7 +944,7 @@ fun FullScreenPlayer(
                                     ),
                                 )
                             }
-                            SideEffect { publishPortraitArtworkBounds(portraitArtworkCoords) }
+                            SideEffect { publishPortraitArtworkBounds(portraitArtworkCoordsRef[0]) }
                             Box(
                                 modifier = Modifier
                                     .offset { IntOffset(dragOffsetX.value.toInt(), 0) }
@@ -936,7 +955,7 @@ fun FullScreenPlayer(
                                         layout(sizePx, sizePx) { placeable.placeRelative(0, 0) }
                                     }
                                     .onGloballyPositioned { coords ->
-                                        portraitArtworkCoords = coords
+                                        portraitArtworkCoordsRef[0] = coords
                                         publishPortraitArtworkBounds(coords)
                                     }
                                     .graphicsLayer {
@@ -1146,27 +1165,13 @@ fun FullScreenPlayer(
 
                             Spacer(Modifier.height(22.dp))
 
-                            // 系统媒体音量轨
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                SfIcon(
-                                    systemName = "speaker.fill",
-                                    contentDescription = null,
-                                    tint = Color.White.copy(alpha = 0.56f),
-                                    size = 15.dp,
-                                )
-                                Spacer(Modifier.width(12.dp))
-                                SystemVolumeSlider(modifier = Modifier.weight(1f))
-                                Spacer(Modifier.width(12.dp))
-                                SfIcon(
-                                    systemName = "speaker.wave.3.fill",
-                                    contentDescription = null,
-                                    tint = Color.White.copy(alpha = 0.56f),
-                                    size = 17.dp,
-                                )
-                            }
+                            // 应用内独立音量轨（不修改系统媒体音量）
+                            val appVolume by viewModel.appVolumeFlow.collectAsStateWithLifecycle()
+                            PlayerVolumeRow(
+                                volume = appVolume,
+                                onVolumeChange = { viewModel.setAppVolume(it, persist = false) },
+                                onVolumeChangeFinished = { viewModel.setAppVolume(it, persist = true) },
+                            )
 
                             Spacer(Modifier.height(18.dp))
 
@@ -1183,7 +1188,6 @@ fun FullScreenPlayer(
                 }
             }
             }
-        }
         }
     }
 
@@ -1225,6 +1229,9 @@ private fun TabletFullScreenPlayerContent(
     onDynamicCoverFailed: () -> Unit = {},
     onDynamicCoverFailedWithReason: (String) -> Unit = {},
     onLongPressCover: (String) -> Unit,
+    currentUserNickname: String = "",
+    currentUserAvatarUrl: String = "",
+    onLoginClick: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val coverHaptics = LocalHapticFeedback.current
@@ -1344,7 +1351,7 @@ private fun TabletFullScreenPlayerContent(
             }
 
             val targetTabletVisualScale = if (!uiState.isPlaying && useCompactLandscape) 0.90f else 1f
-            var tabletArtworkCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+            val tabletArtworkCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
             fun publishTabletArtworkBounds(coords: LayoutCoordinates?) {
                 val root = playerRootCoordsProvider() ?: return
                 if (coords == null || !coords.isAttached || !root.isAttached) return
@@ -1365,7 +1372,7 @@ private fun TabletFullScreenPlayerContent(
                     ),
                 )
             }
-            SideEffect { publishTabletArtworkBounds(tabletArtworkCoords) }
+            SideEffect { publishTabletArtworkBounds(tabletArtworkCoordsRef[0]) }
 
             // ── 左侧：唱片封面 + 播控 + 进度 + 音量（+ 手机横屏的底部操作栏）──
             Column(
@@ -1383,7 +1390,7 @@ private fun TabletFullScreenPlayerContent(
                         .offset { IntOffset(dragOffsetXProvider().toInt(), 0) }
                         .size(maxAlbumSize)
                         .onGloballyPositioned { coords ->
-                            tabletArtworkCoords = coords
+                            tabletArtworkCoordsRef[0] = coords
                             publishTabletArtworkBounds(coords)
                         }
                         .graphicsLayer {
@@ -1532,26 +1539,12 @@ private fun TabletFullScreenPlayerContent(
 
                 if (showVolumeSlider) {
                     Spacer(Modifier.height(16.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        SfIcon(
-                            systemName = "speaker.fill",
-                            contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.56f),
-                            size = 15.dp,
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        SystemVolumeSlider(modifier = Modifier.weight(1f))
-                        Spacer(Modifier.width(12.dp))
-                        SfIcon(
-                            systemName = "speaker.wave.3.fill",
-                            contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.56f),
-                            size = 17.dp,
-                        )
-                    }
+                    val appVolume by viewModel.appVolumeFlow.collectAsStateWithLifecycle()
+                    PlayerVolumeRow(
+                        volume = appVolume,
+                        onVolumeChange = { viewModel.setAppVolume(it, persist = false) },
+                        onVolumeChangeFinished = { viewModel.setAppVolume(it, persist = true) },
+                    )
                 }
 
                 Spacer(Modifier.height(if (useCompactLandscape) 8.dp else 14.dp))
@@ -1637,6 +1630,22 @@ private fun TabletFullScreenPlayerContent(
                             )
                         }
 
+                        PlayerTabletRightPanel.COMMENTS -> {
+                            if (uiState.currentSongmid.isNotEmpty()) {
+                                val commentViewModel: CommentViewModel = hiltViewModel()
+                                TabletPlayerCommentsPanel(
+                                    songmid = uiState.currentSongmid,
+                                    songTitle = uiState.currentTitle,
+                                    viewModel = commentViewModel,
+                                    onClosePanel = { onRightPanelChange(PlayerTabletRightPanel.NONE) },
+                                    currentUserNickname = currentUserNickname,
+                                    currentUserAvatarUrl = currentUserAvatarUrl,
+                                    onLoginClick = onLoginClick,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
+
                         PlayerTabletRightPanel.QUEUE -> {
                             val tabletRadioMode by viewModel.radioModeFlow.collectAsStateWithLifecycle()
                             TabletPlayerQueuePanel(
@@ -1671,6 +1680,7 @@ private fun TabletFullScreenPlayerContent(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val lyricsActive = rightPanel == PlayerTabletRightPanel.LYRICS
+                    val commentsActive = rightPanel == PlayerTabletRightPanel.COMMENTS
                     val queueActive = rightPanel == PlayerTabletRightPanel.QUEUE
                     PlayerFooterAction(
                         systemName = if (lyricsActive) "quote.bubble.fill" else "quote.bubble",
@@ -1683,10 +1693,14 @@ private fun TabletFullScreenPlayerContent(
                         },
                     )
                     PlayerFooterAction(
-                        systemName = "bubble.left",
+                        systemName = if (commentsActive) "bubble.left.fill" else "bubble.left",
                         contentDescription = stringResource(R.string.comments_title),
-                        active = false,
-                        onClick = onCommentsClick,
+                        active = commentsActive,
+                        onClick = {
+                            onRightPanelChange(
+                                if (commentsActive) PlayerTabletRightPanel.NONE else PlayerTabletRightPanel.COMMENTS,
+                            )
+                        },
                     )
                     PlayerFooterAction(
                         systemName = "list.bullet",
@@ -1819,6 +1833,7 @@ private fun TabletPlayerQueuePanel(
                 itemsIndexed(
                     items = queue,
                     key = { index, item -> "${item.songmid}_${index}" },
+                    contentType = { _, _ -> "tablet_queue_item" },
                 ) { index, item ->
                     val isCurrent = index == currentIndex
                     Row(

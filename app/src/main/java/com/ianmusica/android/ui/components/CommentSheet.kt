@@ -31,18 +31,23 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -78,6 +83,8 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
@@ -86,6 +93,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
@@ -107,9 +115,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
-import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
-import com.ianmusica.android.ui.components.IanAsyncImage
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.Comment
 import com.ianmusica.android.domain.CommentSortType
@@ -122,6 +128,7 @@ import com.kyant.capsule.ContinuousRoundedRectangle
 import com.kyant.shapes.Capsule
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassColors
+import io.github.neoruaa.glasmio.core.defaultGlassColors
 import io.github.neoruaa.glasmio.glass.BottomNavigationContact
 import io.github.neoruaa.glasmio.glass.GlassEmphasis
 import io.github.neoruaa.glasmio.glass.GlassSurface
@@ -135,6 +142,10 @@ import io.github.neoruaa.glasmio.glass.render.Backdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
+import io.github.neoruaa.glasmio.glass.render.drawBackdrop
+import io.github.neoruaa.glasmio.glass.render.effects.blur
+import io.github.neoruaa.glasmio.glass.render.effects.lens
+import io.github.neoruaa.glasmio.glass.render.effects.vibrancy
 import io.github.neoruaa.glasmio.glass.trackBackdropPosition
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.scaffold.rememberGlasmioHeaderScrollEdgeState
@@ -145,17 +156,19 @@ import io.github.neoruaa.glasmio.ui.GlasmioMenuItem
 import io.github.neoruaa.glasmio.ui.LocalGlasmioSheetContentPadding
 import io.github.neoruaa.glasmio.ui.rememberGlasmioSheetState
 import kotlinx.coroutines.launch
+import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /** QQ 音乐行内表情标记，例如 `[em]e400822[/em]`。 */
 private val QqInlineEmojiRegex = Regex("""\[em](e\d+)\[/em]""")
 
 /**
- * 歌曲评论面板（基于 [GlasmioBottomSheet] + 液态玻璃回复引用条 + 悬浮输入栏 + 完整楼中楼与表情）：
- * - 抽屉本体锁高（仅避让状态栏），`WindowInsets.ime` 仅在底部组合器布局期 `offset` 与列表尾占位消费（零重组）；
- * - 点击主评论或楼中楼任意回复时，自动弹起输入栏与软键盘，并在输入栏上方 `6.dp` 弹性冒出液态玻璃引用条；
- * - 完整渲染 `\n` 换行、QQ 行内 `[em]e...[/em]` 表情、`EmoPic` 表情贴图、`Pic` 配图与楼中楼用户头像/点赞；
- * - 命中 QQ 安全验证 `VerifyUrl` 时弹出应用内可见验证窗，验证完成后自动重发。
+ * 歌曲评论统一入口（手机与平板双形态自适应）：
+ * - **手机（width < 600dp）**：[IanBottomSheet]（锁高避让状态栏 + 精确窗口几何 IME 抬升 + 紧凑横屏关闭按钮）；
+ * - **平板非播放页入口（width >= 600dp）**：居中 `580.dp` 液态玻璃浮层（原生 `drawBackdrop` + `SpringPresets.liquidSheet`
+ *   + `.imePadding()` 零错位贴合键盘 + 顶栏关闭按钮）；
+ * - 平板全屏播放页内嵌右侧分栏请直接使用 [TabletPlayerCommentsPanel]。
  */
 @Composable
 fun CommentSheet(
@@ -165,15 +178,16 @@ fun CommentSheet(
     onDismiss: () -> Unit,
     currentUserNickname: String = "",
     currentUserAvatarUrl: String = "",
+    onLoginClick: (() -> Unit)? = null,
 ) {
+    val configuration = LocalConfiguration.current
+    val widthSizeClass = rememberWindowWidthSizeClass()
+    val useTabletModal = shouldUseTabletLayout(widthSizeClass)
+
     LaunchedEffect(songmid) { viewModel.load(songmid) }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val sortType by viewModel.sortType.collectAsStateWithLifecycle()
-    val sheetState = rememberGlasmioSheetState(skipPartiallyExpanded = true)
     val listState = key(songmid, sortType) { rememberLazyListState() }
-    val scrollEdge = rememberGlasmioHeaderScrollEdgeState(listState)
-    val colors = LocalGlassColors.current
-    val commentsTitle = stringResource(R.string.comments_title)
     var draftComment by rememberSaveable(songmid) { mutableStateOf("") }
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var replyTarget by remember(songmid) { mutableStateOf<CommentReplyTarget?>(null) }
@@ -186,7 +200,6 @@ fun CommentSheet(
 
     LaunchedEffect(replyFocusTrigger) {
         if (replyFocusTrigger > 0) {
-            // 等待引用条开始入场一帧后再聚焦，避免与主线程首帧布局争抢
             withFrameNanos { }
             runCatching {
                 composerFocusRequester.requestFocus()
@@ -194,12 +207,6 @@ fun CommentSheet(
             }
         }
     }
-
-    // 抽屉内部专属三层光学背板：供顶栏排序菜单、回复引用条与悬浮输入栏共享，绝不采样背后播放页
-    val listBackdrop = rememberLayerBackdrop()
-    val sheetCanvasColor = colors.groupedBackground
-    val baseBackdrop = rememberCanvasBackdrop { drawRect(sheetCanvasColor) }
-    val sheetBackdrop = rememberSharedGlassBackdrop(baseBackdrop, listBackdrop)
 
     fun sendDraft() {
         val text = draftComment.trim()
@@ -232,245 +239,267 @@ fun CommentSheet(
         }
     }
 
-    IanBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        contentWindowInsets = { WindowInsets.statusBars },
-        title = commentsTitle,
-        topBarBlurProgress = scrollEdge.value,
-        topBar = {
-            val menuBackdrop = LocalBlurBackdrop.current
-            val anchorBackdrop = LocalGlassBackdrop.current
+    if (useTabletModal) {
+        TabletCommentModalDialog(
+            songmid = songmid,
+            songTitle = songTitle,
+            state = state,
+            sortType = sortType,
+            listState = listState,
+            isLoggedIn = viewModel.isLoggedIn,
+            draftComment = draftComment,
+            onDraftChange = { draftComment = it.take(300) },
+            sortMenuExpanded = sortMenuExpanded,
+            onSortMenuExpandedChange = { sortMenuExpanded = it },
+            replyTarget = replyTarget,
+            onReplyTargetChange = { target ->
+                replyTarget = target
+                if (target != null) replyFocusTrigger++
+            },
+            composerFocusRequester = composerFocusRequester,
+            onSortSelect = { viewModel.setSortType(songmid, it) },
+            onRetry = { viewModel.load(songmid, sortType) },
+            onLoadMore = { viewModel.loadMore(songmid) },
+            onToggleLike = { comment, parentId -> viewModel.toggleLike(songmid, comment, parentId) },
+            onToggleReplies = { viewModel.toggleReplies(songmid, it) },
+            onLoadMoreReplies = { viewModel.loadMoreReplies(songmid, it) },
+            onDeleteComment = { comment, parentId -> viewModel.deleteComment(songmid, comment, parentId) },
+            onImageClick = { url, title -> viewerMedia = url to title.ifBlank { songTitle } },
+            onSend = ::sendDraft,
+            onLoginClick = onLoginClick,
+            onDismiss = onDismiss,
+        )
+    } else {
+        PhoneCommentBottomSheet(
+            songmid = songmid,
+            songTitle = songTitle,
+            state = state,
+            sortType = sortType,
+            listState = listState,
+            isLoggedIn = viewModel.isLoggedIn,
+            compactHeight = configuration.screenHeightDp < 480,
+            draftComment = draftComment,
+            onDraftChange = { draftComment = it.take(300) },
+            sortMenuExpanded = sortMenuExpanded,
+            onSortMenuExpandedChange = { sortMenuExpanded = it },
+            replyTarget = replyTarget,
+            onReplyTargetChange = { target ->
+                replyTarget = target
+                if (target != null) replyFocusTrigger++
+            },
+            composerFocusRequester = composerFocusRequester,
+            onSortSelect = { viewModel.setSortType(songmid, it) },
+            onRetry = { viewModel.load(songmid, sortType) },
+            onLoadMore = { viewModel.loadMore(songmid) },
+            onToggleLike = { comment, parentId -> viewModel.toggleLike(songmid, comment, parentId) },
+            onToggleReplies = { viewModel.toggleReplies(songmid, it) },
+            onLoadMoreReplies = { viewModel.loadMoreReplies(songmid, it) },
+            onDeleteComment = { comment, parentId -> viewModel.deleteComment(songmid, comment, parentId) },
+            onImageClick = { url, title -> viewerMedia = url to title.ifBlank { songTitle } },
+            onSend = ::sendDraft,
+            onLoginClick = onLoginClick,
+            onDismiss = onDismiss,
+        )
+    }
+
+    val verifyUrl = (state as? CommentUiState.Success)?.pendingVerifyUrl
+    if (!verifyUrl.isNullOrBlank()) {
+        CommentVerifyWebViewDialog(
+            url = verifyUrl,
+            onCompleted = { viewModel.onVerifyDismissed(retryAfterVerify = true) },
+            onDismiss = { viewModel.onVerifyDismissed(retryAfterVerify = false) },
+        )
+    }
+
+    val activeViewer = viewerMedia
+    if (activeViewer != null && activeViewer.first.isNotBlank()) {
+        FullscreenMediaViewerDialog(
+            imageUrl = activeViewer.first,
+            title = activeViewer.second,
+            onDismiss = { viewerMedia = null },
+        )
+    }
+}
+
+/**
+ * 平板全屏播放页内嵌右侧评论面板（与 `LYRICS` / `QUEUE` 同级，直接叠在播放器深色流体背景上，无黑幕遮挡）。
+ */
+@Composable
+fun TabletPlayerCommentsPanel(
+    songmid: String,
+    songTitle: String,
+    viewModel: CommentViewModel,
+    onClosePanel: () -> Unit,
+    currentUserNickname: String = "",
+    currentUserAvatarUrl: String = "",
+    onLoginClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    LaunchedEffect(songmid) { viewModel.load(songmid) }
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val sortType by viewModel.sortType.collectAsStateWithLifecycle()
+    val listState = key(songmid, sortType) { rememberLazyListState() }
+    val baseColors = LocalGlassColors.current
+    val darkPlayerColors = remember(baseColors.accent) {
+        defaultGlassColors(isDark = true, accent = baseColors.accent)
+    }
+
+    var draftComment by rememberSaveable(songmid) { mutableStateOf("") }
+    var sortMenuExpanded by remember { mutableStateOf(false) }
+    var replyTarget by remember(songmid) { mutableStateOf<CommentReplyTarget?>(null) }
+    var replyFocusTrigger by remember(songmid) { mutableIntStateOf(0) }
+    var viewerMedia by remember(songmid) { mutableStateOf<Pair<String, String>?>(null) }
+
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val composerFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(replyFocusTrigger) {
+        if (replyFocusTrigger > 0) {
+            withFrameNanos { }
+            runCatching {
+                composerFocusRequester.requestFocus()
+                keyboard?.show()
+            }
+        }
+    }
+
+    fun sendDraft() {
+        val text = draftComment.trim()
+        if (text.isEmpty()) return
+        val target = replyTarget
+        if (target == null) {
+            viewModel.postComment(
+                songmid = songmid,
+                content = text,
+                authorNickname = currentUserNickname,
+                authorAvatarUrl = currentUserAvatarUrl,
+            ) {
+                draftComment = ""
+                focusManager.clearFocus()
+                keyboard?.hide()
+            }
+        } else {
+            viewModel.replyToComment(
+                songmid = songmid,
+                target = target,
+                content = text,
+                authorNickname = currentUserNickname,
+                authorAvatarUrl = currentUserAvatarUrl,
+            ) {
+                draftComment = ""
+                replyTarget = null
+                focusManager.clearFocus()
+                keyboard?.hide()
+            }
+        }
+    }
+
+    // 面板局部背板（深色底 + 列表内容复用层，不自采样）供面板内菜单与玻璃输入栏使用
+    val listBackdrop = rememberLayerBackdrop()
+    val panelBaseColor = Color(0xFF141417)
+    val panelBaseBackdrop = rememberCanvasBackdrop { drawRect(panelBaseColor) }
+    val panelBackdrop = rememberSharedGlassBackdrop(panelBaseBackdrop, listBackdrop)
+
+    CompositionLocalProvider(
+        LocalGlassColors provides darkPlayerColors,
+        LocalBlurBackdrop provides panelBackdrop,
+        LocalGlassBackdrop provides panelBackdrop,
+    ) {
+        Column(
+            modifier = modifier
+                .padding(vertical = 8.dp)
+                .imePadding(),
+        ) {
+            // 与 TabletPlayerQueuePanel 像素对齐的右侧面板顶栏
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 20.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = commentsTitle,
-                        style = IosTypography.title3,
+                        text = stringResource(R.string.comments_title),
+                        style = IosTypography.title2,
                         fontWeight = FontWeight.Bold,
-                        color = colors.content,
+                        color = Color.White,
                     )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = when (val s = state) {
-                            is CommentUiState.Success ->
-                                if (s.total > 0) stringResource(R.string.comments_count_format, s.total)
-                                else songTitle
-                            else -> songTitle
-                        },
-                        style = IosTypography.caption1,
-                        color = colors.secondaryContent,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    val subtitle = when (val s = state) {
+                        is CommentUiState.Success ->
+                            if (s.total > 0) stringResource(R.string.comments_count_format, s.total)
+                            else songTitle
+                        else -> songTitle
+                    }
+                    if (subtitle.isNotBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = IosTypography.caption1,
+                            color = Color.White.copy(alpha = 0.62f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
 
-                // 推荐 / 最热 / 最新 排序菜单（折射当前抽屉玻璃与列表内容，保持真实液态玻璃透光）
-                GlasmioMenu(
+                CommentSortMenuButton(
+                    sortType = sortType,
                     expanded = sortMenuExpanded,
                     onExpandedChange = { sortMenuExpanded = it },
-                    itemCount = CommentSortType.entries.size,
-                    backdrop = menuBackdrop,
-                    anchor = { onOpen ->
-                        GlasmioButton(
-                            onClick = onOpen,
-                            size = GlasmioButtonSize.Small,
-                            backdrop = anchorBackdrop,
-                        ) {
-                            Text(
-                                text = commentSortLabel(sortType),
-                                style = IosTypography.footnote,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.accent,
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            SfIcon(
-                                systemName = "chevron.up.chevron.down",
-                                contentDescription = stringResource(R.string.comment_sort_label),
-                                tint = colors.accent,
-                                size = 11.dp,
-                            )
-                        }
-                    },
-                ) { childBackdrop, close ->
-                    CommentSortType.entries.forEach { option ->
-                        GlasmioMenuItem(
-                            title = commentSortLabel(option),
-                            systemName = if (sortType == option) "checkmark" else null,
-                            backdrop = childBackdrop,
-                            onClick = {
-                                close()
-                                viewModel.setSortType(songmid, option)
-                            },
-                        )
-                    }
-                }
-            }
-        },
-    ) {
-        val sheetPadding = LocalGlasmioSheetContentPadding.current
-        val density = LocalDensity.current
-        val successState = state as? CommentUiState.Success
-        val isPosting = successState?.isPosting == true || successState?.replyingTo != null
-
-        val imeInsets = WindowInsets.ime
-        val restBottomPadding = sheetPadding.calculateBottomPadding() + 10.dp
-        var composerAreaHeight by remember { mutableStateOf(56.dp) }
-        val listBottomInset = composerAreaHeight + restBottomPadding + 14.dp
-        // IME 抬升上界：键盘占满（分屏 / 悬浮窗）时回复栏也必须留在屏幕内
-        val screenHeightPx = with(density) { LocalConfiguration.current.screenHeightDp.dp.roundToPx() }
-
-        val statePhase = when (val s = state) {
-            is CommentUiState.Loading -> 0
-            is CommentUiState.Error -> 1
-            is CommentUiState.Success -> if (s.comments.isEmpty()) 2 else 3
-        }
-
-        Box(modifier = Modifier.fillMaxSize()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .layerBackdrop(listBackdrop)
-                    .trackBackdropPosition(listBackdrop),
-            ) {
-                AnimatedContent(
-                    targetState = statePhase,
-                    transitionSpec = {
-                        fadeIn(tween(220)).togetherWith(fadeOut(tween(150)))
-                    },
-                    label = "CommentStateCrossfade",
-                ) { phase ->
-                    when (phase) {
-                        0 -> CenterBox(sheetPadding, listBottomInset) {
-                            IanProgressIndicator(color = colors.content, size = 24.dp)
-                        }
-
-                        1 -> CenterBox(sheetPadding, listBottomInset) {
-                            Text(
-                                text = stringResource(R.string.comments_failed),
-                                style = IosTypography.subheadline,
-                                color = colors.secondaryContent,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
-
-                        2 -> CenterBox(sheetPadding, listBottomInset) {
-                            Text(
-                                text = stringResource(R.string.comments_empty),
-                                style = IosTypography.subheadline,
-                                color = colors.secondaryContent,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
-
-                        else -> {
-                            val s = state as? CommentUiState.Success
-                            if (s != null) {
-                                CommentList(
-                                    listState = listState,
-                                    sheetPadding = sheetPadding,
-                                    bottomPadding = listBottomInset,
-                                    comments = s.comments,
-                                    loadingMore = s.loadingMore,
-                                    exhausted = s.exhausted,
-                                    replies = s.replies,
-                                    loadingReplies = s.loadingReplies,
-                                    repliesHasMore = s.repliesHasMore,
-                                    collapsedReplyIds = s.collapsedReplyIds,
-                                    replyErrors = s.replyErrors,
-                                    sheetBackdrop = sheetBackdrop,
-                                    onLoadMore = { viewModel.loadMore(songmid) },
-                                    onToggleLike = { comment, parentId ->
-                                        viewModel.toggleLike(songmid, comment, parentId)
-                                    },
-                                    onToggleReplies = { viewModel.toggleReplies(songmid, it) },
-                                    onLoadMoreReplies = { viewModel.loadMoreReplies(songmid, it) },
-                                    onReplyTo = { target ->
-                                        replyTarget = target
-                                        replyFocusTrigger++
-                                    },
-                                    onDeleteComment = { comment, parentId ->
-                                        viewModel.deleteComment(songmid, comment, parentId)
-                                    },
-                                    onImageClick = { url, title ->
-                                        viewerMedia = url to title.ifBlank { songTitle }
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 底部组合区：上方液态玻璃回复引用条（6dp 间距弹性冒出）+ 下方悬浮输入条
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = restBottomPadding)
-                    .offset {
-                        // 净抬升 = 键盘遮挡高度 - 已施加的抽屉底部安全区；
-                        // 按屏幕高度钳位，杜绝分屏 / 悬浮窗下键盘占满时回复栏被顶出屏幕顶部。
-                        val imePx = imeInsets.getBottom(this)
-                        val restPx = sheetPadding.calculateBottomPadding().roundToPx()
-                        val maxLiftPx = (screenHeightPx - composerAreaHeight.roundToPx())
-                            .coerceAtLeast(0)
-                        val liftPx = (imePx - restPx).coerceIn(0, maxLiftPx)
-                        IntOffset(0, -liftPx)
-                    }
-                    .onSizeChanged { composerAreaHeight = with(density) { it.height.toDp() } },
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                var rememberedReplyTarget by remember(songmid) { mutableStateOf<CommentReplyTarget?>(null) }
-                if (replyTarget != null) {
-                    rememberedReplyTarget = replyTarget
-                }
-                AnimatedVisibility(
-                    visible = replyTarget != null,
-                    enter = expandVertically(
-                        animationSpec = SpringPresets.liquidDroplet(),
-                        expandFrom = Alignment.Bottom,
-                    ) + scaleIn(
-                        animationSpec = SpringPresets.liquidDroplet(),
-                        initialScale = 0.92f,
-                        transformOrigin = TransformOrigin(0.5f, 1f),
-                    ) + fadeIn(tween(180)),
-                    exit = shrinkVertically(
-                        animationSpec = SpringPresets.liquidDroplet(),
-                        shrinkTowards = Alignment.Bottom,
-                    ) + scaleOut(
-                        animationSpec = SpringPresets.liquidDroplet(),
-                        targetScale = 0.94f,
-                        transformOrigin = TransformOrigin(0.5f, 1f),
-                    ) + fadeOut(tween(140)),
-                ) {
-                    val activeTarget = replyTarget ?: rememberedReplyTarget
-                    if (activeTarget != null) {
-                        ReplyContextGlassBanner(
-                            target = activeTarget,
-                            backdrop = sheetBackdrop,
-                            onCancel = { replyTarget = null },
-                        )
-                    }
-                }
-
-                FloatingGlassCommentComposer(
-                    value = draftComment,
-                    onValueChange = { draftComment = it.take(300) },
-                    isPosting = isPosting,
-                    backdrop = sheetBackdrop,
-                    focusRequester = composerFocusRequester,
-                    onSend = ::sendDraft,
-                    replyToNickname = replyTarget?.targetNickname.orEmpty(),
-                    modifier = Modifier.fillMaxWidth(),
+                    menuBackdrop = panelBackdrop,
+                    anchorBackdrop = panelBaseBackdrop,
+                    onSelect = { viewModel.setSortType(songmid, it) },
                 )
+
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.14f))
+                        .clickable(role = Role.Button, onClick = onClosePanel),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    SfIcon(
+                        systemName = "xmark",
+                        contentDescription = stringResource(R.string.tablet_player_close_panel),
+                        tint = Color.White,
+                        size = 13.dp,
+                        weight = FontWeight.SemiBold,
+                    )
+                }
             }
+
+            CommentBodySection(
+                songmid = songmid,
+                songTitle = songTitle,
+                state = state,
+                listState = listState,
+                isLoggedIn = viewModel.isLoggedIn,
+                sheetPadding = PaddingValues(0.dp),
+                restBottomPadding = 8.dp,
+                useManualImeOffset = false,
+                listBackdrop = listBackdrop,
+                sheetBackdrop = panelBackdrop,
+                draftComment = draftComment,
+                onDraftChange = { draftComment = it.take(300) },
+                replyTarget = replyTarget,
+                onReplyTargetChange = { target ->
+                    replyTarget = target
+                    if (target != null) replyFocusTrigger++
+                },
+                composerFocusRequester = composerFocusRequester,
+                onRetry = { viewModel.load(songmid, sortType) },
+                onLoadMore = { viewModel.loadMore(songmid) },
+                onToggleLike = { comment, parentId -> viewModel.toggleLike(songmid, comment, parentId) },
+                onToggleReplies = { viewModel.toggleReplies(songmid, it) },
+                onLoadMoreReplies = { viewModel.loadMoreReplies(songmid, it) },
+                onDeleteComment = { comment, parentId -> viewModel.deleteComment(songmid, comment, parentId) },
+                onImageClick = { url, title -> viewerMedia = url to title.ifBlank { songTitle } },
+                onSend = ::sendDraft,
+                onLoginClick = onLoginClick,
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 
@@ -490,6 +519,686 @@ fun CommentSheet(
             title = activeViewer.second,
             onDismiss = { viewerMedia = null },
         )
+    }
+}
+
+/**
+ * 平板非播放页入口：居中 `580.dp` 液态玻璃浮层（解决 600–839dp 撑满与 >=840dp 过宽 936dp 以及 Floating IME 悬空问题）。
+ */
+@Composable
+private fun TabletCommentModalDialog(
+    songmid: String,
+    songTitle: String,
+    state: CommentUiState,
+    sortType: CommentSortType,
+    listState: LazyListState,
+    isLoggedIn: Boolean,
+    draftComment: String,
+    onDraftChange: (String) -> Unit,
+    sortMenuExpanded: Boolean,
+    onSortMenuExpandedChange: (Boolean) -> Unit,
+    replyTarget: CommentReplyTarget?,
+    onReplyTargetChange: (CommentReplyTarget?) -> Unit,
+    composerFocusRequester: FocusRequester,
+    onSortSelect: (CommentSortType) -> Unit,
+    onRetry: () -> Unit,
+    onLoadMore: () -> Unit,
+    onToggleLike: (comment: Comment, parentCommentId: String?) -> Unit,
+    onToggleReplies: (Comment) -> Unit,
+    onLoadMoreReplies: (Comment) -> Unit,
+    onDeleteComment: (comment: Comment, parentCommentId: String?) -> Unit,
+    onImageClick: (url: String, title: String) -> Unit,
+    onSend: () -> Unit,
+    onLoginClick: (() -> Unit)?,
+    onDismiss: () -> Unit,
+) {
+    val presenterBackdrop = LocalIanSheetPresenterBackdrop.current ?: LocalBlurBackdrop.current
+    val colors = LocalGlassColors.current
+    val modalShape = remember { ContinuousRoundedRectangle(32.dp) }
+    val enterProgress = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        enterProgress.animateTo(1f, SpringPresets.liquidSheet())
+    }
+
+    val listBackdrop = rememberLayerBackdrop()
+    val sheetCanvasColor = colors.groupedBackground.copy(alpha = 1f)
+    val baseBackdrop = rememberCanvasBackdrop { drawRect(sheetCanvasColor) }
+    val sheetBackdrop = rememberSharedGlassBackdrop(baseBackdrop, listBackdrop)
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = if (colors.isDark) 0.48f else 0.22f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                )
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 24.dp, vertical = 20.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = TabletModalSheetMaxWidthDp.dp)
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.86f)
+                    .graphicsLayer {
+                        val p = enterProgress.value
+                        val scale = 0.94f + 0.06f * p
+                        scaleX = scale
+                        scaleY = scale
+                        alpha = p.coerceIn(0f, 1f)
+                    }
+                    .clip(modalShape)
+                    .drawBackdrop(
+                        backdrop = presenterBackdrop,
+                        shape = { modalShape },
+                        effects = {
+                            vibrancy()
+                            blur(24.dp.toPx())
+                            lens(24.dp.toPx(), 24.dp.toPx())
+                        },
+                        onDrawSurface = {
+                            drawRect(colors.groupedBackground.copy(alpha = if (colors.isDark) 0.90f else 0.93f))
+                        },
+                    )
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
+            ) {
+                // 顶部栏：标题/数量 + 排序菜单 + 原生关闭圆钮
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 22.dp, end = 16.dp, top = 16.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.comments_title),
+                            style = IosTypography.title3,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.content,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = when (state) {
+                                is CommentUiState.Success ->
+                                    if (state.total > 0) stringResource(R.string.comments_count_format, state.total)
+                                    else songTitle
+                                else -> songTitle
+                            },
+                            style = IosTypography.caption1,
+                            color = colors.secondaryContent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    CommentSortMenuButton(
+                        sortType = sortType,
+                        expanded = sortMenuExpanded,
+                        onExpandedChange = onSortMenuExpandedChange,
+                        menuBackdrop = sheetBackdrop,
+                        anchorBackdrop = baseBackdrop,
+                        onSelect = onSortSelect,
+                    )
+
+                    CommentCloseCircleButton(
+                        onClick = onDismiss,
+                    )
+                }
+
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = colors.separator,
+                )
+
+                CommentBodySection(
+                    songmid = songmid,
+                    songTitle = songTitle,
+                    state = state,
+                    listState = listState,
+                    isLoggedIn = isLoggedIn,
+                    sheetPadding = PaddingValues(0.dp),
+                    restBottomPadding = 14.dp,
+                    useManualImeOffset = false,
+                    listBackdrop = listBackdrop,
+                    sheetBackdrop = sheetBackdrop,
+                    draftComment = draftComment,
+                    onDraftChange = onDraftChange,
+                    replyTarget = replyTarget,
+                    onReplyTargetChange = onReplyTargetChange,
+                    composerFocusRequester = composerFocusRequester,
+                    onRetry = onRetry,
+                    onLoadMore = onLoadMore,
+                    onToggleLike = onToggleLike,
+                    onToggleReplies = onToggleReplies,
+                    onLoadMoreReplies = onLoadMoreReplies,
+                    onDeleteComment = onDeleteComment,
+                    onImageClick = onImageClick,
+                    onSend = onSend,
+                    onLoginClick = onLoginClick,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhoneCommentBottomSheet(
+    songmid: String,
+    songTitle: String,
+    state: CommentUiState,
+    sortType: CommentSortType,
+    listState: LazyListState,
+    isLoggedIn: Boolean,
+    compactHeight: Boolean,
+    draftComment: String,
+    onDraftChange: (String) -> Unit,
+    sortMenuExpanded: Boolean,
+    onSortMenuExpandedChange: (Boolean) -> Unit,
+    replyTarget: CommentReplyTarget?,
+    onReplyTargetChange: (CommentReplyTarget?) -> Unit,
+    composerFocusRequester: FocusRequester,
+    onSortSelect: (CommentSortType) -> Unit,
+    onRetry: () -> Unit,
+    onLoadMore: () -> Unit,
+    onToggleLike: (comment: Comment, parentCommentId: String?) -> Unit,
+    onToggleReplies: (Comment) -> Unit,
+    onLoadMoreReplies: (Comment) -> Unit,
+    onDeleteComment: (comment: Comment, parentCommentId: String?) -> Unit,
+    onImageClick: (url: String, title: String) -> Unit,
+    onSend: () -> Unit,
+    onLoginClick: (() -> Unit)?,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberGlasmioSheetState(skipPartiallyExpanded = true)
+    val scrollEdge = rememberGlasmioHeaderScrollEdgeState(listState)
+    val colors = LocalGlassColors.current
+    val commentsTitle = stringResource(R.string.comments_title)
+
+    // 单层 reuseContent = true 列表背板（与输入条为兄弟节点，零双倍绘制且零自采样）
+    val listBackdrop = rememberLayerBackdrop()
+    val sheetCanvasColor = colors.groupedBackground.copy(alpha = 1f)
+    val baseBackdrop = rememberCanvasBackdrop { drawRect(sheetCanvasColor) }
+    val sheetBackdrop = rememberSharedGlassBackdrop(baseBackdrop, listBackdrop)
+
+    IanBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        contentWindowInsets = { WindowInsets.statusBars },
+        title = commentsTitle,
+        topBarBlurProgress = scrollEdge.value,
+        topBar = {
+            val menuBackdrop = LocalBlurBackdrop.current
+            val anchorBackdrop = LocalGlassBackdrop.current
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = commentsTitle,
+                        style = IosTypography.title3,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.content,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = when (state) {
+                            is CommentUiState.Success ->
+                                if (state.total > 0) stringResource(R.string.comments_count_format, state.total)
+                                else songTitle
+                            else -> songTitle
+                        },
+                        style = IosTypography.caption1,
+                        color = colors.secondaryContent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                CommentSortMenuButton(
+                    sortType = sortType,
+                    expanded = sortMenuExpanded,
+                    onExpandedChange = onSortMenuExpandedChange,
+                    menuBackdrop = menuBackdrop,
+                    anchorBackdrop = anchorBackdrop,
+                    onSelect = onSortSelect,
+                )
+
+                // 紧凑高度（横屏/分屏全屏抽屉禁用了下滑与点击遮罩退出）必须提供可见关闭按钮
+                if (compactHeight) {
+                    CommentCloseCircleButton(onClick = onDismiss)
+                }
+            }
+        },
+    ) {
+        val sheetPadding = LocalGlasmioSheetContentPadding.current
+        val restBottomPadding = sheetPadding.calculateBottomPadding() + 10.dp
+
+        CommentBodySection(
+            songmid = songmid,
+            songTitle = songTitle,
+            state = state,
+            listState = listState,
+            isLoggedIn = isLoggedIn,
+            sheetPadding = sheetPadding,
+            restBottomPadding = restBottomPadding,
+            useManualImeOffset = true,
+            listBackdrop = listBackdrop,
+            sheetBackdrop = sheetBackdrop,
+            draftComment = draftComment,
+            onDraftChange = onDraftChange,
+            replyTarget = replyTarget,
+            onReplyTargetChange = onReplyTargetChange,
+            composerFocusRequester = composerFocusRequester,
+            onRetry = onRetry,
+            onLoadMore = onLoadMore,
+            onToggleLike = onToggleLike,
+            onToggleReplies = onToggleReplies,
+            onLoadMoreReplies = onLoadMoreReplies,
+            onDeleteComment = onDeleteComment,
+            onImageClick = onImageClick,
+            onSend = onSend,
+            onLoginClick = onLoginClick,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+}
+
+@Composable
+private fun CommentSortMenuButton(
+    sortType: CommentSortType,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    menuBackdrop: Backdrop,
+    anchorBackdrop: Backdrop,
+    onSelect: (CommentSortType) -> Unit,
+) {
+    val colors = LocalGlassColors.current
+    GlasmioMenu(
+        expanded = expanded,
+        onExpandedChange = onExpandedChange,
+        itemCount = CommentSortType.entries.size,
+        backdrop = menuBackdrop,
+        anchor = { onOpen ->
+            GlasmioButton(
+                onClick = onOpen,
+                size = GlasmioButtonSize.Small,
+                backdrop = anchorBackdrop,
+            ) {
+                Text(
+                    text = commentSortLabel(sortType),
+                    style = IosTypography.footnote,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.accent,
+                )
+                Spacer(Modifier.width(4.dp))
+                SfIcon(
+                    systemName = "chevron.up.chevron.down",
+                    contentDescription = stringResource(R.string.comment_sort_label),
+                    tint = colors.accent,
+                    size = 11.dp,
+                )
+            }
+        },
+    ) { childBackdrop, close ->
+        CommentSortType.entries.forEach { option ->
+            GlasmioMenuItem(
+                title = commentSortLabel(option),
+                systemName = if (sortType == option) "checkmark" else null,
+                backdrop = childBackdrop,
+                onClick = {
+                    close()
+                    onSelect(option)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun CommentCloseCircleButton(
+    onClick: () -> Unit,
+) {
+    val colors = LocalGlassColors.current
+    Box(
+        modifier = Modifier
+            .size(32.dp)
+            .clip(CircleShape)
+            .background(colors.secondaryContent.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        SfIcon(
+            systemName = "xmark",
+            contentDescription = stringResource(R.string.comments_close),
+            tint = colors.content,
+            size = 12.dp,
+            weight = FontWeight.SemiBold,
+        )
+    }
+}
+
+@Composable
+private fun CommentBodySection(
+    songmid: String,
+    songTitle: String,
+    state: CommentUiState,
+    listState: LazyListState,
+    isLoggedIn: Boolean,
+    sheetPadding: PaddingValues,
+    restBottomPadding: Dp,
+    useManualImeOffset: Boolean,
+    listBackdrop: io.github.neoruaa.glasmio.glass.render.backdrops.LayerBackdrop,
+    sheetBackdrop: Backdrop,
+    draftComment: String,
+    onDraftChange: (String) -> Unit,
+    replyTarget: CommentReplyTarget?,
+    onReplyTargetChange: (CommentReplyTarget?) -> Unit,
+    composerFocusRequester: FocusRequester,
+    onRetry: () -> Unit,
+    onLoadMore: () -> Unit,
+    onToggleLike: (comment: Comment, parentCommentId: String?) -> Unit,
+    onToggleReplies: (Comment) -> Unit,
+    onLoadMoreReplies: (Comment) -> Unit,
+    onDeleteComment: (comment: Comment, parentCommentId: String?) -> Unit,
+    onImageClick: (url: String, title: String) -> Unit,
+    onSend: () -> Unit,
+    onLoginClick: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalGlassColors.current
+    val density = LocalDensity.current
+    val view = LocalView.current
+    val successState = state as? CommentUiState.Success
+    val isPosting = successState?.isPosting == true || successState?.replyingTo != null
+
+    val imeInsets = WindowInsets.ime
+    var composerAreaHeight by remember { mutableStateOf(56.dp) }
+    val listBottomInset = composerAreaHeight + restBottomPadding + 14.dp
+    // 非 State 容器记录当前内容区在窗口中的底边与高度，零重组修正 Floating/Bottom 键盘抬升距离
+    val bodyGeometryPx = remember { IntArray(2) } // [0]=bottomInWindowPx, [1]=heightPx
+
+    val statePhase = when (state) {
+        is CommentUiState.Loading -> 0
+        is CommentUiState.Error -> 1
+        is CommentUiState.Success -> if (state.comments.isEmpty()) 2 else 3
+    }
+
+    Box(
+        modifier = modifier.onGloballyPositioned { coords ->
+            val bounds = coords.boundsInWindow()
+            bodyGeometryPx[0] = bounds.bottom.roundToInt()
+            bodyGeometryPx[1] = coords.size.height
+        },
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .layerBackdrop(listBackdrop, reuseContent = true)
+                .trackBackdropPosition(listBackdrop),
+        ) {
+            AnimatedContent(
+                targetState = statePhase,
+                transitionSpec = {
+                    fadeIn(tween(220)).togetherWith(fadeOut(tween(150)))
+                },
+                label = "CommentStateCrossfade",
+            ) { phase ->
+                when (phase) {
+                    0 -> CenterBox(sheetPadding, listBottomInset) {
+                        IanProgressIndicator(color = colors.content, size = 24.dp)
+                    }
+
+                    1 -> CenterBox(sheetPadding, listBottomInset) {
+                        CommentContentUnavailable(
+                            systemName = "exclamationmark.triangle",
+                            title = stringResource(R.string.comments_failed),
+                            subtitle = (state as? CommentUiState.Error)?.message
+                                ?.takeIf { it.isNotBlank() }
+                                ?: stringResource(R.string.comments_need_cookie),
+                            actionLabel = stringResource(R.string.comments_retry),
+                            onAction = onRetry,
+                        )
+                    }
+
+                    2 -> CenterBox(sheetPadding, listBottomInset) {
+                        CommentContentUnavailable(
+                            systemName = "bubble.left.and.bubble.right",
+                            title = stringResource(R.string.comments_empty),
+                            subtitle = stringResource(R.string.comments_empty_desc),
+                        )
+                    }
+
+                    else -> {
+                        val s = state as? CommentUiState.Success
+                        if (s != null) {
+                            CommentList(
+                                listState = listState,
+                                sheetPadding = sheetPadding,
+                                bottomPadding = listBottomInset,
+                                addImeSpacer = useManualImeOffset,
+                                comments = s.comments,
+                                loadingMore = s.loadingMore,
+                                exhausted = s.exhausted,
+                                replies = s.replies,
+                                loadingReplies = s.loadingReplies,
+                                repliesHasMore = s.repliesHasMore,
+                                collapsedReplyIds = s.collapsedReplyIds,
+                                replyErrors = s.replyErrors,
+                                sheetBackdrop = sheetBackdrop,
+                                onLoadMore = onLoadMore,
+                                onToggleLike = onToggleLike,
+                                onToggleReplies = onToggleReplies,
+                                onLoadMoreReplies = onLoadMoreReplies,
+                                onReplyTo = onReplyTargetChange,
+                                onDeleteComment = onDeleteComment,
+                                onImageClick = onImageClick,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 底部组合区：上方液态玻璃回复引用条（6dp 间距弹性冒出）+ 下方悬浮输入条
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = restBottomPadding)
+                .then(
+                    if (useManualImeOffset) {
+                        Modifier.offset {
+                            val imePx = imeInsets.getBottom(this)
+                            val restPx = sheetPadding.calculateBottomPadding().roundToPx()
+                            val windowHeightPx = view.rootView.height.coerceAtLeast(1)
+                            val bodyBottomPx = bodyGeometryPx[0].takeIf { it > 0 } ?: windowHeightPx
+                            val bodyHeightPx = bodyGeometryPx[1].takeIf { it > 0 } ?: windowHeightPx
+                            val floatingBottomGapPx = (windowHeightPx - bodyBottomPx).coerceAtLeast(0)
+                            val topSafePx = sheetPadding.calculateTopPadding().roundToPx()
+                            val maxLiftPx = (bodyHeightPx - topSafePx - composerAreaHeight.roundToPx())
+                                .coerceAtLeast(0)
+                            val liftPx = (imePx - floatingBottomGapPx - restPx).coerceIn(0, maxLiftPx)
+                            IntOffset(0, -liftPx)
+                        }
+                    } else {
+                        Modifier
+                    },
+                )
+                .onSizeChanged { composerAreaHeight = with(density) { it.height.toDp() } },
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            var rememberedReplyTarget by remember(songmid) { mutableStateOf<CommentReplyTarget?>(null) }
+            if (replyTarget != null) {
+                rememberedReplyTarget = replyTarget
+            }
+            AnimatedVisibility(
+                visible = replyTarget != null && isLoggedIn,
+                enter = expandVertically(
+                    animationSpec = SpringPresets.liquidDroplet(),
+                    expandFrom = Alignment.Bottom,
+                ) + scaleIn(
+                    animationSpec = SpringPresets.liquidDroplet(),
+                    initialScale = 0.92f,
+                    transformOrigin = TransformOrigin(0.5f, 1f),
+                ) + fadeIn(tween(180)),
+                exit = shrinkVertically(
+                    animationSpec = SpringPresets.liquidDroplet(),
+                    shrinkTowards = Alignment.Bottom,
+                ) + scaleOut(
+                    animationSpec = SpringPresets.liquidDroplet(),
+                    targetScale = 0.94f,
+                    transformOrigin = TransformOrigin(0.5f, 1f),
+                ) + fadeOut(tween(140)),
+            ) {
+                val activeTarget = replyTarget ?: rememberedReplyTarget
+                if (activeTarget != null) {
+                    ReplyContextGlassBanner(
+                        target = activeTarget,
+                        backdrop = sheetBackdrop,
+                        onCancel = { onReplyTargetChange(null) },
+                    )
+                }
+            }
+
+            if (isLoggedIn) {
+                FloatingGlassCommentComposer(
+                    value = draftComment,
+                    onValueChange = onDraftChange,
+                    isPosting = isPosting,
+                    backdrop = sheetBackdrop,
+                    focusRequester = composerFocusRequester,
+                    onSend = onSend,
+                    replyToNickname = replyTarget?.targetNickname.orEmpty(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                GuestLoginCommentPrompt(
+                    backdrop = sheetBackdrop,
+                    onClick = {
+                        if (onLoginClick != null) {
+                            onLoginClick()
+                        } else {
+                            AppToastManager.show("请先登录 QQ 音乐账号后再发表评论")
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+}
+
+/** 纯正 iOS 26 无圆底 ContentUnavailableView（供评论空态与失败重试复用）。 */
+@Composable
+private fun CommentContentUnavailable(
+    systemName: String,
+    title: String,
+    subtitle: String,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    val colors = LocalGlassColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        SfIcon(
+            systemName = systemName,
+            contentDescription = null,
+            tint = colors.tertiaryContent,
+            size = 42.dp,
+        )
+        Text(
+            text = title,
+            style = IosTypography.title3,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.content,
+            textAlign = TextAlign.Center,
+        )
+        if (subtitle.isNotBlank()) {
+            Text(
+                text = subtitle,
+                style = IosTypography.subheadline,
+                color = colors.secondaryContent,
+                textAlign = TextAlign.Center,
+            )
+        }
+        if (!actionLabel.isNullOrBlank() && onAction != null) {
+            GlasmioButton(
+                onClick = onAction,
+                size = GlasmioButtonSize.Small,
+                modifier = Modifier.padding(top = 6.dp),
+            ) {
+                Text(text = actionLabel, maxLines = 1, softWrap = false)
+            }
+        }
+    }
+}
+
+@Composable
+private fun GuestLoginCommentPrompt(
+    backdrop: Backdrop,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalGlassColors.current
+    GlassSurface(
+        onClick = onClick,
+        shape = Capsule(),
+        style = GlassSurfaceStyle.Navigation,
+        backdrop = backdrop,
+        nativeNavigationFlex = true,
+        modifier = modifier.heightIn(min = 48.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            SfIcon(
+                systemName = "person.crop.circle",
+                contentDescription = null,
+                tint = colors.accent,
+                size = 16.dp,
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = stringResource(R.string.comments_login_to_comment),
+                style = IosTypography.subheadline,
+                fontWeight = FontWeight.Medium,
+                color = colors.accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -642,20 +1351,36 @@ private fun FloatingGlassCommentComposer(
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = { if (canSend) onSend() }),
                     decorationBox = { inner ->
-                        if (value.isEmpty()) {
-                            Text(
-                                text = if (replyToNickname.isBlank()) {
-                                    stringResource(R.string.comments_input_placeholder)
-                                } else {
-                                    stringResource(R.string.comments_reply_placeholder, replyToNickname)
-                                },
-                                style = IosTypography.body,
-                                color = colors.secondaryContent,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                if (value.isEmpty()) {
+                                    Text(
+                                        text = if (replyToNickname.isBlank()) {
+                                            stringResource(R.string.comments_input_placeholder)
+                                        } else {
+                                            stringResource(R.string.comments_reply_placeholder, replyToNickname)
+                                        },
+                                        style = IosTypography.body,
+                                        color = colors.secondaryContent,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                inner()
+                            }
+                            if (value.length >= 240) {
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "${value.length}/300",
+                                    style = IosTypography.caption2,
+                                    color = if (value.length >= 295) MelodixColors.Favorite else colors.tertiaryContent,
+                                    maxLines = 1,
+                                )
+                            }
                         }
-                        inner()
                     },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -726,6 +1451,7 @@ private fun CommentList(
     listState: LazyListState,
     sheetPadding: PaddingValues,
     bottomPadding: Dp,
+    addImeSpacer: Boolean,
     comments: List<Comment>,
     loadingMore: Boolean,
     exhausted: Boolean,
@@ -864,8 +1590,10 @@ private fun CommentList(
                 }
             }
         }
-        item(key = "comments-ime-spacer", contentType = "ime_spacer") {
-            Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.ime))
+        if (addImeSpacer) {
+            item(key = "comments-ime-spacer", contentType = "ime_spacer") {
+                Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.ime))
+            }
         }
     }
 }
@@ -896,7 +1624,7 @@ private fun CommentHeaderItem(
     var menuExpanded by remember(comment.id) { mutableStateOf(false) }
 
     val menuCount = 1 + (if (canCopy) 1 else 0) + (if (comment.isSelf) 1 else 0)
-    val pressScale by animateFloatAsState(
+    val pressScaleState = animateFloatAsState(
         targetValue = if (menuExpanded) 0.985f else 1f,
         animationSpec = SpringPresets.liquidPress(),
         label = "CommentLongPressScale",
@@ -907,8 +1635,9 @@ private fun CommentHeaderItem(
             modifier = Modifier
                 .fillMaxWidth()
                 .graphicsLayer {
-                    scaleX = pressScale
-                    scaleY = pressScale
+                    val s = pressScaleState.value
+                    scaleX = s
+                    scaleY = s
                 }
                 .combinedClickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -943,30 +1672,38 @@ private fun CommentHeaderItem(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        text = comment.nickname.ifBlank { anon },
-                        style = IosTypography.footnote,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.secondaryContent,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    val metaText = buildString {
-                        append(relativeTimeText(comment.timeSeconds))
-                        if (comment.location.isNotBlank()) {
-                            append(" · ")
-                            append(comment.location)
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = comment.nickname.ifBlank { anon },
+                            style = IosTypography.footnote,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.secondaryContent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        val metaText = buildString {
+                            append(relativeTimeText(comment.timeSeconds))
+                            if (comment.location.isNotBlank()) {
+                                append(" · ")
+                                append(comment.location)
+                            }
+                        }
+                        if (metaText.isNotEmpty()) {
+                            Text(
+                                text = metaText,
+                                style = IosTypography.caption1,
+                                color = colors.tertiaryContent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.wrapContentWidth(unbounded = false),
+                            )
                         }
                     }
-                    Text(
-                        text = metaText,
-                        style = IosTypography.caption1,
-                        color = colors.tertiaryContent,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
                     CommentLikeButton(
                         isLiked = comment.isLiked,
                         likedCount = comment.likedCount,
@@ -1318,7 +2055,8 @@ private fun CommentRichBody(
         }
         str to codes
     }
-    val inlineContent = remember(emojiCodes) {
+    val context = LocalContext.current
+    val inlineContent = remember(emojiCodes, context) {
         emojiCodes.associateWith { code ->
             InlineTextContent(
                 Placeholder(
@@ -1327,20 +2065,29 @@ private fun CommentRichBody(
                     placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter,
                 )
             ) {
-                SubcomposeAsyncImage(
-                    model = "https://y.qq.com/mediastyle/global/emoji/img/$code.png",
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize(),
-                    error = {
-                        SfIcon(
-                            systemName = "face.smiling",
-                            contentDescription = null,
-                            tint = LocalGlassColors.current.secondaryContent,
-                            size = 15.dp,
-                        )
-                    },
-                )
+                var failed by remember(code) { mutableStateOf(false) }
+                val request = remember(code, context) {
+                    ImageRequest.Builder(context)
+                        .data("https://y.qq.com/mediastyle/global/emoji/img/$code.png")
+                        .crossfade(false)
+                        .build()
+                }
+                if (failed) {
+                    SfIcon(
+                        systemName = "face.smiling",
+                        contentDescription = null,
+                        tint = LocalGlassColors.current.secondaryContent,
+                        size = 15.dp,
+                    )
+                } else {
+                    AsyncImage(
+                        model = request,
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        onError = { failed = true },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
         }
     }
@@ -1422,7 +2169,7 @@ private fun ReplyCardRow(
     val canCopy = reply.content.isNotBlank()
     val menuCount = 1 + (if (canCopy) 1 else 0) + (if (reply.isSelf) 1 else 0)
     var menuExpanded by remember(reply.id) { mutableStateOf(false) }
-    val pressScale by animateFloatAsState(
+    val pressScaleState = animateFloatAsState(
         targetValue = if (menuExpanded) 0.985f else 1f,
         animationSpec = SpringPresets.liquidPress(),
         label = "ReplyLongPressScale",
@@ -1441,8 +2188,9 @@ private fun ReplyCardRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .graphicsLayer {
-                    scaleX = pressScale
-                    scaleY = pressScale
+                    val s = pressScaleState.value
+                    scaleX = s
+                    scaleY = s
                 }
                 .clip(rowShape)
                 .background(blockBg),
@@ -1496,43 +2244,47 @@ private fun ReplyCardRow(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text(
-                            text = displayName,
-                            style = IosTypography.caption1,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.secondaryContent,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        if (reply.replyToNickname.isNotBlank() && reply.replyToNickname != parent.nickname) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
                             Text(
-                                text = "▸ ${reply.replyToNickname}",
+                                text = displayName,
                                 style = IosTypography.caption1,
-                                color = colors.tertiaryContent,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.secondaryContent,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false),
                             )
-                        }
-                        val meta = buildString {
-                            if (reply.timeSeconds > 0L) append(relativeTimeText(reply.timeSeconds))
-                            if (reply.location.isNotBlank()) {
-                                if (isNotEmpty()) append(" · ")
-                                append(reply.location)
+                            if (reply.replyToNickname.isNotBlank() && reply.replyToNickname != parent.nickname) {
+                                Text(
+                                    text = "▸ ${reply.replyToNickname}",
+                                    style = IosTypography.caption1,
+                                    color = colors.tertiaryContent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
                             }
-                        }
-                        if (meta.isNotEmpty()) {
-                            Text(
-                                text = meta,
-                                style = IosTypography.caption2,
-                                color = colors.tertiaryContent,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                        } else {
-                            Spacer(Modifier.weight(1f))
+                            val meta = buildString {
+                                if (reply.timeSeconds > 0L) append(relativeTimeText(reply.timeSeconds))
+                                if (reply.location.isNotBlank()) {
+                                    if (isNotEmpty()) append(" · ")
+                                    append(reply.location)
+                                }
+                            }
+                            if (meta.isNotEmpty()) {
+                                Text(
+                                    text = meta,
+                                    style = IosTypography.caption2,
+                                    color = colors.tertiaryContent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.wrapContentWidth(unbounded = false),
+                                )
+                            }
                         }
                         if (reply.id.isNotBlank()) {
                             CommentLikeButton(
@@ -1648,6 +2400,8 @@ private fun CommentVerifyWebViewDialog(
 ) {
     val colors = LocalGlassColors.current
     val shape = remember { ContinuousRoundedRectangle(22.dp) }
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp
+    val webViewMaxHeight = (screenHeightDp * 0.52f).coerceIn(220f, 380f).dp
     var handled by remember(url) { mutableStateOf(false) }
 
     fun finish(retry: Boolean) {
@@ -1662,6 +2416,7 @@ private fun CommentVerifyWebViewDialog(
     ) {
         Column(
             modifier = Modifier
+                .widthIn(max = 460.dp)
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
                 .clip(shape)
@@ -1711,7 +2466,7 @@ private fun CommentVerifyWebViewDialog(
                 },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(340.dp)
+                    .height(webViewMaxHeight)
                     .clip(ContinuousRoundedRectangle(14.dp)),
             )
             Row(
@@ -1741,11 +2496,20 @@ private fun CommentVerifyWebViewDialog(
 @Composable
 private fun relativeTimeText(epochSeconds: Long): String {
     if (epochSeconds <= 0L) return ""
-    val diffSec = (System.currentTimeMillis() / 1000L - epochSeconds).coerceAtLeast(0L)
-    return when {
-        diffSec < 60L -> stringResource(R.string.comments_time_just_now)
-        diffSec < 3600L -> stringResource(R.string.comments_time_minutes, (diffSec / 60L).toInt())
-        diffSec < 86400L -> stringResource(R.string.comments_time_hours, (diffSec / 3600L).toInt())
-        else -> stringResource(R.string.comments_time_days, (diffSec / 86400L).toInt())
+    val relative = TimeUtils.formatRelativeTime(epochSeconds)
+    val isChinese = Locale.getDefault().language == Locale.CHINESE.language
+    return when (relative) {
+        TimeUtils.RelativeTime.JustNow -> stringResource(R.string.comments_time_just_now)
+        is TimeUtils.RelativeTime.Minutes -> stringResource(R.string.comments_time_minutes, relative.value)
+        is TimeUtils.RelativeTime.Hours -> stringResource(R.string.comments_time_hours, relative.value)
+        is TimeUtils.RelativeTime.Days -> stringResource(R.string.comments_time_days, relative.value)
+        is TimeUtils.RelativeTime.SameYearDate -> {
+            val monthText = if (isChinese) relative.month.toString() else TimeUtils.shortEnglishMonth(relative.month)
+            stringResource(R.string.comments_time_same_year_date, monthText, relative.day)
+        }
+        is TimeUtils.RelativeTime.FullDate -> {
+            val monthText = if (isChinese) relative.month.toString() else TimeUtils.shortEnglishMonth(relative.month)
+            stringResource(R.string.comments_time_full_date, monthText, relative.day, relative.year)
+        }
     }
 }

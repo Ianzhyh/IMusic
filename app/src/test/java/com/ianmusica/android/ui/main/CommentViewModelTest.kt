@@ -527,4 +527,34 @@ class CommentViewModelTest {
         val deleted = viewModel.uiState.value as CommentUiState.Success
         assertFalse(deleted.comments.any { it.id == "mine_new" })
     }
+
+    @Test
+    fun `切歌时取消在途预览回复头像补拉避免串台污染新歌评论`() = runTest(testDispatcher) {
+        val gate = kotlinx.coroutines.CompletableDeferred<CommentPage>()
+        val songAParent = comment("pA").copy(
+            replyCount = 1,
+            previewReplies = listOf(comment("rA").copy(avatarUrl = "")),
+        )
+        val songBParent = comment("pB").copy(
+            replyCount = 1,
+            previewReplies = listOf(comment("rB").copy(avatarUrl = "https://img/songB.jpg")),
+        )
+        coEvery { repository.getComments("songA", 1, CommentViewModel.PAGE_SIZE, CommentSortType.RECOMMEND, "") } returns
+            CommentPage(listOf(songAParent), total = 1, hasMore = false)
+        coEvery { repository.getReplies("songA", "pA", 1, CommentViewModel.PAGE_SIZE, "") } coAnswers { gate.await() }
+        coEvery { repository.getComments("songB", 1, CommentViewModel.PAGE_SIZE, CommentSortType.RECOMMEND, "") } returns
+            CommentPage(listOf(songBParent), total = 1, hasMore = false)
+
+        viewModel.load("songA")
+        testScheduler.runCurrent()
+
+        // 在 songA 预览头像补拉挂起期间切到 songB
+        viewModel.load("songB")
+        gate.complete(CommentPage(listOf(comment("rA").copy(avatarUrl = "https://img/songA.jpg")), total = 1))
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value as CommentUiState.Success
+        assertEquals(listOf("pB"), state.comments.map { it.id })
+        assertEquals("https://img/songB.jpg", state.comments.single().previewReplies.single().avatarUrl)
+    }
 }
