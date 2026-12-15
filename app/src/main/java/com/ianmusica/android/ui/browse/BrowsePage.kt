@@ -254,7 +254,7 @@ fun BrowsePage(
                         onClick = { selectCategory(null) },
                     )
                 }
-                items(items = BrowseCategories, key = { "cat_${it.id}" }) { cat ->
+                items(items = BrowseCategories, key = { "cat_${it.id}" }, contentType = { "browse_category" }) { cat ->
                     CategoryPill(
                         text = cat.name,
                         selected = selectedCategory?.id == cat.id,
@@ -472,6 +472,7 @@ fun BrowsePage(
                         itemsIndexed(
                             items = toplists.take(if (useTabletLayout) 12 else 8),
                             key = { idx, tl -> "btl_${tl.id}_$idx" },
+                            contentType = { _, _ -> "toplist_card" },
                         ) { idx, toplist ->
                             ToplistCard(
                                 toplist = toplist,
@@ -671,7 +672,6 @@ private fun FeaturedDiscoverCard(
                     offset = DpOffset(0.dp, 6.dp),
                 ),
             )
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
             .clip(shape)
             .background(colors.secondaryContent.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
             .homeArtworkBorder(shape)
@@ -786,7 +786,6 @@ private fun DiscoverGridCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                 .clip(shape)
                 .background(colors.secondaryContent.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
                 .homeArtworkBorder(shape),

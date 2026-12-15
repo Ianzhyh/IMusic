@@ -177,6 +177,7 @@ fun QueueBottomSheet(
                 itemsIndexed(
                     items = queue,
                     key = { idx, _ -> stableQueueKeys[idx] },
+                    contentType = { _, _ -> "queue_row" },
                 ) { index, item ->
                     QueueRow(
                         modifier = Modifier.animateItem(
@@ -197,7 +198,7 @@ fun QueueBottomSheet(
                         onRemove = { onRemove(index) },
                     )
                 }
-                item(key = "AutoRadioFooter") {
+                item(key = "AutoRadioFooter", contentType = "auto_radio_footer") {
                     QueueAutoRadioFooter(
                         enabled = radioMode,
                         isLoading = isRadioLoading,

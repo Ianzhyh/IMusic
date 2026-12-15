@@ -7,16 +7,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -64,7 +65,7 @@ class SongActionsHost(
     val favoriteSongmids: Set<String> = emptySet(),
 )
 
-val LocalSongActions = staticCompositionLocalOf<SongActionsHost?> { null }
+val LocalSongActions = compositionLocalOf<SongActionsHost?> { null }
 
 /**
  * iOS 26 级联液态玻璃歌曲上下文菜单按钮（[GlasmioCascadingMenu]）：
@@ -83,219 +84,32 @@ fun SongMoreMenuButton(
     onRemoveClick: (() -> Unit)? = null,
     removeLabel: String? = null,
 ) {
-    val host = LocalSongActions.current
-    val context = LocalContext.current
-    val backdrop = LocalBlurBackdrop.current
     var expanded by remember { mutableStateOf(false) }
     var anchorBounds by remember { mutableStateOf<Rect?>(null) }
+    val coordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
     val menuAnchorState = rememberGlasmioMenuAnchorState()
-
-    val resolvedAddToPlaylist = onAddToPlaylistClick ?: host?.let { { it.onAddToPlaylist(song) } }
-    val resolvedArtistClick = onArtistClick ?: if (song.artistId.isNotBlank() && host?.onOpenArtist != null) {
-        { host.onOpenArtist.invoke(song.artistId, song.artist) }
-    } else null
-    val resolvedAlbumClick = if (song.albumId.isNotBlank() && host?.onOpenAlbum != null) {
-        { host.onOpenAlbum.invoke(song.albumId, song.albumName.ifBlank { song.title }, song.albumUrl) }
-    } else null
-    val canDownload = host != null && song.id.isNotBlank() && !song.id.startsWith("local_")
-    val canPlaySimilar = host?.onPlaySimilar != null && song.id.isNotBlank() && !song.id.startsWith("local_")
-    val canShare = song.id.isNotBlank() && !song.id.startsWith("local_")
-    val canToggleFav = host?.onToggleFavorite != null && song.id.isNotBlank()
-    val isFavorited = host?.favoriteSongmids?.contains(song.id) == true
-
-    val playNowText = stringResource(R.string.track_play_now)
-    val playNextText = stringResource(R.string.track_play_next)
-    val addToQueueText = stringResource(R.string.track_add_to_queue)
-    val addToPlaylistText = stringResource(R.string.player_add_to_playlist)
-    val similarRadioText = stringResource(R.string.track_similar_radio)
-    val downloadText = stringResource(R.string.player_download)
-    val viewAlbumText = stringResource(R.string.track_view_album)
-    val viewArtistText = stringResource(R.string.track_view_artist)
-    val favoriteText = stringResource(if (isFavorited) R.string.track_unfavorite else R.string.track_favorite)
-    val sheetMusicText = stringResource(R.string.track_view_sheet_music)
-    val dislikeText = stringResource(R.string.track_dislike)
-    val shareText = stringResource(R.string.action_share)
-    val removeText = removeLabel ?: stringResource(R.string.selection_remove)
     val moreDesc = stringResource(R.string.track_more_actions)
 
-    fun shareSong() {
-        val text = context.getString(
-            R.string.share_song_text_template,
-            song.title,
-            song.artist,
-            "https://y.qq.com/n/ryqq/songDetail/${song.id}",
-        )
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            putExtra(Intent.EXTRA_TEXT, text)
-            type = "text/plain"
-        }
-        context.startActivity(
-            Intent.createChooser(
-                intent,
-                context.getString(R.string.share_song_chooser_title),
-            ),
-        )
-    }
-
-    val headerActions = buildList {
-        resolvedAddToPlaylist?.let { add ->
-            add(
-                GlasmioCascadingMenuItem(
-                    title = addToPlaylistText,
-                    systemName = "plus.circle",
-                    onClick = add,
-                ),
-            )
-        }
-        if (canShare) {
-            add(
-                GlasmioCascadingMenuItem(
-                    title = shareText,
-                    systemName = "square.and.arrow.up",
-                    onClick = ::shareSong,
-                ),
-            )
-        }
-    }
-
-    val items = buildList {
-        onPlayNow?.let { play ->
-            add(
-                GlasmioCascadingMenuItem(
-                    title = playNowText,
-                    systemName = "play.fill",
-                    onClick = play,
-                ),
-            )
-        }
-        host?.let { h ->
-            add(
-                GlasmioCascadingMenuItem(
-                    title = playNextText,
-                    systemName = "text.line.first.and.arrowtriangle.forward",
-                    onClick = { h.onPlayNext(song.toPlaylistItem()) },
-                ),
-            )
-            add(
-                GlasmioCascadingMenuItem(
-                    title = addToQueueText,
-                    systemName = "text.badge.plus",
-                    onClick = { h.onAddToQueue(song.toPlaylistItem()) },
-                ),
-            )
-        }
-        if (canDownload) {
-            add(
-                GlasmioCascadingMenuItem(
-                    title = downloadText,
-                    systemName = "arrow.down.circle",
-                    onClick = { host.onDownload(song) },
-                ),
-            )
-        }
-        var addedNavigationSection = false
-        resolvedAlbumClick?.let { openAlbum ->
-            addedNavigationSection = true
-            add(
-                GlasmioCascadingMenuItem(
-                    title = viewAlbumText,
-                    subtitle = song.albumName.takeIf { it.isNotBlank() },
-                    systemName = "square.stack",
-                    separatorBefore = isNotEmpty(),
-                    onClick = openAlbum,
-                ),
-            )
-        }
-        resolvedArtistClick?.let { openArtist ->
-            add(
-                GlasmioCascadingMenuItem(
-                    title = viewArtistText,
-                    subtitle = song.artist.takeIf { it.isNotBlank() },
-                    systemName = "person.crop.circle",
-                    separatorBefore = !addedNavigationSection && isNotEmpty(),
-                    onClick = openArtist,
-                ),
-            )
-            addedNavigationSection = true
-        }
-        val playSimilar = host?.onPlaySimilar
-        if (canPlaySimilar && playSimilar != null) {
-            add(
-                GlasmioCascadingMenuItem(
-                    title = similarRadioText,
-                    systemName = "dot.radiowaves.left.and.right",
-                    separatorBefore = !addedNavigationSection && isNotEmpty(),
-                    onClick = { playSimilar(song) },
-                ),
-            )
-        }
-        // 曲谱：结合「用户上传 / AI 引擎 / 虫虫钢琴」三个来源，
-        // 宿主侧已做可用性预判，不可用时 onOpenSheetMusic 为 null，菜单项自动隐藏。
-        host?.onOpenSheetMusic?.let { openSheet ->
-            if (song.id.isNotBlank() && !song.id.startsWith("local_")) {
-                add(
-                    GlasmioCascadingMenuItem(
-                        title = sheetMusicText,
-                        systemName = "music.note.list",
-                        separatorBefore = !addedNavigationSection && isNotEmpty(),
-                        onClick = { openSheet(song) },
-                    ),
-                )
-                addedNavigationSection = true
-            }
-        }
-        val toggleFav = host?.onToggleFavorite
-        if (canToggleFav && toggleFav != null) {
-            add(
-                GlasmioCascadingMenuItem(
-                    title = favoriteText,
-                    systemName = if (isFavorited) "heart.fill" else "heart",
-                    separatorBefore = isNotEmpty(),
-                    onClick = { toggleFav(song) },
-                ),
-            )
-        }
-        val dislikeSong = host?.onDislikeSong
-        if (dislikeSong != null && song.id.isNotBlank() && !song.id.startsWith("local_")) {
-            add(
-                GlasmioCascadingMenuItem(
-                    title = dislikeText,
-                    systemName = "hand.thumbsdown",
-                    separatorBefore = !(canToggleFav && toggleFav != null) && isNotEmpty(),
-                    onClick = { dislikeSong(song) },
-                ),
-            )
-        }
-        onRemoveClick?.let { remove ->
-            add(
-                GlasmioCascadingMenuItem(
-                    title = removeText,
-                    systemName = "trash",
-                    destructive = true,
-                    separatorBefore = isNotEmpty(),
-                    onClick = remove,
-                ),
-            )
-        }
+    fun openMenu() {
+        val b = coordsRef[0]?.takeIf { it.isAttached }?.boundsInWindow()
+        if (b != null && !b.isEmpty) anchorBounds = b
+        expanded = true
     }
 
     Box(
         modifier = modifier
             .size(buttonSize)
             .onGloballyPositioned { coords ->
-                if (coords.isAttached) {
-                    val b = coords.boundsInWindow()
-                    if (!b.isEmpty) anchorBounds = b
-                }
+                coordsRef[0] = coords
             }
-            .glasmioMenuAnchor(menuAnchorState, onOpenMenu = { expanded = true })
+            .glasmioMenuAnchor(menuAnchorState, onOpenMenu = ::openMenu)
             .clip(CircleShape)
             .clickable(
                 interactionSource = null,
                 indication = null,
                 role = Role.Button,
                 onClickLabel = moreDesc,
-                onClick = { expanded = true },
+                onClick = ::openMenu,
             ),
         contentAlignment = Alignment.Center,
     ) {
@@ -307,19 +121,213 @@ fun SongMoreMenuButton(
         )
     }
 
-    if (expanded && (items.isNotEmpty() || headerActions.isNotEmpty())) {
-        GlasmioCascadingMenu(
-            anchorBounds = anchorBounds,
-            items = items,
-            headerActions = headerActions,
-            title = song.title.ifBlank { moreDesc },
-            expandedDescription = moreDesc,
-            collapsedDescription = moreDesc,
-            backdrop = backdrop,
-            menuAnchorState = menuAnchorState,
-            useAccentIcons = true,
-            onDismiss = { expanded = false },
-        )
+    if (expanded) {
+        val host = LocalSongActions.current
+        val context = LocalContext.current
+        val backdrop = LocalBlurBackdrop.current
+
+        val resolvedAddToPlaylist = onAddToPlaylistClick ?: host?.let { { it.onAddToPlaylist(song) } }
+        val resolvedArtistClick = onArtistClick ?: if (song.artistId.isNotBlank() && host?.onOpenArtist != null) {
+            { host.onOpenArtist.invoke(song.artistId, song.artist) }
+        } else null
+        val resolvedAlbumClick = if (song.albumId.isNotBlank() && host?.onOpenAlbum != null) {
+            { host.onOpenAlbum.invoke(song.albumId, song.albumName.ifBlank { song.title }, song.albumUrl) }
+        } else null
+        val canDownload = host != null && song.id.isNotBlank() && !song.id.startsWith("local_")
+        val canPlaySimilar = host?.onPlaySimilar != null && song.id.isNotBlank() && !song.id.startsWith("local_")
+        val canShare = song.id.isNotBlank() && !song.id.startsWith("local_")
+        val canToggleFav = host?.onToggleFavorite != null && song.id.isNotBlank()
+        val isFavorited = host?.favoriteSongmids?.contains(song.id) == true
+
+        val playNowText = stringResource(R.string.track_play_now)
+        val playNextText = stringResource(R.string.track_play_next)
+        val addToQueueText = stringResource(R.string.track_add_to_queue)
+        val addToPlaylistText = stringResource(R.string.player_add_to_playlist)
+        val similarRadioText = stringResource(R.string.track_similar_radio)
+        val downloadText = stringResource(R.string.player_download)
+        val viewAlbumText = stringResource(R.string.track_view_album)
+        val viewArtistText = stringResource(R.string.track_view_artist)
+        val favoriteText = stringResource(if (isFavorited) R.string.track_unfavorite else R.string.track_favorite)
+        val sheetMusicText = stringResource(R.string.track_view_sheet_music)
+        val dislikeText = stringResource(R.string.track_dislike)
+        val shareText = stringResource(R.string.action_share)
+        val removeText = removeLabel ?: stringResource(R.string.selection_remove)
+
+        fun shareSong() {
+            val text = context.getString(
+                R.string.share_song_text_template,
+                song.title,
+                song.artist,
+                "https://y.qq.com/n/ryqq/songDetail/${song.id}",
+            )
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                putExtra(Intent.EXTRA_TEXT, text)
+                type = "text/plain"
+            }
+            context.startActivity(
+                Intent.createChooser(
+                    intent,
+                    context.getString(R.string.share_song_chooser_title),
+                ),
+            )
+        }
+
+        val headerActions = buildList {
+            resolvedAddToPlaylist?.let { add ->
+                add(
+                    GlasmioCascadingMenuItem(
+                        title = addToPlaylistText,
+                        systemName = "plus.circle",
+                        onClick = add,
+                    ),
+                )
+            }
+            if (canShare) {
+                add(
+                    GlasmioCascadingMenuItem(
+                        title = shareText,
+                        systemName = "square.and.arrow.up",
+                        onClick = ::shareSong,
+                    ),
+                )
+            }
+        }
+
+        val items = buildList {
+            onPlayNow?.let { play ->
+                add(
+                    GlasmioCascadingMenuItem(
+                        title = playNowText,
+                        systemName = "play.fill",
+                        onClick = play,
+                    ),
+                )
+            }
+            host?.let { h ->
+                add(
+                    GlasmioCascadingMenuItem(
+                        title = playNextText,
+                        systemName = "text.line.first.and.arrowtriangle.forward",
+                        onClick = { h.onPlayNext(song.toPlaylistItem()) },
+                    ),
+                )
+                add(
+                    GlasmioCascadingMenuItem(
+                        title = addToQueueText,
+                        systemName = "text.badge.plus",
+                        onClick = { h.onAddToQueue(song.toPlaylistItem()) },
+                    ),
+                )
+            }
+            if (canDownload) {
+                add(
+                    GlasmioCascadingMenuItem(
+                        title = downloadText,
+                        systemName = "arrow.down.circle",
+                        onClick = { host.onDownload(song) },
+                    ),
+                )
+            }
+            var addedNavigationSection = false
+            resolvedAlbumClick?.let { openAlbum ->
+                addedNavigationSection = true
+                add(
+                    GlasmioCascadingMenuItem(
+                        title = viewAlbumText,
+                        subtitle = song.albumName.takeIf { it.isNotBlank() },
+                        systemName = "square.stack",
+                        separatorBefore = isNotEmpty(),
+                        onClick = openAlbum,
+                    ),
+                )
+            }
+            resolvedArtistClick?.let { openArtist ->
+                add(
+                    GlasmioCascadingMenuItem(
+                        title = viewArtistText,
+                        subtitle = song.artist.takeIf { it.isNotBlank() },
+                        systemName = "person.crop.circle",
+                        separatorBefore = !addedNavigationSection && isNotEmpty(),
+                        onClick = openArtist,
+                    ),
+                )
+                addedNavigationSection = true
+            }
+            val playSimilar = host?.onPlaySimilar
+            if (canPlaySimilar && playSimilar != null) {
+                add(
+                    GlasmioCascadingMenuItem(
+                        title = similarRadioText,
+                        systemName = "dot.radiowaves.left.and.right",
+                        separatorBefore = !addedNavigationSection && isNotEmpty(),
+                        onClick = { playSimilar(song) },
+                    ),
+                )
+            }
+            host?.onOpenSheetMusic?.let { openSheet ->
+                if (song.id.isNotBlank() && !song.id.startsWith("local_")) {
+                    add(
+                        GlasmioCascadingMenuItem(
+                            title = sheetMusicText,
+                            systemName = "music.note.list",
+                            separatorBefore = !addedNavigationSection && isNotEmpty(),
+                            onClick = { openSheet(song) },
+                        ),
+                    )
+                    addedNavigationSection = true
+                }
+            }
+            val toggleFav = host?.onToggleFavorite
+            if (canToggleFav && toggleFav != null) {
+                add(
+                    GlasmioCascadingMenuItem(
+                        title = favoriteText,
+                        systemName = if (isFavorited) "heart.fill" else "heart",
+                        separatorBefore = isNotEmpty(),
+                        onClick = { toggleFav(song) },
+                    ),
+                )
+            }
+            val dislikeSong = host?.onDislikeSong
+            if (dislikeSong != null && song.id.isNotBlank() && !song.id.startsWith("local_")) {
+                add(
+                    GlasmioCascadingMenuItem(
+                        title = dislikeText,
+                        systemName = "hand.thumbsdown",
+                        separatorBefore = !(canToggleFav && toggleFav != null) && isNotEmpty(),
+                        onClick = { dislikeSong(song) },
+                    ),
+                )
+            }
+            onRemoveClick?.let { remove ->
+                add(
+                    GlasmioCascadingMenuItem(
+                        title = removeText,
+                        systemName = "trash",
+                        destructive = true,
+                        separatorBefore = isNotEmpty(),
+                        onClick = remove,
+                    ),
+                )
+            }
+        }
+
+        if (items.isNotEmpty() || headerActions.isNotEmpty()) {
+            GlasmioCascadingMenu(
+                anchorBounds = anchorBounds,
+                items = items,
+                headerActions = headerActions,
+                title = song.title.ifBlank { moreDesc },
+                expandedDescription = moreDesc,
+                collapsedDescription = moreDesc,
+                backdrop = backdrop,
+                menuAnchorState = menuAnchorState,
+                useAccentIcons = true,
+                onDismiss = { expanded = false },
+            )
+        } else {
+            expanded = false
+        }
     }
 }
 

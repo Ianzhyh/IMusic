@@ -259,7 +259,6 @@ private fun CustomPlaylistGalleryCard(
                         offset = DpOffset(0.dp, 4.dp),
                     ),
                 )
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                 .clip(shape)
                 .background(Brush.linearGradient(gradientColors))
                 .homeArtworkBorder(shape),

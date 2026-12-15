@@ -117,8 +117,9 @@ class MainActivity : ComponentActivity() {
       )
       val glassAppearance = remember(glassEffectMode) { glassEffectMode.toGlassAppearance() }
 
+      val setStatusBarDark = remember { { override: Boolean? -> statusBarDarkOverride = override } }
       CompositionLocalProvider(
-        LocalStatusBarDarkSetter provides { override -> statusBarDarkOverride = override }
+        LocalStatusBarDarkSetter provides setStatusBarDark
       ) {
         IanMusicTheme(
           darkTheme = darkTheme,

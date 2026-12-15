@@ -1,5 +1,6 @@
 ﻿package com.ianmusica.android.playback
 
+import androidx.compose.runtime.Immutable
 import androidx.media3.common.C
 import androidx.media3.exoplayer.audio.TeeAudioProcessor
 import com.ianmusica.android.di.ApplicationScope
@@ -19,6 +20,7 @@ import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 
+@Immutable
 data class AudioSpectrum(
     val bass: Float = 0f,    // 20-250Hz
     val mid: Float = 0f,     // 250-4000Hz

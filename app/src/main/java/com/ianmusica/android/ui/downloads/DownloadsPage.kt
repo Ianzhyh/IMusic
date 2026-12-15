@@ -1143,6 +1143,32 @@ private fun MiniEqualizerBars(
     tint: Color = Color.White,
     modifier: Modifier = Modifier,
 ) {
+    val barShape = remember { Capsule() }
+    val pausedFractions = remember { floatArrayOf(0.28f, 0.55f, 0.36f) }
+
+    if (!isPlaying) {
+        Row(
+            modifier = modifier.height(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            pausedFractions.forEach { pausedFraction ->
+                Box(
+                    Modifier
+                        .width(2.5.dp)
+                        .fillMaxHeight()
+                        .graphicsLayer {
+                            transformOrigin = TransformOrigin(0.5f, 1f)
+                            scaleY = pausedFraction
+                        }
+                        .clip(barShape)
+                        .background(tint),
+                )
+            }
+        }
+        return
+    }
+
     val infiniteTransition = rememberInfiniteTransition(label = "downloadEqualizer")
     val h1State = infiniteTransition.animateFloat(
         initialValue = 0.25f,
@@ -1162,21 +1188,20 @@ private fun MiniEqualizerBars(
         animationSpec = infiniteRepeatable(tween(520, easing = LinearEasing), repeatMode = RepeatMode.Reverse),
         label = "h3",
     )
-    val barShape = remember { Capsule() }
 
     Row(
         modifier = modifier.height(16.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.Bottom,
     ) {
-        listOf(h1State to 0.28f, h2State to 0.55f, h3State to 0.36f).forEach { (animState, pausedFraction) ->
+        listOf(h1State, h2State, h3State).forEach { animState ->
             Box(
                 Modifier
                     .width(2.5.dp)
                     .fillMaxHeight()
                     .graphicsLayer {
                         transformOrigin = TransformOrigin(0.5f, 1f)
-                        scaleY = if (isPlaying) animState.value else pausedFraction
+                        scaleY = animState.value
                     }
                     .clip(barShape)
                     .background(tint),

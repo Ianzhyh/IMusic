@@ -1,0 +1,34 @@
+# IanMusica ART Baseline Profile
+# Pre-compiles cold start, Home feed, Liquid Glass rendering, FullScreenPlayer,
+# KaraokeLyrics, and Comments hot paths on install for instant 120fps on low-end & mid-range devices.
+
+Lcom/ianmusica/android/IanMusicApplication;
+HSPLcom/ianmusica/android/IanMusicApplication;->**(**)**
+Lcom/ianmusica/android/MainActivity;
+HSPLcom/ianmusica/android/MainActivity;->**(**)**
+Lcom/ianmusica/android/MainActivityKt;
+HSPLcom/ianmusica/android/MainActivityKt;->**(**)**
+
+# Theme & Liquid Glass primitives
+HSPLcom/ianmusica/android/theme/**;->**(**)**
+HSPLio/github/neoruaa/glasmio/core/**;->**(**)**
+HSPLio/github/neoruaa/glasmio/glass/**;->**(**)**
+HSPLio/github/neoruaa/glasmio/ui/**;->**(**)**
+
+# Main shell, Player, Dynamic Cover & Home
+HSPLcom/ianmusica/android/ui/main/**;->**(**)**
+HSPLcom/ianmusica/android/ui/listen/**;->**(**)**
+HSPLcom/ianmusica/android/ui/components/MeshGradientBackgroundKt;->**(**)**
+HSPLcom/ianmusica/android/ui/components/PlayerBackgroundLayerKt;->**(**)**
+HSPLcom/ianmusica/android/ui/components/PlayerControlsSectionKt;->**(**)**
+HSPLcom/ianmusica/android/ui/components/CommentSheetKt;->**(**)**
+HSPLcom/ianmusica/android/ui/components/IanAsyncImageKt;->**(**)**
+HSPLcom/ianmusica/android/ui/components/SongActionMenuKt;->**(**)**
+
+# Karaoke lyrics & playback hot paths
+HSPLcom/ianmusica/android/ui/lyrics/**;->**(**)**
+HSPLcom/ianmusica/android/playback/MusicPlayerViewModel;->**(**)**
+HSPLcom/ianmusica/android/network/StreamProtocol;->**(**)**
+HSPLcom/ianmusica/android/network/QqMusicLinkResolver;->**(**)**
+HSPLcom/ianmusica/android/network/PlaylistProtocol;->**(**)**
+HSPLcom/ianmusica/android/utils/TimeUtils;->**(**)**

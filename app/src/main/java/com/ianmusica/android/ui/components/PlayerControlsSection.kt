@@ -37,6 +37,7 @@ import com.kyant.capsule.ContinuousRoundedRectangle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -338,37 +339,41 @@ fun ProgressSection(
     }
 
     val pressed = seekEnabled && (pointerPressed || dragFraction != null)
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = if (pressed) 1.035f else 1f,
         animationSpec = spring(dampingRatio = 0.6f, stiffness = 220f),
         label = "ProgressRailScale",
     )
-    val trackAlpha by animateFloatAsState(
+    val trackAlphaState = animateFloatAsState(
         targetValue = if (pressed) 0.90f else 0.66f,
         animationSpec = spring(dampingRatio = 0.6f, stiffness = 220f),
         label = "ProgressRailAlpha",
     )
-    val labelAlpha by animateFloatAsState(
+    val labelAlphaState = animateFloatAsState(
         targetValue = if (pressed) 0.78f else 0.52f,
         animationSpec = spring(dampingRatio = 0.6f, stiffness = 220f),
         label = "ProgressLabelAlpha",
     )
-    val thickness by animateDpAsState(
+    val thicknessState = animateDpAsState(
         targetValue = if (pressed) 12.dp else 7.dp,
         animationSpec = spring(dampingRatio = 0.6f, stiffness = 220f),
         label = "ProgressRailThickness",
     )
+    val outlinePath = remember { Path() }
 
-    val livePos = positionState.value.coerceAtLeast(0L)
-    val waitingFraction = pendingSeekMs?.takeIf { abs(livePos - it) > 1000L }
-        ?.let { if (durationValid) it.toFloat() / durationMs else null }
-    val fraction = if (durationValid) {
-        (dragFraction ?: waitingFraction ?: (livePos.toDouble() / durationMs).toFloat()).coerceIn(0f, 1f)
-    } else 0f
-    val displayPos = if (durationValid) {
-        ((dragFraction ?: waitingFraction)?.let { (it * durationMs.toDouble()).roundToLong() } ?: livePos)
-            .coerceIn(0L, durationMs)
-    } else 0L
+    // 1Hz 离散秒级派生状态：只有秒数真的变化时才触发左右时间文本重组（从 60Hz 降至 1Hz）
+    val displaySecState = remember(durationMs, durationValid) {
+        derivedStateOf {
+            if (!durationValid) return@derivedStateOf 0L
+            val livePos = positionState.value.coerceAtLeast(0L)
+            val waitingFraction = pendingSeekMs?.takeIf { abs(livePos - it) > 1000L }
+                ?.let { it.toFloat() / durationMs }
+            val activeFrac = dragFraction ?: waitingFraction
+            val posMs = (activeFrac?.let { (it * durationMs.toDouble()).roundToLong() } ?: livePos)
+                .coerceIn(0L, durationMs)
+            posMs / 1000L
+        }
+    }
 
     fun commitSeek(targetFraction: Float) {
         if (!durationValid) return
@@ -434,25 +439,32 @@ fun ProgressSection(
                     .fillMaxWidth()
                     .height(14.dp)
                     .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        alpha = trackAlpha.coerceIn(0f, 1f)
+                        val s = scaleState.value
+                        scaleX = s
+                        scaleY = s
+                        alpha = trackAlphaState.value.coerceIn(0f, 1f)
                     },
             ) {
-                val trackHeight = thickness.toPx().coerceIn(1f, size.height)
+                val livePos = positionState.value.coerceAtLeast(0L)
+                val waitingFraction = pendingSeekMs?.takeIf { abs(livePos - it) > 1000L }
+                    ?.let { if (durationValid) it.toFloat() / durationMs else null }
+                val fraction = if (durationValid) {
+                    (dragFraction ?: waitingFraction ?: (livePos.toDouble() / durationMs).toFloat()).coerceIn(0f, 1f)
+                } else 0f
+
+                val trackHeight = thicknessState.value.toPx().coerceIn(1f, size.height)
                 val top = (size.height - trackHeight) / 2f
                 val radius = trackHeight / 2f
-                val activeWidth = size.width * fraction.coerceIn(0f, 1f)
+                val activeWidth = size.width * fraction
                 val activeLeft = if (isRtl) size.width - activeWidth else 0f
-                val outline = Path().apply {
-                    addRoundRect(
-                        RoundRect(
-                            Rect(0f, top, size.width, top + trackHeight),
-                            CornerRadius(radius),
-                        ),
-                    )
-                }
-                clipPath(outline) {
+                outlinePath.rewind()
+                outlinePath.addRoundRect(
+                    RoundRect(
+                        Rect(0f, top, size.width, top + trackHeight),
+                        CornerRadius(radius),
+                    ),
+                )
+                clipPath(outlinePath) {
                     drawRect(
                         color = Color.White.copy(alpha = 0.36f),
                         topLeft = Offset(0f, top),
@@ -500,8 +512,9 @@ fun ProgressSection(
                 .padding(horizontal = 1.dp),
             contentAlignment = Alignment.Center,
         ) {
+            val displayPosMs = displaySecState.value * 1000L
             Text(
-                text = formatIntervalMs(displayPos),
+                text = formatIntervalMs(displayPosMs),
                 style = tightMetricStyle,
                 color = Color.White,
                 maxLines = 1,
@@ -509,9 +522,10 @@ fun ProgressSection(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        alpha = labelAlpha.coerceIn(0f, 1f)
+                        val s = scaleState.value
+                        scaleX = s
+                        scaleY = s
+                        alpha = labelAlphaState.value.coerceIn(0f, 1f)
                     },
             )
 
@@ -535,7 +549,7 @@ fun ProgressSection(
             }
 
             Text(
-                text = if (durationValid) "-${formatIntervalMs((durationMs - displayPos).coerceAtLeast(0L))}" else "-:--",
+                text = if (durationValid) "-${formatIntervalMs((durationMs - displayPosMs).coerceAtLeast(0L))}" else "-:--",
                 style = tightMetricStyle,
                 color = Color.White,
                 maxLines = 1,
@@ -544,9 +558,10 @@ fun ProgressSection(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        alpha = labelAlpha.coerceIn(0f, 1f)
+                        val s = scaleState.value
+                        scaleX = s
+                        scaleY = s
+                        alpha = labelAlphaState.value.coerceIn(0f, 1f)
                     },
             )
         }

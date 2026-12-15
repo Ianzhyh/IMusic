@@ -31,20 +31,33 @@ internal fun sortLibrarySongs(
     order: LibrarySongSortOrder,
 ): List<PlaylistItem> {
     if (order == LibrarySongSortOrder.DEFAULT || songs.size <= 1) return songs
+    if (order == LibrarySongSortOrder.PLAY_COUNT) {
+        return songs.sortedByDescending { it.playCount }
+    }
     val collator = Collator.getInstance(Locale.CHINA).apply {
         strength = Collator.PRIMARY
     }
+    // O(N) 预计算 CollationKey，替代排序器内部 O(N log N) 次中文拼音 locale 解析
     return when (order) {
-        LibrarySongSortOrder.DEFAULT -> songs
-        LibrarySongSortOrder.TITLE -> songs.sortedWith { a, b ->
-            val cmp = collator.compare(a.title, b.title)
-            if (cmp != 0) cmp else collator.compare(a.artist, b.artist)
-        }
-        LibrarySongSortOrder.ARTIST -> songs.sortedWith { a, b ->
-            val cmp = collator.compare(a.artist, b.artist)
-            if (cmp != 0) cmp else collator.compare(a.title, b.title)
-        }
-        LibrarySongSortOrder.PLAY_COUNT -> songs.sortedByDescending { it.playCount }
+        LibrarySongSortOrder.TITLE -> songs
+            .map { song ->
+                Triple(song, collator.getCollationKey(song.title), collator.getCollationKey(song.artist))
+            }
+            .sortedWith { a, b ->
+                val cmp = a.second.compareTo(b.second)
+                if (cmp != 0) cmp else a.third.compareTo(b.third)
+            }
+            .map { it.first }
+        LibrarySongSortOrder.ARTIST -> songs
+            .map { song ->
+                Triple(song, collator.getCollationKey(song.artist), collator.getCollationKey(song.title))
+            }
+            .sortedWith { a, b ->
+                val cmp = a.second.compareTo(b.second)
+                if (cmp != 0) cmp else a.third.compareTo(b.third)
+            }
+            .map { it.first }
+        else -> songs
     }
 }
 

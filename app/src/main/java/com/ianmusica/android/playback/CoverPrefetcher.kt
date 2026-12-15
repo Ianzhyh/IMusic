@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import coil.imageLoader
 import coil.request.ImageRequest
+import coil.size.Precision
 import com.ianmusica.android.di.ApplicationScope
 import com.ianmusica.android.domain.PlaylistItem
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -38,6 +39,9 @@ class CoverPrefetcher @Inject constructor(
             try {
                 val request = ImageRequest.Builder(context)
                     .data(coverUrl)
+                    .size(800, 800)
+                    .precision(Precision.INEXACT)
+                    .memoryCacheKey("${coverUrl}_800")
                     .build()
                 context.imageLoader.execute(request)
             } catch (e: CancellationException) {

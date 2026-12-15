@@ -85,7 +85,7 @@ fun PlayerOptionsBottomSheet(
     val savedQualityStr by viewModel.audioQualityFlow.collectAsStateWithLifecycle(initialValue = "high")
     val currentQuality = AudioQuality.fromPrefKey(savedQualityStr)
     // 这首歌实际支持哪些档位。null = 信息未知（尚未取过流），此时显示全部可播放档位。
-    val currentSongmid = viewModel.uiState.collectAsStateWithLifecycle().value.currentSongmid
+    val currentSongmid = uiState.currentSongmid
     val supportedQualities = remember(currentSongmid) {
         viewModel.availableQualitiesFor(currentSongmid)?.toSet()
     }

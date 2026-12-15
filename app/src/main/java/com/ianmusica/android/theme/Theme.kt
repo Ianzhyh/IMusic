@@ -1,7 +1,5 @@
 package com.ianmusica.android.theme
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.LocalContentColor
@@ -11,10 +9,9 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -34,6 +31,7 @@ import io.github.neoruaa.glasmio.core.defaultGlassColors
 import io.github.neoruaa.glasmio.core.glasmioTypography
 import io.github.neoruaa.glasmio.icons.GlasmioIconProvider
 
+@Immutable
 data class MelodixExtendedColors(
     val surfaceSecondary: Color,
     val surfaceTertiary: Color,
@@ -64,7 +62,7 @@ data class MelodixExtendedColors(
     val iconDisabled: Color
 )
 
-val LocalMelodixExtendedColors = staticCompositionLocalOf {
+val LocalMelodixExtendedColors = compositionLocalOf {
     darkExtendedColors()
 }
 
@@ -220,13 +218,7 @@ fun MelodixTheme(
         else Color.White
     }
 
-    val animatedPrimary by animateColorAsState(
-        targetValue = correctedTargetAccent,
-        animationSpec = tween(durationMillis = 600),
-        label = "melodix-theme-color",
-    )
-
-    // MaterialTheme 的 colorScheme 走 staticCompositionLocal，只传目标色避免逐帧整棵子树重组
+    // 避免整棵根子树在切歌动态取色时持续 600ms 每帧重组：直接传递目标色，由局部消费端按需平滑过渡
     val colorScheme = remember(darkTheme, correctedTargetAccent, onAccent) {
         melodixColorScheme(darkTheme, correctedTargetAccent, onAccent)
     }
@@ -241,7 +233,7 @@ fun MelodixTheme(
 
     CompositionLocalProvider(
         LocalMelodixExtendedColors provides extendedColors,
-        LocalMelodixPrimary provides animatedPrimary,
+        LocalMelodixPrimary provides correctedTargetAccent,
     ) {
         GlasmioTheme(
             isDark = darkTheme,

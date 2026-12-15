@@ -3,6 +3,10 @@ package com.ianmusica.android.ui.components
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -10,20 +14,18 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
+import coil.compose.AsyncImagePainter
 import io.github.neoruaa.glasmio.core.LocalGlassColors
+import io.github.neoruaa.glasmio.icons.SfIcon
+import io.github.neoruaa.glasmio.icons.SfSymbol
 
 /**
- * 全应用统一的图片加载封装：loading 态一律用 [IanProgressIndicator] 圆形呼吸弧线。
- *
- * 为什么需要这层封装：
- * - Coil 的 `AsyncImage` **没有 `loading` 槽**（只有 `onLoading` 回调），未加载完成时它什么都不画，
- *   于是露出容器底层 —— 表现就是那个放射条占位。要画自定义 loading 必须用 `SubcomposeAsyncImage`。
- * - 统一后全应用所有封面/头像/写真都是同一种圆形弧线，不再出现第二种加载图标。
- *
- * 尺寸策略（适配平板）：
- * - 列表小封面（44–52dp 容器）传 [loadingSize] = [IanSmallArtworkLoadingSize]（18dp），弧线不挤；
- * - 大封面 / 写真 / 画廊卡用默认 26dp，平板上也足够醒目。
+ * 全应用统一的图片加载封装：
+ * - 底层改用标准 [AsyncImage]（彻底移除 `SubcomposeAsyncImage` 的子组合槽与多趟测量开销，
+ *   列表/画廊滑动不再触发额外 SubcomposeLayout）；
+ * - 仅在真实 [AsyncImagePainter.State.Loading] 态绘制 [IanProgressIndicator]，内存缓存命中时 0 动画开销；
+ * - 失败态渲染静态 [SfSymbol.MusicNote] 占位图标，彻底杜绝损坏链接导致无限转圈空烧 GPU。
  */
 @Composable
 fun IanAsyncImage(
@@ -38,31 +40,45 @@ fun IanAsyncImage(
     loadingSize: Dp = 26.dp,
     loadingColor: Color = LocalGlassColors.current.secondaryContent,
 ) {
-    SubcomposeAsyncImage(
-        model = model,
-        contentDescription = contentDescription,
+    var loadState by remember(model) {
+        mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty)
+    }
+    Box(
         modifier = modifier,
-        contentScale = contentScale,
-        alignment = alignment,
-        loading = {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                IanProgressIndicator(color = loadingColor, size = loadingSize)
+        contentAlignment = Alignment.Center,
+    ) {
+        AsyncImage(
+            model = model,
+            contentDescription = contentDescription,
+            modifier = Modifier.fillMaxSize(),
+            placeholder = placeholder,
+            error = error,
+            fallback = fallback,
+            contentScale = contentScale,
+            alignment = alignment,
+            onLoading = { loadState = it },
+            onSuccess = { loadState = it },
+            onError = { loadState = it },
+        )
+        when (loadState) {
+            is AsyncImagePainter.State.Loading -> {
+                if (placeholder == null) {
+                    IanProgressIndicator(color = loadingColor, size = loadingSize)
+                }
             }
-        },
-        error = {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                IanProgressIndicator(color = loadingColor, size = loadingSize)
+            is AsyncImagePainter.State.Error -> {
+                if (error == null) {
+                    SfIcon(
+                        symbol = SfSymbol.MusicNote,
+                        contentDescription = null,
+                        tint = loadingColor.copy(alpha = 0.45f),
+                        size = loadingSize,
+                    )
+                }
             }
-        },
-    )
-    // placeholder / fallback 仅用于兼容旧调用方；SubcomposeAsyncImage 用 loading/error 槽表达，
-    // 这里保留参数避免调用点签名变化。
-    @Suppress("UNUSED_EXPRESSION")
-    placeholder
-    @Suppress("UNUSED_EXPRESSION")
-    fallback
-    @Suppress("UNUSED_EXPRESSION")
-    error
+            else -> Unit
+        }
+    }
 }
 
 /** 列表小封面的默认指示器尺寸（44–52dp 容器内）。 */

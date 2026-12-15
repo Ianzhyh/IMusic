@@ -1,6 +1,8 @@
 ﻿package com.ianmusica.android
 
+import android.app.ActivityManager
 import android.app.Application
+import android.content.Context
 import coil.Coil
 import coil.ImageLoader
 import coil.ImageLoaderFactory
@@ -8,8 +10,11 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.ianmusica.android.util.CrashLogger
 import dagger.hilt.android.HiltAndroidApp
+import okhttp3.Dispatcher
+import okhttp3.OkHttpClient
 import java.text.Collator
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 
 @HiltAndroidApp
@@ -45,16 +50,28 @@ class IanMusicApplication : Application(), ImageLoaderFactory {
     }
 
     override fun newImageLoader(): ImageLoader {
+        val isLowRam = (getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)
+            ?.isLowRamDevice == true
+        val imageDispatcher = Dispatcher().apply {
+            maxRequests = 48
+            maxRequestsPerHost = 12
+        }
+        val imageHttpClient = OkHttpClient.Builder()
+            .dispatcher(imageDispatcher)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .build()
         return ImageLoader.Builder(this)
+            .okHttpClient(imageHttpClient)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.25)
+                    .maxSizePercent(if (isLowRam) 0.18 else 0.25)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("image_cache"))
-                    .maxSizeBytes(150L * 1024 * 1024)
+                    .maxSizeBytes(if (isLowRam) 100L * 1024 * 1024 else 150L * 1024 * 1024)
                     .build()
             }
             // 保留 32-bit ARGB_8888 保障大画幅封面与柔光渐变无 16-bit 色带断层

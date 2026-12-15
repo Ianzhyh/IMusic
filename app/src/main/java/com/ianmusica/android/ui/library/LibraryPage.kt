@@ -25,13 +25,17 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -120,6 +124,7 @@ enum class LibrarySection {
     LOCAL,
 }
 
+@Immutable
 private sealed interface GalleryTile {
     val stableKey: String
     val title: String
@@ -478,6 +483,7 @@ fun LibraryPage(
                     itemsIndexed(
                         items = bentoRows,
                         key = { idx, _ -> "lib_bento_row_$idx" },
+                        contentType = { _, _ -> "lib_bento_row" },
                     ) { rowIdx, rowItems ->
                         Row(
                             modifier = Modifier
@@ -597,6 +603,7 @@ fun LibraryPage(
                     itemsIndexed(
                         items = rows,
                         key = { idx, row -> "gallery_row_${row.first().stableKey}_$idx" },
+                        contentType = { _, _ -> "lib_gallery_row" },
                     ) { _, row ->
                         Row(
                             modifier = Modifier
@@ -663,14 +670,48 @@ fun LibraryPage(
             Box(modifier = Modifier.fillMaxSize()) {
                 val canSyncSection = activeSection != LibrarySection.LOCAL
                 val trimmedQuery = subSearchQuery.text.trim()
-                val displayedFavoriteSongs = remember(favoriteSongs, trimmedQuery, favoriteSortOrder) {
-                    filterAndSortLibrarySongs(favoriteSongs, trimmedQuery, favoriteSortOrder)
+                val displayedFavoriteSongs by produceState(
+                    initialValue = if (activeSection == LibrarySection.FAVORITES &&
+                        trimmedQuery.isEmpty() &&
+                        favoriteSortOrder == LibrarySongSortOrder.DEFAULT
+                    ) favoriteSongs else emptyList(),
+                    activeSection,
+                    favoriteSongs,
+                    trimmedQuery,
+                    favoriteSortOrder,
+                ) {
+                    value = if (activeSection != LibrarySection.FAVORITES) {
+                        emptyList()
+                    } else if (trimmedQuery.isEmpty() && favoriteSortOrder == LibrarySongSortOrder.DEFAULT) {
+                        favoriteSongs
+                    } else {
+                        withContext(Dispatchers.Default) {
+                            filterAndSortLibrarySongs(favoriteSongs, trimmedQuery, favoriteSortOrder)
+                        }
+                    }
                 }
                 val displayedFavoriteIds = remember(displayedFavoriteSongs) {
                     displayedFavoriteSongs.map { it.songmid }
                 }
-                val displayedRecentSongs = remember(recentSongs, trimmedQuery, recentSortOrder) {
-                    filterAndSortLibrarySongs(recentSongs, trimmedQuery, recentSortOrder)
+                val displayedRecentSongs by produceState(
+                    initialValue = if (activeSection == LibrarySection.RECENT &&
+                        trimmedQuery.isEmpty() &&
+                        recentSortOrder == LibrarySongSortOrder.DEFAULT
+                    ) recentSongs else emptyList(),
+                    activeSection,
+                    recentSongs,
+                    trimmedQuery,
+                    recentSortOrder,
+                ) {
+                    value = if (activeSection != LibrarySection.RECENT) {
+                        emptyList()
+                    } else if (trimmedQuery.isEmpty() && recentSortOrder == LibrarySongSortOrder.DEFAULT) {
+                        recentSongs
+                    } else {
+                        withContext(Dispatchers.Default) {
+                            filterAndSortLibrarySongs(recentSongs, trimmedQuery, recentSortOrder)
+                        }
+                    }
                 }
                 val displayedRecentIds = remember(displayedRecentSongs) {
                     displayedRecentSongs.map { it.songmid }
@@ -1174,7 +1215,6 @@ private fun LibraryArtworkTile(
                         offset = DpOffset(0.dp, 4.dp),
                     ),
                 )
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                 .clip(shape)
                 .background(Brush.linearGradient(gradient))
                 .homeArtworkBorder(shape),

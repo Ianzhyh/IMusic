@@ -13,6 +13,7 @@ import com.ianmusica.android.di.ApplicationScope
 import com.ianmusica.android.domain.AudioQuality
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.io.File
 import java.net.URI
@@ -117,14 +118,21 @@ class MediaDownloadCache @Inject constructor(
         appPreferences.audioCacheLimitMbStateFlow.value.toLong() * MB_BYTES,
     )
 
-    val cache: SimpleCache? = createCacheSafely {
-        val databaseProvider = StandaloneDatabaseProvider(context)
-        val cacheDir = File(context.cacheDir, "media")
-        SimpleCache(cacheDir, evictor, databaseProvider)
+    private val cacheDelegate = lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        createCacheSafely {
+            val databaseProvider = StandaloneDatabaseProvider(context)
+            val cacheDir = File(context.cacheDir, "media")
+            SimpleCache(cacheDir, evictor, databaseProvider)
+        }
     }
 
+    val cache: SimpleCache?
+        get() = cacheDelegate.value
+
     init {
-        scope.launch {
+        scope.launch(Dispatchers.IO) {
+            // 后台 IO 线程预热 SimpleCache / SQLite 索引，冷启动 Frame 0 零主线程磁盘扫描
+            cache
             appPreferences.audioCacheLimitMbFlow.collect { limitMb ->
                 updateMaxSizeMb(limitMb)
             }
@@ -134,7 +142,8 @@ class MediaDownloadCache @Inject constructor(
     /** 实时调整缓存上限（MB）并立刻淘汰超限分片。 */
     fun updateMaxSizeMb(limitMb: Int) {
         val bytes = limitMb.toLong().coerceAtLeast(50L) * MB_BYTES
-        runCatching { evictor.updateMaxBytes(bytes, cache) }
+        val initializedCache = if (cacheDelegate.isInitialized()) cache else null
+        runCatching { evictor.updateMaxBytes(bytes, initializedCache) }
             .onFailure { Log.w(TAG, "调整音频缓存上限失败: ${limitMb}MB", it) }
     }
 

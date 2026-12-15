@@ -1,5 +1,7 @@
 package com.ianmusica.android.ui.main
 
+import android.app.ActivityManager
+import android.content.Context
 import android.graphics.Matrix
 import android.view.TextureView
 import androidx.annotation.OptIn
@@ -95,13 +97,18 @@ fun DynamicCoverVideoLayer(
     if (activeCover == null) return
 
     val exoPlayer = remember(context) {
-        // 优先选择 8-bit H.264（avc1）避开部分安卓 SoC 硬件解码 Apple 10-bit HEVC（hvc1）失败/黑帧，
-        // 同时限制最高分辨率 1080×1440 / 5.5Mbps，确保 1078×1438 高清 avc1 流畅起播且不拉 4K 超大码率
+        val isLowRam = (context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)
+            ?.isLowRamDevice == true
+        // 优先选择 8-bit H.264（avc1）避开部分安卓 SoC 硬件解码 Apple 10-bit HEVC（hvc1）失败/黑帧；
+        // 标准/高配设备上限 1080×1440 / 5.5Mbps，低内存设备自适应收紧至 720×960 / 2.5Mbps 保流畅不降画质观感
+        val maxW = if (isLowRam) 720 else 1080
+        val maxH = if (isLowRam) 960 else 1440
+        val maxBitrate = if (isLowRam) 2_500_000 else 5_500_000
         val trackSelector = DefaultTrackSelector(context).apply {
             parameters = buildUponParameters()
                 .setPreferredVideoMimeTypes(MimeTypes.VIDEO_H264)
-                .setMaxVideoSize(1080, 1440)
-                .setMaxVideoBitrate(5_500_000)
+                .setMaxVideoSize(maxW, maxH)
+                .setMaxVideoBitrate(maxBitrate)
                 .build()
         }
         ExoPlayer.Builder(context)

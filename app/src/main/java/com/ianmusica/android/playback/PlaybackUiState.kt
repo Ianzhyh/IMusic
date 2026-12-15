@@ -1,10 +1,12 @@
 package com.ianmusica.android.playback
 
+import androidx.compose.runtime.Immutable
 import com.ianmusica.android.domain.LyricLine
 import com.ianmusica.android.domain.PlaylistItem
 
 enum class RepeatMode { OFF, ALL, ONE }
 
+@Immutable
 data class PlaybackUiState(
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,

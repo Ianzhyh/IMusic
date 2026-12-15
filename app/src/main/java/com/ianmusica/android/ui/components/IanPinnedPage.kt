@@ -147,25 +147,34 @@ fun IanProgressIndicator(
      */
     sweepFraction: Float? = null,
 ) {
-    val transition = rememberInfiniteTransition(label = "IanDynamicSpinner")
-    val baseRotation = transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1400, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "SpinnerBaseRotation",
-    )
-    val arcCycle = transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1050, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "SpinnerArcCycle",
-    )
+    // 仅在真正需要自转（sweepFraction == null）时才创建无限动画，
+    // 避免下拉刷新静止态把 Choreographer 永久锁在 120Hz 空转。
+    val baseRotationState: androidx.compose.runtime.State<Float>?
+    val arcCycleState: androidx.compose.runtime.State<Float>?
+    if (sweepFraction == null) {
+        val transition = rememberInfiniteTransition(label = "IanDynamicSpinner")
+        baseRotationState = transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1400, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "SpinnerBaseRotation",
+        )
+        arcCycleState = transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1050, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "SpinnerArcCycle",
+        )
+    } else {
+        baseRotationState = null
+        arcCycleState = null
+    }
 
     Canvas(modifier = modifier.size(size)) {
         val strokeWidth = (this.size.minDimension * 0.115f).coerceIn(1.8.dp.toPx(), 4.dp.toPx())
@@ -196,10 +205,10 @@ fun IanProgressIndicator(
             )
             return@Canvas
         }
-        val t = arcCycle.value.coerceIn(0f, 1f)
+        val t = (arcCycleState?.value ?: 0f).coerceIn(0f, 1f)
         val headAdvance = 360f * SpinnerHeadEasing.transform(t)
         val tailAdvance = 360f * SpinnerTailEasing.transform(t)
-        val startAngle = baseRotation.value + tailAdvance - 90f
+        val startAngle = (baseRotationState?.value ?: 0f) + tailAdvance - 90f
         val sweepAngle = (30f + (headAdvance - tailAdvance).coerceAtLeast(0f)).coerceIn(30f, 260f)
         drawArc(
             color = color,
@@ -331,25 +340,27 @@ private fun IanPullToRefreshBox(
                 .padding(indicatorPadding)
                 .clipToBounds(),
         ) {
-            Box(
-                Modifier
-                    .align(Alignment.TopCenter)
-                    .size(IanRefreshRingSize + 4.dp)
-                    .graphicsLayer {
-                        val pulled = state.distanceFraction.coerceAtLeast(0f) * revealPx
-                        // 刷新中恒定完整露出；下拉阶段随拉动距离渐显
-                        val shown = if (isRefreshing) pulled.coerceAtLeast(size.height) else pulled
-                        translationY = (shown - size.height) / 2f
-                        alpha = (shown / size.height).coerceIn(0f, 1f)
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                IanProgressIndicator(
-                    color = LocalGlassColors.current.content,
-                    size = IanRefreshRingSize,
-                    // 刷新中：完整一圈自转；下拉中：弧线长度 = 拉动进度（拉到底 = 满圈）
-                    sweepFraction = if (isRefreshing) null else pullSweep,
-                )
+            if (isRefreshing || pullSweep > 0.001f) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .size(IanRefreshRingSize + 4.dp)
+                        .graphicsLayer {
+                            val pulled = state.distanceFraction.coerceAtLeast(0f) * revealPx
+                            // 刷新中恒定完整露出；下拉阶段随拉动距离渐显
+                            val shown = if (isRefreshing) pulled.coerceAtLeast(size.height) else pulled
+                            translationY = (shown - size.height) / 2f
+                            alpha = (shown / size.height).coerceIn(0f, 1f)
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    IanProgressIndicator(
+                        color = LocalGlassColors.current.content,
+                        size = IanRefreshRingSize,
+                        // 刷新中：完整一圈自转；下拉中：弧线长度 = 拉动进度（拉到底 = 满圈）
+                        sweepFraction = if (isRefreshing) null else pullSweep,
+                    )
+                }
             }
         }
     }

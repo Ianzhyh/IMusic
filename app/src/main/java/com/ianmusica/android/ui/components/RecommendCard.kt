@@ -116,7 +116,6 @@ fun PortraitRecommendCard(
                     offset = DpOffset(0.dp, 6.dp),
                 ),
             )
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
             .clip(PortraitRecommendShape)
             .homeArtworkBorder(PortraitRecommendShape)
             .background(Color(0xFF2B2B30))

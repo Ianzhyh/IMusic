@@ -1,5 +1,6 @@
 package com.ianmusica.android.ui.components
 
+import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
@@ -35,11 +36,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import coil.imageLoader
 import coil.request.ImageRequest
@@ -59,7 +63,9 @@ import io.github.neoruaa.glasmio.glass.trackBackdropPosition
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * 播放页自适应流光网格背景（AGSL RuntimeShader + 50×50 折皱变形场 + 三级设备适配）：
@@ -68,13 +74,26 @@ import kotlin.math.roundToInt
  * - API 31–32：采用 `RenderEffect.createBlurEffect(100.dp)` 四色块流体模糊；
  * - API <31：多色斑柔和径向渐变兜底。
  */
+internal fun adaptiveMeshSubdivision(context: Context): Int {
+    val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+    val tier = resolveGlassQualityTier(Build.VERSION.SDK_INT, am?.isLowRamDevice == true)
+    return if (tier == GlassQualityTier.Full) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) 50 else 36
+    } else {
+        32
+    }
+}
+
+private fun adaptiveMeshRenderScale(tier: GlassQualityTier): Float =
+    if (tier == GlassQualityTier.Full) 0.75f else 0.50f
+
 @Composable
 fun MeshGradientBackground(
     coverUrl: String,
     palette: AlbumPalette?,
     flowSpeed: Float,
     colorIntensity: Float,
-    backdrop: LayerBackdrop,
+    backdrop: LayerBackdrop? = null,
     modifier: Modifier = Modifier,
     isPlaying: Boolean = true,
     behindLyrics: Boolean = false,
@@ -100,6 +119,8 @@ fun MeshGradientBackground(
             flowSpeed = flowSpeed,
             colorIntensity = colorIntensity,
             backdrop = backdrop,
+            isPlaying = isPlaying,
+            isVisible = isVisible,
             behindLyrics = behindLyrics,
             modifier = modifier,
         )
@@ -137,7 +158,7 @@ suspend fun prewarmMeshAlbum(
 ) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || !isRuntimeShaderSupported()) return
     if (coverUrl.isBlank()) return
-    val subdivision = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) 50 else 36
+    val subdivision = adaptiveMeshSubdivision(context)
     val resolvedKey = songKey.ifBlank { coverUrl }
     val cacheKey = "$resolvedKey|$subdivision"
     if (MeshAlbumMemoryCache.get(cacheKey) != null) return
@@ -172,7 +193,7 @@ private fun AgslSculptedMeshBackground(
     palette: AlbumPalette?,
     flowSpeed: Float,
     colorIntensity: Float,
-    backdrop: LayerBackdrop,
+    backdrop: LayerBackdrop?,
     isPlaying: Boolean,
     behindLyrics: Boolean,
     isVisible: Boolean,
@@ -180,7 +201,9 @@ private fun AgslSculptedMeshBackground(
 ) {
     val context = LocalContext.current
     val hardwareAccelerated = LocalView.current.isHardwareAccelerated
-    val subdivision = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) 50 else 36
+    val qualityTier = rememberGlassQualityTier()
+    val subdivision = remember(context) { adaptiveMeshSubdivision(context) }
+    val renderScale = remember(qualityTier) { adaptiveMeshRenderScale(qualityTier) }
     val resolvedSongKey = songKey.ifBlank { coverUrl }
     val cacheKey = "$resolvedSongKey|$subdivision"
     val cachedAlbum = remember(cacheKey) { MeshAlbumMemoryCache.get(cacheKey) }
@@ -326,12 +349,19 @@ private fun AgslSculptedMeshBackground(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .layerBackdrop(backdrop)
-            .trackBackdropPosition(backdrop, frameVersion)
+            .then(
+                if (backdrop != null) {
+                    Modifier
+                        .layerBackdrop(backdrop)
+                        .trackBackdropPosition(backdrop, frameVersion)
+                } else {
+                    Modifier
+                },
+            )
             .drawBehind {
                 frameVersion.intValue
                 if (renderer.hasAlbum) {
-                    renderer.draw(this, meshLayer, renderScale = 0.75f)
+                    renderer.draw(this, meshLayer, renderScale = renderScale)
                 } else {
                     // 未命中缓存的首帧立即以专辑调色板渐变铺底，绝不闪现死黑/纯灰背景
                     drawRect(baseFallback)
@@ -384,125 +414,123 @@ private fun AmbientBlurMeshFallback(
     palette: AlbumPalette?,
     flowSpeed: Float,
     colorIntensity: Float,
-    backdrop: LayerBackdrop,
+    backdrop: LayerBackdrop?,
+    isPlaying: Boolean,
+    isVisible: Boolean,
     behindLyrics: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val density = LocalDensity.current
     val baseTarget = palette?.base ?: Color(0xFF141222)
     val c1Target = palette?.primary ?: Color(0xFF3E2C66)
     val c2Target = palette?.secondary ?: Color(0xFF281F4A)
     val c3Target = palette?.tertiary ?: Color(0xFF533368)
 
-    val base by animateColorAsState(baseTarget, tween(900), label = "meshBase")
-    val c1 by animateColorAsState(c1Target, tween(900), label = "meshC1")
-    val c2 by animateColorAsState(c2Target, tween(900), label = "meshC2")
-    val c3 by animateColorAsState(c3Target, tween(900), label = "meshC3")
-    val lyricsDarken by animateFloatAsState(
+    val baseState = animateColorAsState(baseTarget, tween(900), label = "meshBase")
+    val c1State = animateColorAsState(c1Target, tween(900), label = "meshC1")
+    val c2State = animateColorAsState(c2Target, tween(900), label = "meshC2")
+    val c3State = animateColorAsState(c3Target, tween(900), label = "meshC3")
+    val lyricsDarkenState = animateFloatAsState(
         targetValue = if (behindLyrics) 0.20f else 0.08f,
         animationSpec = tween(400),
         label = "fallbackLyricsDarken",
     )
 
-    val speedFactor = if (flowSpeed <= 0.01f) 0f else 1f / flowSpeed
-    val transition = rememberInfiniteTransition(label = "ambient_mesh")
-    val t1 = transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            tween((15_000 * speedFactor).toInt().coerceIn(1, Int.MAX_VALUE), easing = LinearEasing),
-            RepeatMode.Reverse,
-        ),
-        label = "t1",
-    )
-    val t2 = transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            tween((23_000 * speedFactor).toInt().coerceIn(1, Int.MAX_VALUE), easing = LinearEasing),
-            RepeatMode.Reverse,
-        ),
-        label = "t2",
-    )
-    val t3 = transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            tween((18_000 * speedFactor).toInt().coerceIn(1, Int.MAX_VALUE), easing = LinearEasing),
-            RepeatMode.Reverse,
-        ),
-        label = "t3",
-    )
-
-    val blurEffect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        remember(density) {
-            val radius = with(density) { 100.dp.toPx() }
-            RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.MIRROR).asComposeRenderEffect()
+    // 统一受控 30fps 时钟：暂停或页面隐藏时彻底休眠 0fps（不再 120Hz 空转）
+    val elapsedSecState = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    val shouldAnimate = isVisible && isPlaying && flowSpeed > 0.01f
+    LaunchedEffect(shouldAnimate, flowSpeed) {
+        if (!shouldAnimate) return@LaunchedEffect
+        var lastNanos = 0L
+        runMeshFrames(
+            intervalNanos = 33_333_333L,
+            needsAnimation = { true },
+        ) { now ->
+            if (lastNanos != 0L) {
+                val dtSec = ((now - lastNanos).coerceIn(0L, 100_000_000L) / 1_000_000_000f) * flowSpeed
+                elapsedSecState.floatValue = (elapsedSecState.floatValue + dtSec) % 3600f
+            }
+            lastNanos = now
         }
-    } else null
+    }
 
+    val blurLayer = rememberGraphicsLayer()
     val intensity = colorIntensity.coerceIn(0.3f, 1.4f)
 
-    Box(modifier.fillMaxSize().layerBackdrop(backdrop)) {
-        Box(Modifier.fillMaxSize().background(base))
+    Box(
+        modifier
+            .fillMaxSize()
+            .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier)
+            .drawBehind {
+                val w = size.width
+                val h = size.height
+                drawRect(baseState.value)
 
-        Canvas(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    if (blurEffect != null) {
-                        renderEffect = blurEffect
-                        scaleX = 1.3f
-                        scaleY = 1.3f
+                val elapsed = elapsedSecState.floatValue
+                val p1 = 0.5f + 0.5f * sin(elapsed * (Math.PI * 2.0 / 30.0)).toFloat()
+                val p2 = 0.5f + 0.5f * sin(elapsed * (Math.PI * 2.0 / 46.0) + 1.1).toFloat()
+                val p3 = 0.5f + 0.5f * sin(elapsed * (Math.PI * 2.0 / 36.0) + 2.3).toFloat()
+                val a1 = (0.78f * intensity).coerceIn(0f, 1f)
+                val a2 = (0.72f * intensity).coerceIn(0f, 1f)
+                val a3 = (0.62f * intensity).coerceIn(0f, 1f)
+                val c1 = c1State.value
+                val c2 = c2State.value
+                val c3 = c3State.value
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && w > 1f && h > 1f) {
+                    // 0.25x 降采样光斑离屏模糊：100dp 超大半径模糊视觉完全一致，模糊像素降至 1/16
+                    val dsW = ceil(w * 0.25f).toInt().coerceAtLeast(1)
+                    val dsH = ceil(h * 0.25f).toInt().coerceAtLeast(1)
+                    val blurRadiusPx = (100.dp.toPx() * 0.25f).coerceAtLeast(1f)
+                    blurLayer.renderEffect = RenderEffect.createBlurEffect(
+                        blurRadiusPx,
+                        blurRadiusPx,
+                        Shader.TileMode.MIRROR,
+                    ).asComposeRenderEffect()
+                    blurLayer.record(this, layoutDirection, IntSize(dsW, dsH)) {
+                        val dw = dsW.toFloat()
+                        val dh = dsH.toFloat()
+                        drawRect(baseState.value)
+                        drawCircle(c1.copy(alpha = a1), radius = dw * 0.72f, center = Offset(dw * (0.2f + 0.3f * p1), dh * (0.3f - 0.1f * p2)))
+                        drawCircle(c2.copy(alpha = a2), radius = dw * 0.80f, center = Offset(dw * (0.9f - 0.3f * p2), dh * (0.8f - 0.2f * p1)))
+                        drawCircle(c3.copy(alpha = a3), radius = dw * (0.48f + 0.16f * p3), center = Offset(dw * 0.3f, dh * (0.5f + 0.2f * p2)))
+                        drawCircle(c1.copy(alpha = a3), radius = dw * 0.60f, center = Offset(dw * 0.8f, dh * (0.2f + 0.4f * p3)))
                     }
-                },
-        ) {
-            val w = size.width
-            val h = size.height
-            val p1 = t1.value
-            val p2 = t2.value
-            val p3 = t3.value
-            val a1 = (0.78f * intensity).coerceIn(0f, 1f)
-            val a2 = (0.72f * intensity).coerceIn(0f, 1f)
-            val a3 = (0.62f * intensity).coerceIn(0f, 1f)
+                    scale(
+                        scaleX = (w / dsW.toFloat()) * 1.15f,
+                        scaleY = (h / dsH.toFloat()) * 1.15f,
+                        pivot = Offset(w * 0.5f, h * 0.5f),
+                    ) {
+                        drawLayer(blurLayer)
+                    }
+                } else if (w > 1f && h > 1f) {
+                    val r = maxOf(w, h) * 0.65f
+                    drawCircle(
+                        brush = Brush.radialGradient(listOf(c1.copy(alpha = a1), Color.Transparent), Offset(w * (0.25f + 0.3f * p1), h * 0.3f), r),
+                        radius = r,
+                        center = Offset(w * (0.25f + 0.3f * p1), h * 0.3f),
+                    )
+                    drawCircle(
+                        brush = Brush.radialGradient(listOf(c2.copy(alpha = a2), Color.Transparent), Offset(w * (0.8f - 0.3f * p2), h * 0.72f), r),
+                        radius = r,
+                        center = Offset(w * (0.8f - 0.3f * p2), h * 0.72f),
+                    )
+                    drawCircle(
+                        brush = Brush.radialGradient(listOf(c3.copy(alpha = a3), Color.Transparent), Offset(w * 0.5f, h * (0.45f + 0.25f * p3)), r),
+                        radius = r,
+                        center = Offset(w * 0.5f, h * (0.45f + 0.25f * p3)),
+                    )
+                }
 
-            if (blurEffect != null) {
-                drawCircle(c1.copy(alpha = a1), radius = w * 0.72f, center = Offset(w * (0.2f + 0.3f * p1), h * (0.3f - 0.1f * p2)))
-                drawCircle(c2.copy(alpha = a2), radius = w * 0.80f, center = Offset(w * (0.9f - 0.3f * p2), h * (0.8f - 0.2f * p1)))
-                drawCircle(c3.copy(alpha = a3), radius = w * (0.48f + 0.16f * p3), center = Offset(w * 0.3f, h * (0.5f + 0.2f * p2)))
-                drawCircle(c1.copy(alpha = a3), radius = w * 0.60f, center = Offset(w * 0.8f, h * (0.2f + 0.4f * p3)))
-            } else {
-                val r = maxOf(w, h) * 0.65f
-                drawCircle(
-                    brush = Brush.radialGradient(listOf(c1.copy(alpha = a1), Color.Transparent), Offset(w * (0.25f + 0.3f * p1), h * 0.3f), r),
-                    radius = r,
-                    center = Offset(w * (0.25f + 0.3f * p1), h * 0.3f),
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(listOf(c2.copy(alpha = a2), Color.Transparent), Offset(w * (0.8f - 0.3f * p2), h * 0.72f), r),
-                    radius = r,
-                    center = Offset(w * (0.8f - 0.3f * p2), h * 0.72f),
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(listOf(c3.copy(alpha = a3), Color.Transparent), Offset(w * 0.5f, h * (0.45f + 0.25f * p3)), r),
-                    radius = r,
-                    center = Offset(w * 0.5f, h * (0.45f + 0.25f * p3)),
-                )
-            }
-        }
-
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(
+                val darken = lyricsDarkenState.value
+                drawRect(
                     Brush.verticalGradient(
-                        0.0f to Color.Black.copy(alpha = lyricsDarken * 0.7f),
-                        0.45f to Color.Black.copy(alpha = lyricsDarken),
-                        1.0f to Color.Black.copy(alpha = (0.48f + lyricsDarken).coerceAtMost(0.72f)),
+                        0.0f to Color.Black.copy(alpha = darken * 0.7f),
+                        0.45f to Color.Black.copy(alpha = darken),
+                        1.0f to Color.Black.copy(alpha = (0.48f + darken).coerceAtMost(0.72f)),
                     ),
-                ),
-        )
-    }
+                )
+            },
+    )
 }
 
 private fun Color.toAndroidColor(): Int = AndroidColor.argb(

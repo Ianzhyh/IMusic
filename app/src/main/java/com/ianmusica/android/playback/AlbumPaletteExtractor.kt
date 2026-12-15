@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import android.util.Log
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.palette.graphics.Palette
 import coil.ImageLoader
@@ -24,6 +25,7 @@ import javax.inject.Singleton
  * 封面调色板：从封面 bitmap 提取多主色，用于播放器背景渐变。
  * 参考 Apple Music 的多色径向渐变方案。
  */
+@Immutable
 data class AlbumPalette(
     val primary: Color,     // 主色（vibrant 或 dominant）
     val secondary: Color,   // 次色（darkVibrant 或 lightVibrant）
@@ -42,7 +44,8 @@ class AlbumPaletteExtractor @Inject constructor(
     @ApplicationContext private val context: Context,
     @ApplicationScope private val scope: CoroutineScope
 ) {
-    private val imageLoader: ImageLoader = context.imageLoader
+    private val imageLoader: ImageLoader
+        get() = context.imageLoader
 
     suspend fun extract(url: String): AlbumPalette? {
         if (url.isBlank()) return null

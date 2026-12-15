@@ -475,7 +475,7 @@ fun KaraokeLyrics(
         ) {
             val density = LocalDensity.current
             val flingBehavior = remember(density) { LyricFlingBehavior(with(density) { 5.dp.toPx() }) }
-            val keepAliveZone = maxHeight.coerceAtLeast(320.dp)
+            val keepAliveZone = (maxHeight * 0.30f).coerceAtLeast(160.dp)
             val keepAliveZonePx = with(density) { keepAliveZone.roundToPx() }
             val topAnchorOffset = maxOf(settings.offsetDp.dp, maxHeight * settings.readingPosition)
             val topAnchorOffsetPx = with(density) { topAnchorOffset.roundToPx() }
@@ -573,19 +573,17 @@ fun KaraokeLyrics(
                             }
                             else -> focusIdx
                         }
-                        listOf(
-                            targetIdx,
-                            focusIdx,
-                            manualScroll.isBrowsing,
-                            manualScroll.returnToPlaybackPending,
-                            listState.isScrollInProgress,
-                        )
-                    }.collect { state ->
-                        val targetIndex = state[0] as Int
-                        val focusIndex = state[1] as Int
-                        val isBrowsing = state[2] as Boolean
-                        val returnPending = state[3] as Boolean
-                        val scrolling = state[4] as Boolean
+                        // 压缩为单个原始 Long，避免 60Hz 逐帧分配 ArrayList + 装箱
+                        val flags = (if (manualScroll.isBrowsing) 1L else 0L) or
+                            (if (manualScroll.returnToPlaybackPending) 2L else 0L) or
+                            (if (listState.isScrollInProgress) 4L else 0L)
+                        ((targetIdx.toLong() + 1L) shl 32) or ((focusIdx.toLong() + 1L) shl 4) or flags
+                    }.collect { packed ->
+                        val targetIndex = ((packed ushr 32) - 1L).toInt()
+                        val focusIndex = (((packed ushr 4) and 0x0FFF_FFFFL) - 1L).toInt()
+                        val isBrowsing = (packed and 1L) != 0L
+                        val returnPending = (packed and 2L) != 0L
+                        val scrolling = (packed and 4L) != 0L
                         val nowPos = latestPosition().toSafeInt()
                         if (nowPos < previousPosition) positionedByCue = false
                         previousPosition = nowPos
@@ -723,6 +721,7 @@ fun KaraokeLyrics(
                 itemsIndexed(
                     items = lines,
                     key = { index, line -> "${line.start}-${line.end}-$index" },
+                    contentType = { _, _ -> "lyric_line" },
                 ) { index, line ->
                     val isCurrentFocusLine by remember(lyricsFocusState, index) {
                         derivedStateOf { index in lyricsFocusState.value.allIndices }

@@ -53,21 +53,25 @@ fun ToplistCard(
     val shape = remember(cardRadius) { ContinuousRoundedRectangle(cardRadius) }
     val playLabel = stringResource(R.string.browse_play_all)
     val context = LocalContext.current
+    val colors = io.github.neoruaa.glasmio.core.LocalGlassColors.current
+    val placeholderBg = colors.secondaryContent.copy(alpha = if (colors.isDark) 0.14f else 0.08f)
+    val coverRequest = remember(toplist.coverUrl, context) {
+        ImageRequest.Builder(context)
+            .data(toplist.coverUrl)
+            .crossfade(false)
+            .build()
+    }
 
     Box(
         modifier = modifier
             .size(size)
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
             .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .background(placeholderBg)
             .homeArtworkBorder(shape)
             .clickable(role = Role.Button, onClick = onClick),
     ) {
         AsyncImage(
-            model = ImageRequest.Builder(context)
-                .data(toplist.coverUrl)
-                .crossfade(true)
-                .build(),
+            model = coverRequest,
             contentDescription = null,
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop,
