@@ -107,8 +107,11 @@ import com.ianmusica.android.network.ResolvedDynamicCover
 import com.ianmusica.android.playback.MusicPlayerViewModel
 import com.ianmusica.android.playback.PlaybackUiState
 import com.ianmusica.android.theme.MelodixColors
+import com.ianmusica.android.ui.components.DragReorderHandle
 import com.ianmusica.android.ui.components.IanAsyncImage
 import com.ianmusica.android.ui.components.IanProgressIndicator
+import com.ianmusica.android.ui.components.dragReorderItem
+import com.ianmusica.android.ui.components.rememberLazyColumnDragReorderState
 import com.ianmusica.android.ui.components.FullscreenMediaViewerDialog
 import com.ianmusica.android.ui.components.GlasmioGlassBackdropHost
 import com.ianmusica.android.ui.components.MeshGradientBackground
@@ -120,12 +123,16 @@ import com.ianmusica.android.ui.components.rememberIsCompactLandscape
 import com.ianmusica.android.ui.components.rememberPlayerDragGestures
 import com.ianmusica.android.ui.components.rememberWindowWidthSizeClass
 import com.ianmusica.android.ui.components.shouldUseTabletLayout
+import com.ianmusica.android.ui.lyrics.LyricPosterLine
 import com.ianmusica.android.ui.lyrics.LyricsSurface
 import com.kyant.capsule.ContinuousRoundedRectangle
 import com.kyant.shapes.Capsule
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassColors
+import io.github.neoruaa.glasmio.glass.render.Backdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
+import io.github.neoruaa.glasmio.glass.trackBackdropPosition
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.icons.SfSymbol
 import kotlinx.coroutines.CoroutineStart
@@ -443,6 +450,7 @@ fun FullScreenPlayer(
     onOptionsClick: () -> Unit,
     onCommentsClick: () -> Unit = {},
     onSleepTimerClick: () -> Unit = {},
+    onOpenLyricPoster: (List<LyricPosterLine>) -> Unit = {},
     onArtistClick: () -> Unit = {},
     onVerticalDragProgress: ((Float) -> Unit)? = null,
     onVerticalDragEnd: ((Float, Float) -> Unit)? = null,
@@ -503,6 +511,7 @@ fun FullScreenPlayer(
     )
     var activeDynamicCover by remember { mutableStateOf<ResolvedDynamicCover?>(null) }
     var activeDynamicCoverSongKey by remember { mutableStateOf("") }
+    var activeDynamicCoverSquare by remember { mutableStateOf(useSplitTabletLayout) }
     var dynamicCoverFirstFrame by remember { mutableStateOf(false) }
 
     // 切歌瞬间立即清空旧歌动态封面，杜绝上一首动态封面残留到新歌；
@@ -527,10 +536,12 @@ fun FullScreenPlayer(
             return@LaunchedEffect
         }
         val songChanged = currentDynamicSongKey != activeDynamicCoverSongKey
-        if (songChanged) {
+        val layoutChanged = useSplitTabletLayout != activeDynamicCoverSquare
+        if (songChanged || layoutChanged) {
             activeDynamicCover = null
             dynamicCoverFirstFrame = false
             activeDynamicCoverSongKey = currentDynamicSongKey
+            activeDynamicCoverSquare = useSplitTabletLayout
         } else if (activeDynamicCover != null) {
             return@LaunchedEffect
         }
@@ -570,6 +581,8 @@ fun FullScreenPlayer(
         showLyrics
     }
     val playerRootCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    // 独立录制全屏播放器底层流光背景（位于歌词/前景之前，绝不自采样），供歌词多选液态玻璃浮条实时折射
+    val playerBgBackdrop = rememberLayerBackdrop()
 
     Box(
         modifier = modifier
@@ -591,6 +604,8 @@ fun FullScreenPlayer(
                 .graphicsLayer {
                     alpha = backgroundAlphaProvider().coerceIn(0f, 1f)
                 }
+                .layerBackdrop(playerBgBackdrop, reuseContent = true)
+                .trackBackdropPosition(playerBgBackdrop)
                 .background(albumPalette?.base ?: Color(0xFF1A1826)),
         ) {
             when (backgroundStyle) {
@@ -689,6 +704,8 @@ fun FullScreenPlayer(
                     onOptionsClick = onOptionsClick,
                     onCommentsClick = onCommentsClick,
                     onSleepTimerClick = onSleepTimerClick,
+                    onOpenLyricPoster = onOpenLyricPoster,
+                    playerBgBackdrop = playerBgBackdrop,
                     onArtistClick = onArtistClick,
                     unifiedGestures = unifiedGestures,
                     dragOffsetXProvider = { dragOffsetX.value },
@@ -901,6 +918,12 @@ fun FullScreenPlayer(
                                         onControlsVisibilityChange = { visible ->
                                             if (showLyrics) controlsVisible = visible
                                         },
+                                        songTitle = uiState.currentTitle,
+                                        songArtist = uiState.currentArtist,
+                                        coverUrl = uiState.currentAlbumUrl,
+                                        albumPalette = albumPalette,
+                                        barBackdrop = playerBgBackdrop,
+                                        onOpenLyricPoster = onOpenLyricPoster,
                                         modifier = Modifier.fillMaxSize(),
                                     )
                                 }
@@ -1219,6 +1242,8 @@ private fun TabletFullScreenPlayerContent(
     // 平板底栏只留歌词/评论/队列（定时关闭在「更多」抽屉）；
     // 手机横屏底栏仍保留定时关闭，所以这里照常使用。
     onSleepTimerClick: () -> Unit,
+    onOpenLyricPoster: (List<LyricPosterLine>) -> Unit = {},
+    playerBgBackdrop: Backdrop? = null,
     onArtistClick: () -> Unit,
     unifiedGestures: Modifier,
     dragOffsetXProvider: () -> Float,
@@ -1251,6 +1276,12 @@ private fun TabletFullScreenPlayerContent(
     // 右上角圆钮（参考图）：歌词翻译 + 评论 + 定时关闭。
     // 之前这三个散在左栏底栏（SpaceEvenly），现在底栏只留歌词/队列靠右，其余上移。
     val showTranslation by viewModel.showTranslationFlow.collectAsStateWithLifecycle(initialValue = true)
+    val showPhonetic by viewModel.showPhoneticFlow.collectAsStateWithLifecycle(initialValue = true)
+    val hasPhoneticLyrics = remember(uiState.lyrics) {
+        uiState.lyrics.any { line ->
+            !line.roma.isNullOrBlank() || line.chars.orEmpty().any { !it.phonetic.isNullOrBlank() }
+        }
+    }
     val coroutineScope = rememberCoroutineScope()
     val appPreferences = viewModel.appPreferences
 
@@ -1276,14 +1307,27 @@ private fun TabletFullScreenPlayerContent(
                     .background(Color.White.copy(alpha = 0.42f)),
             )
 
-            // 平板右上角：歌词翻译圆钮。它与屏幕右下角动作行共用 [TabletPlayerEdgeInset]，
-            // 因此两者右缘落在同一条 x 轴上。
+            // 平板右上角：歌词翻译与注音（有粤语/日韩音译时自动浮现）圆钮。
             if (!useCompactLandscape) {
-                Box(
+                Row(
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .padding(end = TabletPlayerEdgeInset),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if (hasPhoneticLyrics) {
+                        PlayerFooterAction(
+                            systemName = "character.phonetic",
+                            contentDescription = stringResource(R.string.lyrics_show_phonetic),
+                            active = showPhonetic,
+                            onClick = {
+                                coroutineScope.launch {
+                                    appPreferences.saveShowPhonetic(!showPhonetic)
+                                }
+                            },
+                        )
+                    }
                     PlayerFooterAction(
                         systemName = "translate",
                         contentDescription = stringResource(R.string.player_enable_translation),
@@ -1614,6 +1658,7 @@ private fun TabletFullScreenPlayerContent(
                     when (panel) {
                         PlayerTabletRightPanel.LYRICS -> {
                             val positionState = viewModel.currentPositionMs.collectAsStateWithLifecycle()
+                            val albumPalette by viewModel.albumPaletteFlow.collectAsStateWithLifecycle()
                             val lyricSettings by viewModel.lyricSettingsFlow.collectAsStateWithLifecycle(
                                 initialValue = LyricSettings(),
                             )
@@ -1626,21 +1671,29 @@ private fun TabletFullScreenPlayerContent(
                                 isPlaying = uiState.isPlaying,
                                 isVisible = isOpen && rightPanel == PlayerTabletRightPanel.LYRICS,
                                 bottomPadding = 32.dp,
+                                songTitle = uiState.currentTitle,
+                                songArtist = uiState.currentArtist,
+                                coverUrl = uiState.currentAlbumUrl,
+                                albumPalette = albumPalette,
+                                barBackdrop = playerBgBackdrop,
+                                onOpenLyricPoster = onOpenLyricPoster,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
 
                         PlayerTabletRightPanel.COMMENTS -> {
-                            if (uiState.currentSongmid.isNotEmpty()) {
+                            val effectiveCommentMid = uiState.effectiveOnlineSongmid.ifBlank { uiState.currentSongmid }
+                            if (effectiveCommentMid.isNotEmpty()) {
                                 val commentViewModel: CommentViewModel = hiltViewModel()
                                 TabletPlayerCommentsPanel(
-                                    songmid = uiState.currentSongmid,
+                                    songmid = effectiveCommentMid,
                                     songTitle = uiState.currentTitle,
                                     viewModel = commentViewModel,
                                     onClosePanel = { onRightPanelChange(PlayerTabletRightPanel.NONE) },
                                     currentUserNickname = currentUserNickname,
                                     currentUserAvatarUrl = currentUserAvatarUrl,
                                     onLoginClick = onLoginClick,
+                                    onSeekToMoment = { posMs -> viewModel.seekTo(posMs) },
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }
@@ -1655,6 +1708,7 @@ private fun TabletFullScreenPlayerContent(
                                 isRadioLoading = uiState.isRadioPrefetching,
                                 onToggleRadioMode = { viewModel.toggleRadioMode() },
                                 onPlayIndex = { index -> viewModel.playFromPlaylist(index) },
+                                onMoveIndex = { from, to -> viewModel.moveInPlaylist(from, to) },
                                 onRemoveIndex = { index -> viewModel.removeFromPlaylist(index) },
                                 onClosePanel = { onRightPanelChange(PlayerTabletRightPanel.NONE) },
                                 modifier = Modifier.fillMaxSize(),
@@ -1726,6 +1780,7 @@ private fun TabletPlayerQueuePanel(
     isRadioLoading: Boolean,
     onToggleRadioMode: () -> Unit,
     onPlayIndex: (Int) -> Unit,
+    onMoveIndex: (Int, Int) -> Unit,
     onRemoveIndex: (Int) -> Unit,
     onClosePanel: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1734,9 +1789,26 @@ private fun TabletPlayerQueuePanel(
     val itemShape = remember { ContinuousRoundedRectangle(12.dp) }
     val coverShape = remember { ContinuousRoundedRectangle(8.dp) }
     val colors = LocalGlassColors.current
+    val stableKeys = remember(queue) {
+        val seen = HashMap<String, Int>(queue.size)
+        queue.map { item ->
+            val base = item.songmid.ifBlank { "${item.title}_${item.artist}" }
+            val count = seen.getOrDefault(base, 0)
+            seen[base] = count + 1
+            "tq_${base}#$count"
+        }
+    }
+    val keyIndexMap = remember(stableKeys) {
+        stableKeys.withIndex().associate { it.value to it.index }
+    }
+    val dragState = rememberLazyColumnDragReorderState(
+        listState = listState,
+        indexOfKey = { key -> keyIndexMap[key] },
+        onMove = onMoveIndex,
+    )
 
     LaunchedEffect(currentIndex, queue.size) {
-        if (currentIndex in queue.indices) {
+        if (!dragState.isDragging && currentIndex in queue.indices) {
             runCatching { listState.animateScrollToItem(currentIndex) }
         }
     }
@@ -1832,17 +1904,20 @@ private fun TabletPlayerQueuePanel(
             ) {
                 itemsIndexed(
                     items = queue,
-                    key = { index, item -> "${item.songmid}_${index}" },
+                    key = { index, _ -> stableKeys[index] },
                     contentType = { _, _ -> "tablet_queue_item" },
                 ) { index, item ->
+                    val rowKey = stableKeys[index]
                     val isCurrent = index == currentIndex
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .animateItem(placementSpec = SpringPresets.liquidSheet())
+                            .dragReorderItem(dragState, rowKey)
                             .clip(itemShape)
                             .background(if (isCurrent) Color.White.copy(alpha = 0.16f) else Color.Transparent)
                             .clickable(role = Role.Button, onClick = { onPlayIndex(index) })
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                            .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(
@@ -1900,6 +1975,13 @@ private fun TabletPlayerQueuePanel(
                                 size = 16.dp,
                             )
                         }
+                        DragReorderHandle(
+                            state = dragState,
+                            itemKey = rowKey,
+                            tint = Color.White.copy(alpha = 0.56f),
+                            iconSize = 15.dp,
+                            touchSize = 34.dp,
+                        )
                     }
                 }
                 item(key = "TabletAutoRadioFooter") {

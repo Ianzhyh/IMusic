@@ -27,6 +27,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,13 +51,21 @@ import com.ianmusica.android.ui.components.SelectionBarButton
 import com.ianmusica.android.ui.components.SelectionCheckbox
 import com.ianmusica.android.ui.components.SelectionState
 import com.ianmusica.android.ui.components.SongMoreMenuButton
+import com.ianmusica.android.ui.components.SpringPresets
 import com.ianmusica.android.ui.components.homeArtworkBorder
 import com.ianmusica.android.ui.components.songListDividerColor
 import com.ianmusica.android.utils.TimeUtils.formatPlayCount
 import com.kyant.capsule.ContinuousRoundedRectangle
+import com.kyant.shapes.Capsule
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassColors
+import io.github.neoruaa.glasmio.glass.BottomNavigationContact
 import io.github.neoruaa.glasmio.glass.GlassEmphasis
+import io.github.neoruaa.glasmio.glass.GlassSurface
+import io.github.neoruaa.glasmio.glass.GlassSurfaceStyle
+import io.github.neoruaa.glasmio.glass.LocalGlassSurfaceStyle
+import io.github.neoruaa.glasmio.glass.LocalIosToolbarActionGroup
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.icons.SfSymbol
 import io.github.neoruaa.glasmio.ui.GlasmioButton
@@ -92,12 +101,13 @@ internal fun LazyListScope.recentSongsItems(
 
     if (selection.active) {
         item(key = "recent-selection", contentType = "selection_bar") {
+            val uniqueCount = remember(allIds) { allIds.distinct().size }
             SelectionBar(
                 count = selection.count,
                 total = filteredSongs.size,
-                allSelected = allIds.isNotEmpty() && selection.count == allIds.size,
+                allSelected = uniqueCount > 0 && selection.count == uniqueCount,
                 onToggleSelectAll = {
-                    if (selection.count == allIds.size) selection.clearSelection()
+                    if (selection.count == uniqueCount) selection.clearSelection()
                     else selection.selectAll(allIds)
                 },
                 onExit = { selection.exit() },
@@ -158,49 +168,97 @@ internal fun LibraryPlayActionRow(
     onEnterSelection: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = IanHomeRowHorizontalPadding, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    val colors = LocalGlassColors.current
+    val pageCanvas = if (colors.isDark) colors.groupedBackground else androidx.compose.ui.graphics.Color.White
+    val actionBackdrop = rememberCanvasBackdrop { drawRect(pageCanvas) }
+    CompositionLocalProvider(
+        LocalIosToolbarActionGroup provides null,
+        LocalGlassSurfaceStyle provides GlassSurfaceStyle.Navigation,
     ) {
-        GlasmioButton(
-            onClick = onPlayAll,
-            size = GlasmioButtonSize.Medium,
-            emphasis = GlassEmphasis.Prominent,
-            modifier = Modifier.weight(1f),
+        BottomNavigationContact(
+            backdrop = actionBackdrop,
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(horizontal = IanHomeRowHorizontalPadding, vertical = 4.dp)
+                .height(44.dp),
         ) {
-            SfIcon("play.fill", null, size = 14.dp)
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = stringResource(R.string.browse_play_all),
-                style = IosTypography.subheadline,
-                fontWeight = FontWeight.SemiBold,
-            )
-        }
+            GlassSurface(
+                onClick = onPlayAll,
+                emphasis = GlassEmphasis.Regular,
+                style = GlassSurfaceStyle.Navigation,
+                shape = Capsule(),
+                navigationSurfaceColor = colors.accent.copy(alpha = 0.22f),
+                backdrop = actionBackdrop,
+                nativeNavigationFlex = true,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp),
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SfIcon("play.fill", null, tint = colors.accent, size = 14.dp)
+                    Text(
+                        text = stringResource(R.string.browse_play_all),
+                        style = IosTypography.subheadline,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.accent,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
 
-        GlasmioButton(
-            onClick = onShuffleAll,
-            size = GlasmioButtonSize.Medium,
-            modifier = Modifier.weight(1f),
-        ) {
-            SfIcon("shuffle", null, size = 14.dp)
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = stringResource(R.string.action_shuffle),
-                style = IosTypography.subheadline,
-                fontWeight = FontWeight.SemiBold,
-            )
-        }
+            Spacer(Modifier.width(SpringPresets.LiquidContactRestingGap))
 
-        if (onEnterSelection != null) {
-            GlasmioIconButton(onClick = onEnterSelection) {
-                SfIcon(
-                    systemName = "checklist",
-                    contentDescription = stringResource(R.string.selection_enter),
-                    size = 18.dp,
-                )
+            GlassSurface(
+                onClick = onShuffleAll,
+                emphasis = GlassEmphasis.Regular,
+                style = GlassSurfaceStyle.Navigation,
+                shape = Capsule(),
+                backdrop = actionBackdrop,
+                nativeNavigationFlex = true,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp),
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SfIcon("shuffle", null, tint = colors.content, size = 14.dp)
+                    Text(
+                        text = stringResource(R.string.action_shuffle),
+                        style = IosTypography.subheadline,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.content,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+
+            if (onEnterSelection != null) {
+                Spacer(Modifier.width(SpringPresets.LiquidContactRestingGap))
+                GlassSurface(
+                    onClick = onEnterSelection,
+                    emphasis = GlassEmphasis.Regular,
+                    style = GlassSurfaceStyle.Navigation,
+                    shape = Capsule(),
+                    backdrop = actionBackdrop,
+                    nativeNavigationFlex = true,
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        SfIcon(
+                            systemName = "checklist",
+                            contentDescription = stringResource(R.string.selection_enter),
+                            tint = colors.content,
+                            size = 18.dp,
+                        )
+                    }
+                }
             }
         }
     }
@@ -257,7 +315,7 @@ internal fun LibrarySongItem(
                 modifier = Modifier
                     .size(48.dp)
                     .clip(shape)
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .background(colors.content.copy(alpha = if (colors.isDark) 0.08f else 0.05f))
                     .homeArtworkBorder(shape),
                 contentAlignment = Alignment.Center,
             ) {

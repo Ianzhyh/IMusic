@@ -137,6 +137,76 @@ class MvProtocol @Inject constructor(
         parseMvStreamUrls(data, cleanVid)
     }
 
+    override suspend fun getFavoriteMvs(
+        encryptUin: String,
+        page: Int,
+        pageSize: Int,
+    ): List<MvPreview> = withContext(Dispatchers.IO) {
+        val euin = encryptUin.trim()
+        if (euin.isEmpty() || !jsonParser.isLoggedIn()) return@withContext emptyList()
+        val safePage = page.coerceAtLeast(1)
+        val safeSize = pageSize.coerceIn(1, 50)
+        val payload = JSONObject().apply {
+            put("comm", jsonParser.buildCommJson())
+            put(
+                "req_0",
+                musicuClient.module("music.musicasset.MVFavRead", "getMyFavMV_v2") {
+                    put("encuin", euin)
+                    put("pagesize", safeSize)
+                    put("num", safePage - 1)
+                },
+            )
+        }
+        val data = try {
+            musicuClient.postForData(payload, "req_0", MusicuClient.Channel.SIGNED, MusicuClient.TimeoutTier.READ)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "收藏 MV 列表获取失败", e)
+            JSONObject()
+        }
+        parseFavMvList(data)
+    }
+
+    /** 解析用户云端收藏 MV 列表（`music.musicasset.MVFavRead.getMyFavMV_v2`，字段名 `mvlist[]` + `picUrl`/`singerName`）。 */
+    internal fun parseFavMvList(data: JSONObject?): List<MvPreview> {
+        if (data == null) return emptyList()
+        val array = data.optJSONArray("mvlist")
+            ?: data.optJSONArray("mv_list")
+            ?: data.optJSONArray("list")
+            ?: return emptyList()
+        val out = ArrayList<MvPreview>(array.length())
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            val vid = firstNonBlank(item, "vid", "v_id", "vidStr")
+            val title = firstNonBlank(item, "title", "name", "mvname")
+            if (vid.isEmpty() || title.isEmpty()) continue
+            val artist = firstNonBlank(item, "singerName", "singer_name", "singername").ifBlank {
+                parseArtist(item)
+            }
+            val cover = upgradeHttps(firstNonBlank(item, "picUrl", "picurl", "cover_pic", "cover", "pic"))
+            val pubRaw = item.optLong("publish_date", 0L)
+            val publishDate = if (pubRaw > 100_000_000L) {
+                java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply {
+                    timeZone = java.util.TimeZone.getTimeZone("GMT+8")
+                }.format(java.util.Date(pubRaw * 1000L))
+            } else {
+                firstNonBlank(item, "pubdate", "publish_date", "time_public")
+            }
+            out += MvPreview(
+                vid = vid,
+                title = title,
+                artist = artist,
+                coverUrl = cover,
+                durationSeconds = firstInt(item, "duration", "interval"),
+                playCount = firstLong(item, "playcount", "playcnt", "play_count"),
+                publishDate = publishDate,
+                isFavorite = true,
+            )
+        }
+        return out.distinctBy { it.vid }
+    }
+
     // ==================== 纯解析（可单测） ====================
 
     /** 解析列表响应；兼容 `mv_list` / `list` / `vecMv` 三种上游键名。 */

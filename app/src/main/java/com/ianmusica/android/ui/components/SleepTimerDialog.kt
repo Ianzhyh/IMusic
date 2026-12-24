@@ -60,6 +60,8 @@ fun SleepTimerDialog(
     onTimerSet: (Int) -> Unit,
     playUntilEndActive: Boolean = false,
     onPlayUntilEndChange: (Boolean) -> Unit = {},
+    fadeOutEnabled: Boolean = true,
+    onFadeOutChange: (Boolean) -> Unit = {},
     /** 分钟定时是否生效（由 ViewModel 的 activeFlow 推导）。 */
     timerActive: Boolean = false,
     /** 分钟定时剩余毫秒数；0 = 未设置或已到期。 */
@@ -91,6 +93,8 @@ fun SleepTimerDialog(
     val selectTimeText = stringResource(R.string.sleep_timer_select_time)
     val customText = stringResource(R.string.sleep_timer_custom)
     val finishSongText = stringResource(R.string.sleep_timer_finish_song)
+    val fadeOutTitleText = stringResource(R.string.sleep_timer_fade_out)
+    val fadeOutDescText = stringResource(R.string.sleep_timer_fade_out_desc)
     val customTimeText = stringResource(R.string.sleep_timer_custom_time)
     val minutesText = stringResource(R.string.sleep_timer_minutes)
     val confirmText = stringResource(R.string.action_confirm)
@@ -212,6 +216,22 @@ fun SleepTimerDialog(
                         )
                     },
                     onClick = { onPlayUntilEndChange(!playUntilEndActive) },
+                )
+
+                GlasmioListRow(
+                    title = fadeOutTitleText,
+                    subtitle = fadeOutDescText,
+                    showTopSeparator = true,
+                    leading = {
+                        SfIcon("waveform", null, tint = colors.accent, size = 19.dp)
+                    },
+                    trailing = {
+                        GlasmioSwitch(
+                            checked = fadeOutEnabled,
+                            onCheckedChange = onFadeOutChange,
+                        )
+                    },
+                    onClick = { onFadeOutChange(!fadeOutEnabled) },
                 )
             }
 

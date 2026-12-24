@@ -33,6 +33,8 @@ class XiaomiFocusAdapter(
 
     private var protocolVersion = -1
     private var islandSupported = false
+    private var hasFocusPermission = false
+    private var lastLoggedStatus = ""
     private var channelReady = false
     private var lastKey = ""
 
@@ -40,9 +42,14 @@ class XiaomiFocusAdapter(
         if (protocolVersion < 0) {
             protocolVersion = runCatching { FocusUtils.getFocusProtocolVersion(context) }.getOrDefault(0)
             islandSupported = runCatching { FocusUtils.isSupportIsland() }.getOrDefault(false)
-            VendorLog.i(id, "焦点通知协议=$protocolVersion 超级岛=$islandSupported")
         }
-        return protocolVersion >= 2
+        hasFocusPermission = runCatching { FocusUtils.hasFocusPermission(context) }.getOrDefault(false)
+        val status = "焦点通知协议=$protocolVersion 超级岛=$islandSupported 焦点权限=$hasFocusPermission"
+        if (status != lastLoggedStatus) {
+            lastLoggedStatus = status
+            VendorLog.i(id, status)
+        }
+        return isFocusAvailable(protocolVersion, hasFocusPermission)
     }
 
     override fun publish(snapshot: VendorIslandSnapshot) {
@@ -163,5 +170,12 @@ class XiaomiFocusAdapter(
     companion object {
         private const val ACCENT = "#FF757575"
         private const val UNREACH = "#333333"
+
+        /**
+         * 只有协议版本 >= 2 且系统授予焦点通知权限（白名单 / 模块放行）时才启用小米通道；
+         * 否则通知会被 FocusPlugin 移出焦点队列，不如直接让位给 Android 16 Live Updates。
+         */
+        fun isFocusAvailable(protocolVersion: Int, hasFocusPermission: Boolean): Boolean =
+            protocolVersion >= 2 && hasFocusPermission
     }
 }

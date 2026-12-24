@@ -13,11 +13,26 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 针对 [StreamUrlCacheRepository] 的流地址缓存逻辑单元测试。
@@ -377,5 +392,78 @@ class StreamUrlCacheRepositoryTest {
         // 预取下一首为标准音质时，不得覆盖当前曲目的无损音质状态
         assertEquals(AudioQuality.LOSSLESS, repo.currentActualQuality.value)
         advanceUntilIdle()
+    }
+
+    @Test
+    fun `播放与预加载同曲只发一次网络，取消预加载不会取消播放器在等的共享请求`() = runBlocking {
+        val dao = mockk<MusicDao>(relaxed = true)
+        val streamProtocol = mockk<StreamProtocol>(relaxed = true)
+        val prefs = mockk<AppPreferences>(relaxed = true)
+        every { prefs.audioQualityStateFlow } returns MutableStateFlow("auto")
+        val repo = StreamUrlCacheRepository(dao, streamProtocol, prefs, this)
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val calls = AtomicInteger(0)
+        val cancelled = AtomicBoolean(false)
+        coEvery { dao.getStreamUrlCache(any(), any(), any()) } returns null
+        coEvery { streamProtocol.getStreamUrl("shared_song", "mid") } coAnswers {
+            calls.incrementAndGet()
+            started.complete(Unit)
+            try {
+                gate.await()
+            } catch (t: Throwable) {
+                cancelled.set(true)
+                throw t
+            }
+            StreamResult("https://isure6.stream.qqmusic.qq.com/C600shared.m4a?vkey=ok", AudioQuality.STANDARD, source = com.ianmusica.android.network.StreamSource.XUNHUI)
+        }
+        val prefetch = launch(Dispatchers.Default) { runCatching { repo.prefetchStreamUrl("shared_song", "mid") } }
+        withTimeout(2_000L) { started.await() }
+        val foreground = async<String?>(Dispatchers.Default) { repo.getStreamUrl("shared_song", "mid") }
+        // 播放器加入共享请求后取消预加载：取消只减引用计数，上游必须继续运行并交付给播放器。
+        prefetch.cancelAndJoin()
+        gate.complete(Unit)
+        val url = withTimeout(2_000L) { foreground.await() }
+        assertEquals("https://isure6.stream.qqmusic.qq.com/C600shared.m4a?vkey=ok", url)
+        assertEquals(1, calls.get())
+        assertFalse(cancelled.get())
+        assertEquals(AudioQuality.STANDARD, repo.getActualQuality("shared_song"))
+        assertFalse("共享解析刚完成仍处于短暂让路窗口", repo.claimPrefetchLead())
+    }
+
+    @Test
+    fun `最后一个等待者取消时共享取流才取消，前台取流窗口内预加载主动让路且窗口后恢复`() = runBlocking {
+        val dao = mockk<MusicDao>(relaxed = true)
+        val streamProtocol = mockk<StreamProtocol>(relaxed = true)
+        val prefs = mockk<AppPreferences>(relaxed = true)
+        every { prefs.audioQualityStateFlow } returns MutableStateFlow("auto")
+        val repo = StreamUrlCacheRepository(dao, streamProtocol, prefs, this)
+        val started = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        coEvery { dao.getStreamUrlCache(any(), any(), any()) } returns null
+        coEvery { streamProtocol.getStreamUrl("cancelled_song", "mid") } coAnswers {
+            started.complete(Unit)
+            try {
+                awaitCancellation()
+            } finally {
+                cancelled.complete(Unit)
+            }
+        }
+        val request = launch(Dispatchers.Default) { repo.getStreamUrl("cancelled_song", "mid") }
+        withTimeout(2_000L) { started.await() }
+        assertFalse("前台取流期间应让预加载等待", repo.claimPrefetchLead())
+        request.cancelAndJoin()
+        withTimeout(2_000L) { cancelled.await() }
+        assertFalse("刚结束的前台取流仍有短暂让路窗口", repo.claimPrefetchLead())
+        kotlinx.coroutines.delay(StreamUrlCacheRepository.FOREGROUND_PREFETCH_YIELD_MS + 100L)
+        assertTrue("前台稳定后应恢复下一首预加载", repo.claimPrefetchLead())
+        coEvery { dao.getStreamUrlCache("resumed_song", "mid", "auto") } returns null
+        coEvery { streamProtocol.getStreamUrl("resumed_song", "mid") } returns
+            StreamResult("https://isure6.stream.qqmusic.qq.com/C600resumed.m4a?vkey=ok", AudioQuality.STANDARD)
+        // 单独预取入口自己等待前台窗口结束，不依赖 ViewModel 是否还会再次 scheduleNext。
+        val resumed = withTimeout(StreamUrlCacheRepository.FOREGROUND_PREFETCH_YIELD_MS + 1_500L) {
+            repo.prefetchStreamUrl("resumed_song", "mid")
+        }
+        assertEquals("https://isure6.stream.qqmusic.qq.com/C600resumed.m4a?vkey=ok", resumed)
     }
 }

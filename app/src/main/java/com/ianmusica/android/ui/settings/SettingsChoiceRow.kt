@@ -1,6 +1,7 @@
 ﻿package com.ianmusica.android.ui.settings
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -24,6 +25,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.ianmusica.android.ui.components.liquidPressFeedback
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
@@ -71,16 +73,19 @@ fun <T> SettingsChoiceRow(
                 itemCount = options.size,
                 backdrop = menuBackdrop,
                 anchor = { onOpen ->
+                    val anchorInteraction = remember { MutableInteractionSource() }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.clickable(
-                            enabled = enabled,
-                            interactionSource = null,
-                            indication = null,
-                            role = Role.Button,
-                            onClick = onOpen,
-                        ),
+                        modifier = Modifier
+                            .liquidPressFeedback(anchorInteraction, pressedScale = 0.94f, pressedAlpha = 0.72f)
+                            .clickable(
+                                enabled = enabled,
+                                interactionSource = anchorInteraction,
+                                indication = null,
+                                role = Role.Button,
+                                onClick = onOpen,
+                            ),
                     ) {
                         Text(
                             text = valueLabel,

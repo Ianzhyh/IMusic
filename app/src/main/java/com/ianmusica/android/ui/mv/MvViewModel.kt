@@ -73,50 +73,84 @@ class MvViewModel @Inject constructor(
     private var area: Int = MvFilter.AREA_ALL
     private var version: Int = MvFilter.VERSION_ALL
     private var order: Int = MvFilter.ORDER_HOT
+    private var activeEncryptUin: String = ""
+    private var reloadJob: Job? = null
+    private var loadMoreJob: Job? = null
     private var loadStreamJob: Job? = null
 
     init {
         reload(area, version, order)
     }
 
-    /** 切换筛选并重新从第一页拉取。 */
-    fun reload(newArea: Int = area, newVersion: Int = version, newOrder: Int = order) {
+    /** 切换筛选并重新从第一页拉取（取消旧筛选请求并去重，防止旧数据覆盖及重复 vid 崩溃）。 */
+    fun reload(
+        newArea: Int = area,
+        newVersion: Int = version,
+        newOrder: Int = order,
+        encryptUin: String = activeEncryptUin,
+    ) {
+        reloadJob?.cancel()
+        loadMoreJob?.cancel()
         area = newArea
         version = newVersion
         order = newOrder
+        if (encryptUin.isNotBlank()) activeEncryptUin = encryptUin
+        val reqArea = newArea
+        val reqVersion = newVersion
+        val reqOrder = newOrder
+        val reqEuin = activeEncryptUin
         _state.value = MvUiState.Loading
-        viewModelScope.launch {
-            val page = runCatching {
-                repository.getMvList(area, version, order, page = 1, pageSize = PAGE_SIZE)
-            }
-            page.onSuccess { list ->
+        reloadJob = viewModelScope.launch {
+            try {
+                val list = if (reqOrder == MvFilter.ORDER_FAVORITES) {
+                    repository.getFavoriteMvs(reqEuin, page = 1, pageSize = PAGE_SIZE)
+                } else {
+                    repository.getMvList(reqArea, reqVersion, reqOrder, page = 1, pageSize = PAGE_SIZE)
+                }
+                    .filter { it.vid.isNotBlank() }
+                    .distinctBy { it.vid }
+                if (area != reqArea || version != reqVersion || order != reqOrder) return@launch
                 _state.value = MvUiState.Success(
                     items = list,
-                    area = area,
-                    version = version,
-                    order = order,
+                    area = reqArea,
+                    version = reqVersion,
+                    order = reqOrder,
                     page = 1,
                     hasMore = list.size >= PAGE_SIZE,
                 )
-            }.onFailure { error ->
-                _state.value = MvUiState.Failed(error.message.orEmpty())
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (error: Exception) {
+                if (area == reqArea && version == reqVersion && order == reqOrder) {
+                    _state.value = MvUiState.Failed(error.message.orEmpty())
+                }
             }
         }
     }
 
-    /** 滚动到底时加载下一页。 */
+    /** 滚动到底时加载下一页（核对筛选条件与页码，瞬时失败保留 hasMore 允许重试）。 */
     fun loadMore() {
         val current = _state.value as? MvUiState.Success ?: return
         if (!current.hasMore || current.loadingMore) return
 
+        val reqArea = current.area
+        val reqVersion = current.version
+        val reqOrder = current.order
+        val nextPage = current.page + 1
         _state.value = current.copy(loadingMore = true)
-        viewModelScope.launch {
-            val nextPage = current.page + 1
-            val result = runCatching {
-                repository.getMvList(current.area, current.version, current.order, nextPage, PAGE_SIZE)
-            }
-            val latest = _state.value as? MvUiState.Success ?: return@launch
-            result.onSuccess { list ->
+        loadMoreJob?.cancel()
+        loadMoreJob = viewModelScope.launch {
+            try {
+                val list = if (reqOrder == MvFilter.ORDER_FAVORITES) {
+                    repository.getFavoriteMvs(activeEncryptUin, page = nextPage, pageSize = PAGE_SIZE)
+                } else {
+                    repository.getMvList(reqArea, reqVersion, reqOrder, nextPage, PAGE_SIZE)
+                }
+                    .filter { it.vid.isNotBlank() }
+                val latest = _state.value as? MvUiState.Success ?: return@launch
+                if (latest.area != reqArea || latest.version != reqVersion ||
+                    latest.order != reqOrder || latest.page != current.page
+                ) return@launch
                 val seen = latest.items.mapTo(HashSet(latest.items.size)) { it.vid }
                 val merged = latest.items + list.filter { seen.add(it.vid) }
                 _state.value = latest.copy(
@@ -125,19 +159,27 @@ class MvViewModel @Inject constructor(
                     hasMore = list.size >= PAGE_SIZE,
                     loadingMore = false,
                 )
-            }.onFailure {
-                _state.value = latest.copy(loadingMore = false, hasMore = false)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                val latest = _state.value as? MvUiState.Success ?: return@launch
+                if (latest.area == reqArea && latest.version == reqVersion &&
+                    latest.order == reqOrder && latest.page == current.page
+                ) {
+                    _state.value = latest.copy(loadingMore = false)
+                }
             }
         }
     }
 
-    /** 打开 MV 播放弹层并拉取多清晰度播放地址。 */
+    /** 打开 MV 播放弹层并拉取多清晰度播放地址（显式重抛取消异常，防止关闭弹层后死灰复燃）。 */
     fun openMv(mv: MvPreview) {
         loadStreamJob?.cancel()
         _playerState.value = MvPlayerUiState(mv = mv, loading = true)
         loadStreamJob = viewModelScope.launch {
-            val result = runCatching { repository.getMvStreamUrls(mv.vid) }
-            result.onSuccess { streams ->
+            try {
+                val streams = repository.getMvStreamUrls(mv.vid)
+                if (_playerState.value?.mv?.vid != mv.vid) return@launch
                 if (streams == null || streams.isEmpty) {
                     _playerState.value = MvPlayerUiState(
                         mv = mv,
@@ -152,12 +194,16 @@ class MvViewModel @Inject constructor(
                         selectedQualityIndex = 0,
                     )
                 }
-            }.onFailure { err ->
-                _playerState.value = MvPlayerUiState(
-                    mv = mv,
-                    loading = false,
-                    error = err.message.orEmpty().ifBlank { "error" },
-                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (err: Exception) {
+                if (_playerState.value?.mv?.vid == mv.vid) {
+                    _playerState.value = MvPlayerUiState(
+                        mv = mv,
+                        loading = false,
+                        error = err.message.orEmpty().ifBlank { "error" },
+                    )
+                }
             }
         }
     }

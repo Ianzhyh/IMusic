@@ -185,12 +185,6 @@ class SearchProtocol @Inject constructor(
             if (page.items.isNotEmpty() || isCleanZeroCode(root)) {
                 return@withContext page.items
             }
-            // 若 DoSearchForQQMusicMobile 返非 0 码，切到官方综合搜索 do_search_v2 再试
-            val v2Root = transport.postSignedMusicu(buildGeneralSearchPayload(query, DEFAULT_MAIN_SEARCH_NUM))
-            val v2Songs = parseTypeSearchRoot(v2Root, SEARCH_TYPE_SONG, 1, DEFAULT_MAIN_SEARCH_NUM, "", ::parseSongBucket).items
-            if (v2Songs.isNotEmpty() || isCleanZeroCode(v2Root)) {
-                return@withContext v2Songs
-            }
             null
         } catch (e: CancellationException) {
             throw e
@@ -539,21 +533,36 @@ class SearchProtocol @Inject constructor(
 
         val singersArr = item.optJSONArray("singer")
         val singerNames = mutableListOf<String>()
+        val artistRefs = mutableListOf<com.ianmusica.android.domain.ArtistRef>()
+        val seenArtistKeys = HashSet<String>()
         var firstArtistId = ""
         if (singersArr != null) {
             for (i in 0 until singersArr.length()) {
                 val s = singersArr.optJSONObject(i) ?: continue
                 val n = cleanSearchText(s.stringOf("name", "title"))
-                if (n.isNotBlank()) singerNames.add(n)
+                val mid = s.stringOf("mid", "singerMID").trim()
+                if (n.isNotBlank()) {
+                    singerNames.add(n)
+                    val key = mid.ifEmpty { n.lowercase() }
+                    if (seenArtistKeys.add(key)) {
+                        artistRefs.add(com.ianmusica.android.domain.ArtistRef(id = mid, name = n))
+                    }
+                }
                 if (firstArtistId.isEmpty()) {
-                    firstArtistId = s.stringOf("mid", "singerMID")
+                    firstArtistId = mid
                 }
             }
+        }
+        if (artistRefs.isNotEmpty()) {
+            jsonParser.cacheSongArtists(songmid, artistRefs)
         }
 
         val albumObj = item.optJSONObject("album")
         val albumMid = albumObj?.stringOf("mid", "albummid").orEmpty().ifBlank { item.stringOf("albummid") }
         val albumName = cleanSearchText(albumObj?.stringOf("name", "title").orEmpty().ifBlank { item.stringOf("albumname") })
+        if (albumMid.isNotBlank()) {
+            jsonParser.cacheSongAlbum(songmid, albumMid, albumName)
+        }
         val fileObj = item.optJSONObject("file")
         val mediaMid = fileObj?.stringOf("media_mid").orEmpty().ifBlank { songmid }
         val isVip = item.optJSONObject("pay")?.optInt("pay_play", 0) == 1
@@ -572,6 +581,7 @@ class SearchProtocol @Inject constructor(
             mediaMid = mediaMid,
             interval = item.optInt("interval", 0),
             artistId = firstArtistId,
+            artists = artistRefs,
             albumId = albumMid,
             albumName = albumName,
             isVip = isVip,

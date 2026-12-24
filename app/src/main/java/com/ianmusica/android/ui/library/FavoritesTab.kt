@@ -104,12 +104,13 @@ internal fun LazyListScope.favoriteSongsItems(
 
     if (selection.active) {
         item(key = "fav-selection", contentType = "selection_bar") {
+            val uniqueCount = androidx.compose.runtime.remember(allIds) { allIds.distinct().size }
             SelectionBar(
                 count = selection.count,
                 total = filteredSongs.size,
-                allSelected = allIds.isNotEmpty() && selection.count == allIds.size,
+                allSelected = uniqueCount > 0 && selection.count == uniqueCount,
                 onToggleSelectAll = {
-                    if (selection.count == allIds.size) selection.clearSelection()
+                    if (selection.count == uniqueCount) selection.clearSelection()
                     else selection.selectAll(allIds)
                 },
                 onExit = { selection.exit() },

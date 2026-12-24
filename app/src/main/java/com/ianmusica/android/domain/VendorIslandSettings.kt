@@ -11,8 +11,8 @@ import org.json.JSONObject
 data class VendorIslandSettings(
     /** 总开关，关闭后所有厂商通知都不再发布。 */
     val enabled: Boolean = true,
-    /** 小米 HyperOS 焦点通知 / 超级岛。 */
-    val xiaomi: Boolean = true,
+    /** 小米 HyperOS 焦点通知 / 超级岛（受系统 scope=20032 鉴权限制，默认关闭）。 */
+    val xiaomi: Boolean = false,
     /** vivo OriginOS 原子通知 SuperX。 */
     val vivoSuperX: Boolean = true,
     /** vivo 锁屏音乐卡片 / 原子岛歌词（musicwidgetmix）。 */

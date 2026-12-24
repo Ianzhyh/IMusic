@@ -83,29 +83,34 @@ class SongDownloadManager @Inject constructor(
     private val jobs = ConcurrentHashMap<String, Job>()
     private val activeCalls = ConcurrentHashMap<String, Call>()
     private val downloadSemaphore = Semaphore(MAX_CONCURRENT_DOWNLOADS)
+    private val refreshPathsMutex = kotlinx.coroutines.sync.Mutex()
 
     init {
         scope.launch { refreshPaths() }
     }
 
-    suspend fun refreshPaths() {
-        _downloadedPaths.value = try {
-            val rows = musicDao.getDownloadedSongs()
-            val valid = LinkedHashMap<String, String>(rows.size)
-            rows.forEach { row ->
-                if (File(row.filePath).exists()) {
-                    valid[row.songmid] = row.filePath
-                } else {
-                    Log.w(TAG, "下载文件已丢失，移除索引: ${row.songmid} -> ${row.filePath}")
-                    runCatching { musicDao.deleteDownloadedSong(row.songmid) }
+    suspend fun refreshPaths() = refreshPathsMutex.lock().let {
+        try {
+            _downloadedPaths.value = try {
+                val rows = musicDao.getDownloadedSongs()
+                val valid = LinkedHashMap<String, String>(rows.size)
+                rows.forEach { row ->
+                    if (File(row.filePath).exists()) {
+                        valid[row.songmid] = row.filePath
+                    } else {
+                        Log.w(TAG, "下载文件已丢失，移除索引: ${row.songmid} -> ${row.filePath}")
+                        runCatching { musicDao.deleteDownloadedSong(row.songmid) }
+                    }
                 }
+                valid
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "读取下载索引失败", e)
+                emptyMap()
             }
-            valid
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "读取下载索引失败", e)
-            emptyMap()
+        } finally {
+            refreshPathsMutex.unlock()
         }
     }
 
@@ -128,8 +133,25 @@ class SongDownloadManager @Inject constructor(
                     downloadWithResume(song, url, tmpFile)
 
                     if (tmpFile.length() <= 0L) throw IOException("下载内容为空")
-                    if (target.exists()) target.delete()
-                    if (!tmpFile.renameTo(target)) throw IOException("重命名下载文件失败")
+                    kotlinx.coroutines.currentCoroutineContext().let { ctx ->
+                        if (!ctx[kotlinx.coroutines.Job]!!.isActive) throw CancellationException("Download cancelled")
+                    }
+                    // 原子替换：优先直接 renameTo；仅在目标已存在且 rename 失败时先备份再替换，避免先删后失败丢文件。
+                    if (!tmpFile.renameTo(target)) {
+                        val backup = File(target.parentFile, target.name + ".bak")
+                        val movedOld = if (target.exists()) target.renameTo(backup) else false
+                        if (!tmpFile.renameTo(target)) {
+                            if (movedOld) backup.renameTo(target)
+                            throw IOException("重命名下载文件失败")
+                        }
+                        if (movedOld) runCatching { backup.delete() }
+                    }
+                    kotlinx.coroutines.currentCoroutineContext().let { ctx ->
+                        if (!ctx[kotlinx.coroutines.Job]!!.isActive) {
+                            runCatching { target.delete() }
+                            throw CancellationException("Download cancelled")
+                        }
+                    }
 
                     musicDao.upsertDownloadedSong(
                         DownloadedSongEntity(
@@ -237,9 +259,10 @@ class SongDownloadManager @Inject constructor(
 
                     val total = if (resuming) {
                         DownloadResume.totalFromContentRange(contentRange).takeIf { it > 0L }
-                            ?: (startOffset + body.contentLength())
+                            ?: body.contentLength().takeIf { it > 0L }?.let { startOffset + it }
+                            ?: 0L
                     } else {
-                        body.contentLength()
+                        body.contentLength().coerceAtLeast(0L)
                     }
 
                     writeValidators(
@@ -339,15 +362,17 @@ class SongDownloadManager @Inject constructor(
         runCatching { prefs.edit().putString(resumeKey(songmid), raw).apply() }
     }
 
-    fun cancel(songmid: String) {
+    fun cancel(songmid: String): Job? {
         activeCalls.remove(songmid)?.cancel()
-        jobs.remove(songmid)?.cancel()
+        val job = jobs.remove(songmid)
+        job?.cancel()
         _active.update { it - songmid }
+        return job
     }
 
-    /** 删除已下载的文件与索引（同步取消在途任务并清理残留 `.part` 与续传信息）。 */
+    /** 删除已下载的文件与索引（同步取消并等待在途任务退出后再清理文件与索引，防止复活已删除曲目）。 */
     suspend fun delete(songmid: String) {
-        cancel(songmid)
+        cancel(songmid)?.join()
         try {
             musicDao.getDownloadedSong(songmid)?.let { entity ->
                 runCatching { File(entity.filePath).takeIf { it.exists() }?.delete() }
@@ -365,7 +390,7 @@ class SongDownloadManager @Inject constructor(
     }
 
     suspend fun clearAll() {
-        jobs.keys.toList().forEach { cancel(it) }
+        jobs.keys.toList().mapNotNull { cancel(it) }.forEach { it.join() }
         try {
             musicDao.getDownloadedSongs().forEach { entity ->
                 runCatching { File(entity.filePath).takeIf { it.exists() }?.delete() }

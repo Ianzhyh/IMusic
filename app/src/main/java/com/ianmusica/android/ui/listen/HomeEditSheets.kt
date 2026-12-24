@@ -14,6 +14,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -23,6 +24,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -33,9 +35,17 @@ import com.ianmusica.android.domain.HomeLayoutDefaults
 import com.ianmusica.android.domain.HomeModuleConfig
 import com.ianmusica.android.domain.HomeModuleId
 import com.ianmusica.android.domain.HomePreset
+import com.ianmusica.android.ui.components.SpringPresets
+import com.kyant.shapes.Capsule
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassColors
+import io.github.neoruaa.glasmio.glass.BottomNavigationContact
 import io.github.neoruaa.glasmio.glass.GlassEmphasis
+import io.github.neoruaa.glasmio.glass.GlassSurface
+import io.github.neoruaa.glasmio.glass.GlassSurfaceStyle
+import io.github.neoruaa.glasmio.glass.LocalGlassSurfaceStyle
+import io.github.neoruaa.glasmio.glass.LocalIosToolbarActionGroup
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.ui.GlasmioBottomSheet
 import io.github.neoruaa.glasmio.ui.GlasmioButton
@@ -133,27 +143,68 @@ fun HomeModuleSettingsSheet(
 
             Spacer(Modifier.height(18.dp))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
+            val sheetCanvas = if (colors.isDark) Color(0xFF1C1C1E) else Color.White
+            val sheetBtnBackdrop = rememberCanvasBackdrop { drawRect(sheetCanvas) }
+            CompositionLocalProvider(
+                LocalIosToolbarActionGroup provides null,
+                LocalGlassSurfaceStyle provides GlassSurfaceStyle.Navigation,
             ) {
-                GlasmioButton(onClick = onDismiss) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-                Spacer(Modifier.width(10.dp))
-                GlasmioButton(
-                    onClick = {
-                        onConfirm(
-                            module.copy(
-                                customTitle = title.trim().ifBlank { null },
-                                itemCount = count,
-                                columns = columns,
-                            ),
-                        )
-                    },
-                    emphasis = GlassEmphasis.Prominent,
+                BottomNavigationContact(
+                    backdrop = sheetBtnBackdrop,
+                    fillMaxWidth = true,
+                    horizontalArrangement = Arrangement.End,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp),
                 ) {
-                    Text(stringResource(R.string.home_save))
+                    GlassSurface(
+                        onClick = onDismiss,
+                        emphasis = GlassEmphasis.Regular,
+                        style = GlassSurfaceStyle.Navigation,
+                        shape = Capsule(),
+                        backdrop = sheetBtnBackdrop,
+                        nativeNavigationFlex = true,
+                        modifier = Modifier.height(44.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.action_cancel),
+                            style = IosTypography.subheadline,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.content,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 20.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(SpringPresets.LiquidContactRestingGap))
+                    GlassSurface(
+                        onClick = {
+                            onConfirm(
+                                module.copy(
+                                    customTitle = title.trim().ifBlank { null },
+                                    itemCount = count,
+                                    columns = columns,
+                                ),
+                            )
+                        },
+                        emphasis = GlassEmphasis.Regular,
+                        style = GlassSurfaceStyle.Navigation,
+                        shape = Capsule(),
+                        navigationSurfaceColor = colors.accent.copy(alpha = 0.22f),
+                        backdrop = sheetBtnBackdrop,
+                        nativeNavigationFlex = true,
+                        modifier = Modifier.height(44.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.home_save),
+                            style = IosTypography.subheadline,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.accent,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 22.dp),
+                        )
+                    }
                 }
             }
 
@@ -243,22 +294,46 @@ fun HomeHiddenTraySheet(
                 title = stringResource(R.string.home_preset),
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            val presetCanvas = if (colors.isDark) Color(0xFF1C1C1E) else Color.White
+            val presetBackdrop = rememberCanvasBackdrop { drawRect(presetCanvas) }
+            CompositionLocalProvider(
+                LocalIosToolbarActionGroup provides null,
+                LocalGlassSurfaceStyle provides GlassSurfaceStyle.Navigation,
             ) {
-                GlasmioButton(
-                    onClick = { onApplyPreset(HomePreset.MINIMAL) },
-                    modifier = Modifier.weight(1f),
-                ) { Text(stringResource(R.string.home_preset_minimal), maxLines = 1) }
-                GlasmioButton(
-                    onClick = { onApplyPreset(HomePreset.DISCOVER) },
-                    modifier = Modifier.weight(1f),
-                ) { Text(stringResource(R.string.home_preset_discover), maxLines = 1) }
-                GlasmioButton(
-                    onClick = { onApplyPreset(HomePreset.MINE) },
-                    modifier = Modifier.weight(1f),
-                ) { Text(stringResource(R.string.home_preset_mine), maxLines = 1) }
+                BottomNavigationContact(
+                    backdrop = presetBackdrop,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp),
+                ) {
+                    listOf(
+                        HomePreset.MINIMAL to stringResource(R.string.home_preset_minimal),
+                        HomePreset.DISCOVER to stringResource(R.string.home_preset_discover),
+                        HomePreset.MINE to stringResource(R.string.home_preset_mine),
+                    ).forEachIndexed { idx, (preset, label) ->
+                        if (idx > 0) Spacer(Modifier.width(SpringPresets.LiquidContactRestingGap))
+                        GlassSurface(
+                            onClick = { onApplyPreset(preset) },
+                            emphasis = GlassEmphasis.Regular,
+                            style = GlassSurfaceStyle.Navigation,
+                            shape = Capsule(),
+                            backdrop = presetBackdrop,
+                            nativeNavigationFlex = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp),
+                        ) {
+                            Text(
+                                text = label,
+                                style = IosTypography.subheadline,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.content,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
             }
 
             Spacer(Modifier.height(16.dp))

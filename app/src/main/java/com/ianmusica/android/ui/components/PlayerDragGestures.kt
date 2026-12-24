@@ -120,16 +120,19 @@ fun rememberPlayerDragGestures(
             if (dragAxis == 0 && (abs(totalDragX) > 10f || abs(totalDragY) > 10f)) {
                 dragAxis = if (abs(totalDragY) >= abs(totalDragX)) 2 else 1
             }
-            coroutineScope.launch {
-                if (dragAxis == 2) {
-                    val liveHook = currentOnVerticalProgress
-                    if (liveHook != null) {
-                        liveHook(totalDragY.coerceAtLeast(0f))
-                    } else {
+            if (dragAxis == 2) {
+                val liveHook = currentOnVerticalProgress
+                if (liveHook != null) {
+                    // 同步回传拖拽进度，杜绝异步 launch 晚于 onDragEnd 触发把 isDraggingPlayer 重新置回 true
+                    liveHook(totalDragY.coerceAtLeast(0f))
+                } else {
+                    coroutineScope.launch {
                         dragOffsetY.snapTo(totalDragY.coerceAtLeast(0f))
                         pageOffsetY.snapTo(totalDragY.coerceAtLeast(0f))
                     }
-                } else if (dragAxis == 1) {
+                }
+            } else if (dragAxis == 1) {
+                coroutineScope.launch {
                     dragOffsetX.snapTo(totalDragX)
                 }
             }

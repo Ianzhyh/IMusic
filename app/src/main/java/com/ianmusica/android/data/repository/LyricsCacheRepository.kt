@@ -7,6 +7,7 @@ import com.ianmusica.android.data.AppPreferences
 import com.ianmusica.android.data.local.LyricEntity
 import com.ianmusica.android.data.local.MusicDao
 import com.ianmusica.android.di.ApplicationScope
+import com.ianmusica.android.domain.LocalTrackIds
 import com.ianmusica.android.domain.LyricLine
 import com.ianmusica.android.network.LyricsProtocol
 import kotlinx.coroutines.CancellationException
@@ -35,6 +36,7 @@ class LyricsCacheRepository internal constructor(
     private val scope: CoroutineScope,
 ) {
     private var appPreferences: AppPreferences? = null
+    private var localTrackEnrichmentRepository: LocalTrackEnrichmentRepository? = null
 
     @Inject
     constructor(
@@ -42,14 +44,16 @@ class LyricsCacheRepository internal constructor(
         lyricsProtocol: LyricsProtocol,
         @ApplicationScope scope: CoroutineScope,
         appPreferences: AppPreferences,
+        localTrackEnrichmentRepository: LocalTrackEnrichmentRepository,
     ) : this(dao, lyricsProtocol, scope) {
         this.appPreferences = appPreferences
+        this.localTrackEnrichmentRepository = localTrackEnrichmentRepository
     }
 
     companion object {
         private const val LYRICS_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000L
-        /** v2：修复引号截断正则、XML 内普通 LRC 识别与经典 LRC 回退后的一次性旧缓存迁移版本。 */
-        private const val CURRENT_LYRIC_CACHE_VERSION = 2
+        /** v3：新增 QQ 音乐 `roma` 粤语注音/日韩音译逐字对齐解析，一次性刷新历史无注音缓存。 */
+        private const val CURRENT_LYRIC_CACHE_VERSION = 3
         private const val MAX_L1_LYRICS_ENTRIES = 64
         private val QRC_LEAK_REGEX = Regex("""\(\d+,\d+\)""")
 
@@ -101,12 +105,19 @@ class LyricsCacheRepository internal constructor(
     suspend fun getLyrics(songmid: String): List<LyricLine> {
         if (songmid.isBlank()) return emptyList()
 
+        // 本地歌曲（普通 local:* 与加密 localcrypto:*）：
+        // 1. 优先读同目录伴生 .lrc 文件（离线秒出）；
+        // 2. 自动匹配在线 QQ 音乐 songmid 后复用完整 QRC 逐字歌词 + 翻译缓存链路（播放器与桌面歌词同步生效）。
+        if (LocalTrackIds.isLocalTrackId(songmid)) {
+            return resolveLocalTrackLyrics(songmid)
+        }
+
         // 1. L1 内存命中（已确认版本迁移完成时 0 SQLite / 0 Gson）
         if (cacheMigrationChecked) {
             val memHit = synchronized(memoryCache) { memoryCache[songmid] }
             if (memHit != null) {
                 if (memHit.fetchedAt > 0 && System.currentTimeMillis() - memHit.fetchedAt > LYRICS_CACHE_TTL_MS) {
-                    scope.launch { fetchAndCacheLyrics(songmid) }
+                    launchBackgroundRefresh(songmid)
                 }
                 return memHit.lyrics
             }
@@ -126,7 +137,7 @@ class LyricsCacheRepository internal constructor(
                 val memHit = synchronized(memoryCache) { memoryCache[songmid] }
                 val resolved = if (memHit != null) {
                     if (memHit.fetchedAt > 0 && System.currentTimeMillis() - memHit.fetchedAt > LYRICS_CACHE_TTL_MS) {
-                        scope.launch { fetchAndCacheLyrics(songmid) }
+                        launchBackgroundRefresh(songmid)
                     }
                     memHit.lyrics
                 } else {
@@ -151,7 +162,7 @@ class LyricsCacheRepository internal constructor(
                 Log.e("LyricsCacheRepository", "歌词JSON解析失败", e)
                 emptyList()
             }
-            // 自愈旧版解析器残留的数字标（如 ((2960,370)Gary Cao)）或缺失 endTimeMs 的旧 QRC 缓存
+            // 自愈旧版解析器残留的数字标或缺失 endTimeMs 的旧 QRC 缓存
             if (isStaleOrCorruptedCache(lyrics)) {
                 val refreshed = fetchAndCacheLyrics(songmid)
                 if (refreshed.isNotEmpty()) return@withContext refreshed
@@ -161,13 +172,30 @@ class LyricsCacheRepository internal constructor(
                     memoryCache[songmid] = CachedLyricsEntry(lyrics, cached.fetchedAt)
                 }
             }
-            // 缓存过期：后台刷新
+            // 缓存过期：后台去重刷新
             if (cached.fetchedAt > 0 && System.currentTimeMillis() - cached.fetchedAt > LYRICS_CACHE_TTL_MS) {
-                scope.launch { fetchAndCacheLyrics(songmid) }
+                launchBackgroundRefresh(songmid)
             }
             return@withContext lyrics
         }
         fetchAndCacheLyrics(songmid)
+    }
+
+    private val refreshingInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    private fun launchBackgroundRefresh(songmid: String) {
+        if (!refreshingInFlight.add(songmid)) return
+        scope.launch(Dispatchers.IO) {
+            try {
+                fetchAndCacheLyrics(songmid)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("LyricsCacheRepository", "歌词后台刷新失败: $songmid", e)
+            } finally {
+                refreshingInFlight.remove(songmid)
+            }
+        }
     }
 
     private fun isStaleOrCorruptedCache(lyrics: List<LyricLine>): Boolean {
@@ -193,6 +221,22 @@ class LyricsCacheRepository internal constructor(
             }
         }
         fetched
+    }
+
+    private suspend fun resolveLocalTrackLyrics(localId: String): List<LyricLine> {
+        val enrichRepo = localTrackEnrichmentRepository ?: return emptyList()
+        val sidecar = runCatching { enrichRepo.loadSidecarLyrics(localId) }.getOrDefault(emptyList())
+        if (sidecar.isNotEmpty()) {
+            synchronized(memoryCache) {
+                memoryCache[localId] = CachedLyricsEntry(sidecar, System.currentTimeMillis())
+            }
+            return sidecar
+        }
+        val matchedMid = enrichRepo.getMatchedOnlineSongmid(localId)
+            ?: enrichRepo.enrichTrack(localId = localId)?.matchedSongmid
+            ?: return emptyList()
+        if (matchedMid.isBlank() || LocalTrackIds.isLocalTrackId(matchedMid)) return emptyList()
+        return getLyrics(matchedMid)
     }
 
     /** 清除所有歌词缓存（用于翻译功能修复后强制刷新）。 */

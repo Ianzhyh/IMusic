@@ -6,6 +6,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -71,6 +72,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -118,6 +120,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.Comment
+import com.ianmusica.android.domain.CommentBizType
 import com.ianmusica.android.domain.CommentSortType
 import com.ianmusica.android.theme.MelodixColors
 import com.ianmusica.android.ui.main.CommentReplyTarget
@@ -127,6 +130,7 @@ import com.ianmusica.android.utils.TimeUtils
 import com.kyant.capsule.ContinuousRoundedRectangle
 import com.kyant.shapes.Capsule
 import io.github.neoruaa.glasmio.core.IosTypography
+import io.github.neoruaa.glasmio.core.LocalGlassAppearance
 import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.core.defaultGlassColors
 import io.github.neoruaa.glasmio.glass.BottomNavigationContact
@@ -153,6 +157,7 @@ import io.github.neoruaa.glasmio.ui.GlasmioButton
 import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
 import io.github.neoruaa.glasmio.ui.GlasmioMenu
 import io.github.neoruaa.glasmio.ui.GlasmioMenuItem
+import io.github.neoruaa.glasmio.ui.LocalGlasmioRealtimeSheetGlass
 import io.github.neoruaa.glasmio.ui.LocalGlasmioSheetContentPadding
 import io.github.neoruaa.glasmio.ui.rememberGlasmioSheetState
 import kotlinx.coroutines.launch
@@ -162,6 +167,9 @@ import kotlin.math.roundToInt
 
 /** QQ 音乐行内表情标记，例如 `[em]e400822[/em]`。 */
 private val QqInlineEmojiRegex = Regex("""\[em](e\d+)\[/em]""")
+
+/** 精彩时刻评论点击时间胶囊跳转播放进度的局部回调。 */
+private val LocalSeekToMomentAction = staticCompositionLocalOf<((Long) -> Unit)?> { null }
 
 /**
  * 歌曲评论统一入口（手机与平板双形态自适应）：
@@ -176,15 +184,18 @@ fun CommentSheet(
     songTitle: String,
     viewModel: CommentViewModel,
     onDismiss: () -> Unit,
+    bizType: CommentBizType = CommentBizType.SONG,
     currentUserNickname: String = "",
     currentUserAvatarUrl: String = "",
     onLoginClick: (() -> Unit)? = null,
+    onSeekToMoment: ((Long) -> Unit)? = null,
 ) {
     val configuration = LocalConfiguration.current
     val widthSizeClass = rememberWindowWidthSizeClass()
     val useTabletModal = shouldUseTabletLayout(widthSizeClass)
+    val allowMoments = bizType == CommentBizType.SONG
 
-    LaunchedEffect(songmid) { viewModel.load(songmid) }
+    LaunchedEffect(songmid, bizType) { viewModel.load(songmid, bizType = bizType) }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val sortType by viewModel.sortType.collectAsStateWithLifecycle()
     val listState = key(songmid, sortType) { rememberLazyListState() }
@@ -239,6 +250,7 @@ fun CommentSheet(
         }
     }
 
+    CompositionLocalProvider(LocalSeekToMomentAction provides onSeekToMoment) {
     if (useTabletModal) {
         TabletCommentModalDialog(
             songmid = songmid,
@@ -257,8 +269,9 @@ fun CommentSheet(
                 if (target != null) replyFocusTrigger++
             },
             composerFocusRequester = composerFocusRequester,
+            allowMoments = allowMoments,
             onSortSelect = { viewModel.setSortType(songmid, it) },
-            onRetry = { viewModel.load(songmid, sortType) },
+            onRetry = { viewModel.load(songmid, sortType, bizType = bizType) },
             onLoadMore = { viewModel.loadMore(songmid) },
             onToggleLike = { comment, parentId -> viewModel.toggleLike(songmid, comment, parentId) },
             onToggleReplies = { viewModel.toggleReplies(songmid, it) },
@@ -288,8 +301,9 @@ fun CommentSheet(
                 if (target != null) replyFocusTrigger++
             },
             composerFocusRequester = composerFocusRequester,
+            allowMoments = allowMoments,
             onSortSelect = { viewModel.setSortType(songmid, it) },
-            onRetry = { viewModel.load(songmid, sortType) },
+            onRetry = { viewModel.load(songmid, sortType, bizType = bizType) },
             onLoadMore = { viewModel.loadMore(songmid) },
             onToggleLike = { comment, parentId -> viewModel.toggleLike(songmid, comment, parentId) },
             onToggleReplies = { viewModel.toggleReplies(songmid, it) },
@@ -300,6 +314,7 @@ fun CommentSheet(
             onLoginClick = onLoginClick,
             onDismiss = onDismiss,
         )
+    }
     }
 
     val verifyUrl = (state as? CommentUiState.Success)?.pendingVerifyUrl
@@ -333,6 +348,7 @@ fun TabletPlayerCommentsPanel(
     currentUserNickname: String = "",
     currentUserAvatarUrl: String = "",
     onLoginClick: (() -> Unit)? = null,
+    onSeekToMoment: ((Long) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     LaunchedEffect(songmid) { viewModel.load(songmid) }
@@ -405,6 +421,7 @@ fun TabletPlayerCommentsPanel(
         LocalGlassColors provides darkPlayerColors,
         LocalBlurBackdrop provides panelBackdrop,
         LocalGlassBackdrop provides panelBackdrop,
+        LocalSeekToMomentAction provides onSeekToMoment,
     ) {
         Column(
             modifier = modifier
@@ -540,6 +557,7 @@ private fun TabletCommentModalDialog(
     replyTarget: CommentReplyTarget?,
     onReplyTargetChange: (CommentReplyTarget?) -> Unit,
     composerFocusRequester: FocusRequester,
+    allowMoments: Boolean = true,
     onSortSelect: (CommentSortType) -> Unit,
     onRetry: () -> Unit,
     onLoadMore: () -> Unit,
@@ -654,6 +672,7 @@ private fun TabletCommentModalDialog(
                         onExpandedChange = onSortMenuExpandedChange,
                         menuBackdrop = sheetBackdrop,
                         anchorBackdrop = baseBackdrop,
+                        allowMoments = allowMoments,
                         onSelect = onSortSelect,
                     )
 
@@ -715,6 +734,7 @@ private fun PhoneCommentBottomSheet(
     replyTarget: CommentReplyTarget?,
     onReplyTargetChange: (CommentReplyTarget?) -> Unit,
     composerFocusRequester: FocusRequester,
+    allowMoments: Boolean = true,
     onSortSelect: (CommentSortType) -> Unit,
     onRetry: () -> Unit,
     onLoadMore: () -> Unit,
@@ -782,6 +802,7 @@ private fun PhoneCommentBottomSheet(
                     onExpandedChange = onSortMenuExpandedChange,
                     menuBackdrop = menuBackdrop,
                     anchorBackdrop = anchorBackdrop,
+                    allowMoments = allowMoments,
                     onSelect = onSortSelect,
                 )
 
@@ -832,13 +853,18 @@ private fun CommentSortMenuButton(
     onExpandedChange: (Boolean) -> Unit,
     menuBackdrop: Backdrop,
     anchorBackdrop: Backdrop,
+    allowMoments: Boolean = true,
     onSelect: (CommentSortType) -> Unit,
 ) {
     val colors = LocalGlassColors.current
+    val options = remember(allowMoments) {
+        if (allowMoments) CommentSortType.entries
+        else CommentSortType.entries.filter { it != CommentSortType.MOMENTS }
+    }
     GlasmioMenu(
         expanded = expanded,
         onExpandedChange = onExpandedChange,
-        itemCount = CommentSortType.entries.size,
+        itemCount = options.size,
         backdrop = menuBackdrop,
         anchor = { onOpen ->
             GlasmioButton(
@@ -862,7 +888,7 @@ private fun CommentSortMenuButton(
             }
         },
     ) { childBackdrop, close ->
-        CommentSortType.entries.forEach { option ->
+        options.forEach { option ->
             GlasmioMenuItem(
                 title = commentSortLabel(option),
                 systemName = if (sortType == option) "checkmark" else null,
@@ -1054,6 +1080,9 @@ private fun CommentBodySection(
             if (replyTarget != null) {
                 rememberedReplyTarget = replyTarget
             }
+            BackHandler(enabled = replyTarget != null) {
+                onReplyTargetChange(null)
+            }
             AnimatedVisibility(
                 visible = replyTarget != null && isLoggedIn,
                 enter = expandVertically(
@@ -1208,6 +1237,7 @@ private fun commentSortLabel(type: CommentSortType): String = stringResource(
         CommentSortType.RECOMMEND -> R.string.comment_sort_recommended
         CommentSortType.HOT -> R.string.comment_sort_hot
         CommentSortType.LATEST -> R.string.comment_sort_latest
+        CommentSortType.MOMENTS -> R.string.comment_sort_moments
     },
 )
 
@@ -1394,10 +1424,10 @@ private fun FloatingGlassCommentComposer(
             GlassSurface(
                 onClick = onSend,
                 enabled = canSend,
-                emphasis = GlassEmphasis.Regular,
+                emphasis = if (canSend) GlassEmphasis.Prominent else GlassEmphasis.Regular,
                 style = GlassSurfaceStyle.Navigation,
                 shape = Capsule(),
-                navigationSurfaceColor = if (canSend) colors.accent.copy(alpha = 0.16f) else null,
+                navigationSurfaceColor = if (canSend) colors.accent else null,
                 backdrop = backdrop,
                 nativeNavigationFlex = true,
                 modifier = Modifier.heightIn(min = 48.dp),
@@ -1407,7 +1437,7 @@ private fun FloatingGlassCommentComposer(
                     contentAlignment = Alignment.Center,
                 ) {
                     if (isPosting) {
-                        IanProgressIndicator(color = colors.accent, size = 18.dp)
+                        IanProgressIndicator(color = Color.White, size = 18.dp)
                     } else {
                         Text(
                             text = stringResource(
@@ -1416,7 +1446,7 @@ private fun FloatingGlassCommentComposer(
                             ),
                             style = IosTypography.subheadline,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (canSend) colors.accent else colors.tertiaryContent,
+                            color = if (canSend) Color.White else colors.tertiaryContent,
                             modifier = Modifier.graphicsLayer {
                                 val s = sendScaleState.value
                                 scaleX = s
@@ -1711,6 +1741,36 @@ private fun CommentHeaderItem(
                     )
                 }
 
+                val seekToMoment = LocalSeekToMomentAction.current
+                if (comment.momentSeconds >= 0) {
+                    Spacer(Modifier.height(5.dp))
+                    val momentLabel = TimeUtils.formatIntervalMs(comment.momentSeconds * 1000L)
+                    Row(
+                        modifier = Modifier
+                            .clip(Capsule())
+                            .background(colors.accent.copy(alpha = 0.14f))
+                            .clickable(
+                                enabled = seekToMoment != null,
+                                role = Role.Button,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    seekToMoment?.invoke(comment.momentSeconds * 1000L)
+                                    AppToastManager.show("已跳转至 $momentLabel")
+                                },
+                            )
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        SfIcon("play.fill", null, tint = colors.accent, size = 9.dp)
+                        Text(
+                            text = momentLabel,
+                            style = IosTypography.caption2,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.accent,
+                        )
+                    }
+                }
                 Spacer(Modifier.height(4.dp))
                 CommentRichBody(
                     comment = comment,
@@ -2435,9 +2495,20 @@ private fun CommentVerifyWebViewDialog(
                 style = IosTypography.footnote,
                 color = colors.secondaryContent,
             )
+            var verifyWebViewRef by remember { mutableStateOf<WebView?>(null) }
+            androidx.compose.runtime.DisposableEffect(Unit) {
+                onDispose {
+                    verifyWebViewRef?.apply {
+                        stopLoading()
+                        destroy()
+                    }
+                    verifyWebViewRef = null
+                }
+            }
             AndroidView(
                 factory = { ctx ->
                     WebView(ctx).apply {
+                        verifyWebViewRef = this
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
@@ -2469,24 +2540,60 @@ private fun CommentVerifyWebViewDialog(
                     .height(webViewMaxHeight)
                     .clip(ContinuousRoundedRectangle(14.dp)),
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            val dialogCanvas = if (colors.isDark) Color(0xFF1C1C1E) else Color.White
+            val dialogBtnBackdrop = rememberCanvasBackdrop { drawRect(dialogCanvas) }
+            CompositionLocalProvider(
+                LocalIosToolbarActionGroup provides null,
+                LocalGlassSurfaceStyle provides GlassSurfaceStyle.Navigation,
             ) {
-                GlasmioButton(
-                    onClick = { finish(retry = false) },
-                    size = GlasmioButtonSize.Medium,
-                    modifier = Modifier.weight(1f),
+                BottomNavigationContact(
+                    backdrop = dialogBtnBackdrop,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp),
                 ) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-                GlasmioButton(
-                    onClick = { finish(retry = true) },
-                    emphasis = GlassEmphasis.Prominent,
-                    size = GlasmioButtonSize.Medium,
-                    modifier = Modifier.weight(1.3f),
-                ) {
-                    Text(stringResource(R.string.comments_verify_done))
+                    GlassSurface(
+                        onClick = { finish(retry = false) },
+                        emphasis = GlassEmphasis.Regular,
+                        style = GlassSurfaceStyle.Navigation,
+                        shape = Capsule(),
+                        backdrop = dialogBtnBackdrop,
+                        nativeNavigationFlex = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.action_cancel),
+                            style = IosTypography.subheadline,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.content,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    Spacer(Modifier.width(SpringPresets.LiquidContactRestingGap))
+                    GlassSurface(
+                        onClick = { finish(retry = true) },
+                        emphasis = GlassEmphasis.Regular,
+                        style = GlassSurfaceStyle.Navigation,
+                        shape = Capsule(),
+                        navigationSurfaceColor = colors.accent.copy(alpha = 0.22f),
+                        backdrop = dialogBtnBackdrop,
+                        nativeNavigationFlex = true,
+                        modifier = Modifier
+                            .weight(1.3f)
+                            .height(44.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.comments_verify_done),
+                            style = IosTypography.subheadline,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.accent,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
             }
         }

@@ -33,6 +33,8 @@ data class Comment(
     val repliedContent: String = "",
     /** 是否为当前登录用户本人发表的评论（`IsSelf == 1` 或本次发送成功）。 */
     val isSelf: Boolean = false,
+    /** 精彩时刻评论关联的歌曲时间戳（秒）；-1 表示普通评论。 */
+    val momentSeconds: Int = -1,
 ) {
     /** 是否有楼中楼可以展开。（服务端总数或本地预览任一非空都算） */
     val hasReplies: Boolean get() = replyCount > 0 || previewReplies.isNotEmpty()
@@ -53,15 +55,24 @@ data class CommentPage(
     val hasMore: Boolean = false,
 )
 
-/** 评论排序方式（对应 QQ 音乐 CommentRead 推荐 / 最热 / 最新）。 */
+/** 评论排序方式（对应 QQ 音乐 CommentRead 推荐 / 最热 / 最新 + SongTsComment 精彩时刻）。 */
 enum class CommentSortType {
     RECOMMEND,
     HOT,
     LATEST,
+    MOMENTS,
+}
+
+/** 评论业务类型（对齐 QQ 音乐 `music.globalComment`：`1=歌曲 / 2=专辑 / 3=歌单 / 4=MV`）。 */
+enum class CommentBizType(val value: Int) {
+    SONG(1),
+    ALBUM(2),
+    PLAYLIST(3),
+    MV(4),
 }
 
 /**
- * 歌曲评论数据源（支持按排序方式游标分页读取、点赞、发表评论、读取/发表楼中楼回复）。
+ * 歌曲 / 专辑 / 歌单评论数据源（支持按排序方式游标分页读取、点赞、发表评论、读取/发表楼中楼回复）。
  */
 interface CommentRepository {
     val isLoggedIn: Boolean get() = false
@@ -72,6 +83,7 @@ interface CommentRepository {
         num: Int = 20,
         sortType: CommentSortType = CommentSortType.RECOMMEND,
         cursor: String = "",
+        bizType: CommentBizType = CommentBizType.SONG,
     ): CommentPage
 
     suspend fun likeComment(songmid: String, commentId: String, like: Boolean): Result<Boolean> =
@@ -81,6 +93,7 @@ interface CommentRepository {
         songmid: String,
         content: String,
         replyToCommentId: String = "",
+        bizType: CommentBizType = CommentBizType.SONG,
     ): Result<Comment> = Result.failure(UnsupportedOperationException("当前评论源不支持发表评论"))
 
     /**
@@ -95,6 +108,7 @@ interface CommentRepository {
         page: Int = 1,
         num: Int = 20,
         cursor: String = "",
+        bizType: CommentBizType = CommentBizType.SONG,
     ): CommentPage = CommentPage(emptyList(), 0)
 
     /** 回复某条评论（写入 `RepliedCmId`，落到对应主评论的楼中楼里）。 */
@@ -103,11 +117,16 @@ interface CommentRepository {
         parentCommentId: String,
         content: String,
         replyToNickname: String = "",
+        bizType: CommentBizType = CommentBizType.SONG,
     ): Result<Comment> = Result.failure(UnsupportedOperationException("当前评论源不支持回复"))
 
     /** 删除本人发表的评论或回复（`CommentWriteServer.DelComment`）。 */
     suspend fun deleteComment(
         songmid: String,
         commentId: String,
+        bizType: CommentBizType = CommentBizType.SONG,
     ): Result<Unit> = Result.failure(UnsupportedOperationException("当前评论源不支持删除"))
+
+    /** 轻量获取歌曲真实评论数展示文案（`music.globalComment.CommentCountSrv.GetCmCount`，如 `"40w+"`）。 */
+    suspend fun getCommentCount(songmid: String): String = ""
 }

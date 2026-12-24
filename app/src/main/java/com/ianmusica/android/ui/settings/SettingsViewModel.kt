@@ -82,7 +82,12 @@ class SettingsViewModel @Inject constructor(
     private val dynamicCoverProtocol: DynamicCoverProtocol,
     private val songDownloadManager: SongDownloadManager,
     private val floatingLyricsManager: com.ianmusica.android.playback.floating.FloatingLyricsManager,
+    private val localBackupManager: com.ianmusica.android.data.backup.LocalBackupManager,
+    private val outputChannelProbe: com.ianmusica.android.audio.OutputChannelProbe,
 ) : ViewModel() {
+
+    /** 当前音频输出设备支持的声道数（用于隐藏不支持的 7.1 空间音频档位）。 */
+    fun currentOutputChannels(): Int = outputChannelProbe.currentOutputChannels()
 
     val savedCookie: StateFlow<String> = appPreferences.cookieFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
@@ -91,7 +96,7 @@ class SettingsViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "system")
 
     val audioQuality: StateFlow<String> = appPreferences.audioQualityFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "high")
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.ianmusica.android.domain.AudioQuality.PREF_AUTO)
 
     
     val showTranslation: StateFlow<Boolean> = appPreferences.showTranslationFlow
@@ -99,6 +104,10 @@ class SettingsViewModel @Inject constructor(
 
     val gaplessPlayback: StateFlow<Boolean> = appPreferences.gaplessPlaybackFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+    /** 切歌平滑淡入淡出时长（0=关闭，1..8 秒）。 */
+    val crossfadeSeconds: StateFlow<Int> = appPreferences.crossfadeSecondsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     /** 自动电台 / 相似歌曲无限续播，默认开启 */
     val radioMode: StateFlow<Boolean> = appPreferences.radioModeStateFlow
@@ -142,6 +151,14 @@ class SettingsViewModel @Inject constructor(
     /** 全局玻璃效果档位（通透 / 默认 / 高斯模糊 / 实心）。 */
     val glassEffectMode: StateFlow<com.ianmusica.android.domain.GlassEffectMode> =
         appPreferences.glassEffectModeStateFlow
+
+    /** 抽屉玻璃实时折射档位（自动 / 实时折射 / 流畅省电）。 */
+    val sheetGlassQuality: StateFlow<com.ianmusica.android.domain.SheetGlassQuality> =
+        appPreferences.sheetGlassQualityStateFlow
+
+    /** 切回前台时自动识别剪贴板中的 QQ 音乐 / IMusic 分享链接（默认开启）。 */
+    val clipboardLinkAutoDetect: StateFlow<Boolean> =
+        appPreferences.clipboardLinkAutoDetectStateFlow
 
     /** 各厂商灵动岛 / 实况通知的开关与调试选项。 */
     val vendorIslandSettings: StateFlow<com.ianmusica.android.domain.VendorIslandSettings> =
@@ -188,6 +205,14 @@ class SettingsViewModel @Inject constructor(
 
     fun saveGlassEffectMode(mode: com.ianmusica.android.domain.GlassEffectMode) {
         viewModelScope.launch { appPreferences.saveGlassEffectMode(mode) }
+    }
+
+    fun saveSheetGlassQuality(quality: com.ianmusica.android.domain.SheetGlassQuality) {
+        viewModelScope.launch { appPreferences.saveSheetGlassQuality(quality) }
+    }
+
+    fun saveClipboardLinkAutoDetect(enabled: Boolean) {
+        viewModelScope.launch { appPreferences.saveClipboardLinkAutoDetect(enabled) }
     }
 
     // ---- 音效（均衡器 / 低音增强 / 声场 / 响度）----
@@ -248,14 +273,17 @@ class SettingsViewModel @Inject constructor(
      * SQLite 索引一起删掉，之后播放读缓存就会出错。
      */
     fun clearCache(onDone: (() -> Unit)? = null) {
+        if (_isCleaningStorage.value) return
         viewModelScope.launch {
             _isCleaningStorage.value = true
+            var completed = false
             try {
                 withContext(Dispatchers.IO) { mediaDownloadCache.clearAll() }
                 _storageUsage.value = withContext(Dispatchers.IO) { measureStorageUsage() }
+                completed = true
             } finally {
                 _isCleaningStorage.value = false
-                onDone?.invoke()
+                if (completed) onDone?.invoke()
             }
         }
     }
@@ -263,8 +291,10 @@ class SettingsViewModel @Inject constructor(
     /** 清空图片磁盘/内存缓存与动态封面循环视频缓存。 */
     @OptIn(coil.annotation.ExperimentalCoilApi::class)
     fun clearVisualCaches(onDone: (() -> Unit)? = null) {
+        if (_isCleaningStorage.value) return
         viewModelScope.launch {
             _isCleaningStorage.value = true
+            var completed = false
             try {
                 withContext(Dispatchers.IO) {
                     runCatching { context.imageLoader.diskCache?.clear() }
@@ -272,9 +302,10 @@ class SettingsViewModel @Inject constructor(
                     dynamicCoverProtocol.clearDiskCache()
                 }
                 _storageUsage.value = withContext(Dispatchers.IO) { measureStorageUsage() }
+                completed = true
             } finally {
                 _isCleaningStorage.value = false
-                onDone?.invoke()
+                if (completed) onDone?.invoke()
             }
         }
     }
@@ -282,8 +313,10 @@ class SettingsViewModel @Inject constructor(
     /** 一键释放全部可再生缓存（音频流缓存 + 图片与动态封面缓存，保留离线下载与账号数据）。 */
     @OptIn(coil.annotation.ExperimentalCoilApi::class)
     fun clearAllReclaimableCaches(onDone: (() -> Unit)? = null) {
+        if (_isCleaningStorage.value) return
         viewModelScope.launch {
             _isCleaningStorage.value = true
+            var completed = false
             try {
                 withContext(Dispatchers.IO) {
                     mediaDownloadCache.clearAll()
@@ -292,9 +325,10 @@ class SettingsViewModel @Inject constructor(
                     dynamicCoverProtocol.clearDiskCache()
                 }
                 _storageUsage.value = withContext(Dispatchers.IO) { measureStorageUsage() }
+                completed = true
             } finally {
                 _isCleaningStorage.value = false
-                onDone?.invoke()
+                if (completed) onDone?.invoke()
             }
         }
     }
@@ -335,6 +369,44 @@ class SettingsViewModel @Inject constructor(
     fun saveGaplessPlayback(enabled: Boolean) {
         viewModelScope.launch {
             appPreferences.saveGaplessPlayback(enabled)
+        }
+    }
+
+    fun saveCrossfadeSeconds(seconds: Int) {
+        viewModelScope.launch {
+            appPreferences.saveCrossfadeSeconds(seconds)
+        }
+    }
+
+    fun exportBackupToUri(uri: android.net.Uri, onResult: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    val json = localBackupManager.exportBackupJson()
+                    context.contentResolver.openOutputStream(uri)?.use { stream ->
+                        stream.write(json.toByteArray(Charsets.UTF_8))
+                        stream.flush()
+                    } ?: error("无法打开目标文件")
+                }.isSuccess
+            }
+            onResult(ok)
+        }
+    }
+
+    fun importBackupFromUri(
+        uri: android.net.Uri,
+        onResult: (com.ianmusica.android.data.backup.LocalBackupImportSummary?) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val summary = withContext(Dispatchers.IO) {
+                runCatching {
+                    val raw = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+                        it.readText()
+                    }.orEmpty()
+                    localBackupManager.importBackupJson(raw)
+                }.getOrNull()
+            }
+            onResult(summary)
         }
     }
 

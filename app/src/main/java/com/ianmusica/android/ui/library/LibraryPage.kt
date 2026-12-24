@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +26,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -86,12 +88,14 @@ import com.ianmusica.android.ui.components.IosPushAnimatedContent
 import com.ianmusica.android.ui.components.LiquidDropletTopBarCluster
 import com.ianmusica.android.ui.components.LocalTopBarMenuTracker
 import com.ianmusica.android.ui.components.LocalTopBarRightMenuTargetBounds
+import com.ianmusica.android.ui.components.SpringPresets
 import com.ianmusica.android.ui.components.TopBarPillIconSlot
 import com.ianmusica.android.ui.components.TopBarPillMoreMenuSlot
 import com.ianmusica.android.ui.components.adaptiveGridColumns
 import com.ianmusica.android.ui.components.adaptiveHorizontalPaddingDp
 import com.ianmusica.android.ui.components.homeArtworkBorder
 import com.ianmusica.android.ui.components.iosSwipeBack
+import com.ianmusica.android.ui.components.liquidPressFeedback
 import com.ianmusica.android.ui.components.rememberSelectionState
 import com.ianmusica.android.ui.components.rememberTopBarActionsCollapsed
 import com.ianmusica.android.ui.components.rememberWindowWidthSizeClass
@@ -101,8 +105,14 @@ import com.kyant.capsule.ContinuousRoundedRectangle
 import com.kyant.shapes.Capsule
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassColors
+import io.github.neoruaa.glasmio.glass.BottomNavigationContact
 import io.github.neoruaa.glasmio.glass.GlassEmphasis
+import io.github.neoruaa.glasmio.glass.GlassSurface
+import io.github.neoruaa.glasmio.glass.GlassSurfaceStyle
 import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
+import io.github.neoruaa.glasmio.glass.LocalGlassSurfaceStyle
+import io.github.neoruaa.glasmio.glass.LocalIosToolbarActionGroup
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
 import io.github.neoruaa.glasmio.glass.glasmioMenuAnchor
 import io.github.neoruaa.glasmio.glass.rememberGlasmioMenuAnchorState
 import io.github.neoruaa.glasmio.icons.SfIcon
@@ -261,7 +271,15 @@ fun LibraryPage(
     val surfaceBackground = if (colors.isDark) colors.groupedBackground else Color.White
 
     BackHandler(enabled = openedSection != null) {
-        closeSection()
+        when {
+            subSearchActive -> {
+                subSearchActive = false
+                subSearchQuery = TextFieldValue()
+            }
+            favoriteSelection.active -> favoriteSelection.exit()
+            recentSelection.active -> recentSelection.exit()
+            else -> closeSection()
+        }
     }
 
     // 子页可能由侧边栏直接切换：每次切换都清掉子页搜索与多选，避免把上一页的状态带过来
@@ -1121,13 +1139,16 @@ private fun LibraryStarterCard(
 ) {
     val colors = LocalGlassColors.current
     val shape = remember { ContinuousRoundedRectangle(16.dp) }
+    val tileInteraction = remember { MutableInteractionSource() }
     Column(
-        modifier = modifier.clickable(
-            interactionSource = null,
-            indication = null,
-            role = Role.Button,
-            onClick = onClick,
-        ),
+        modifier = modifier
+            .liquidPressFeedback(tileInteraction, pressedScale = 0.962f, pressedAlpha = 0.92f)
+            .clickable(
+                interactionSource = tileInteraction,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
     ) {
         Box(
             modifier = Modifier
@@ -1190,18 +1211,21 @@ private fun LibraryArtworkTile(
     val colors = LocalGlassColors.current
     val backdrop = LocalBlurBackdrop.current
     val shape = remember { ContinuousRoundedRectangle(16.dp) }
-    var menuExpanded by remember { mutableStateOf(false) }
+    var menuExpanded by remember(tile.stableKey) { mutableStateOf(false) }
     val gradient = remember(tile.stableKey) {
-        TileFallbackGradients[abs(tile.stableKey.hashCode()) % TileFallbackGradients.size]
+        TileFallbackGradients[(tile.stableKey.hashCode() and Int.MAX_VALUE) % TileFallbackGradients.size]
     }
+    val tileInteraction = remember { MutableInteractionSource() }
 
     Column(
-        modifier = modifier.clickable(
-            interactionSource = null,
-            indication = null,
-            role = Role.Button,
-            onClick = onClick,
-        ),
+        modifier = modifier
+            .liquidPressFeedback(tileInteraction, pressedScale = 0.962f, pressedAlpha = 0.92f)
+            .clickable(
+                interactionSource = tileInteraction,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
     ) {
         Box(
             modifier = Modifier
@@ -1370,16 +1394,58 @@ private fun LazyListScope.unifiedPlaylistsItems(
                     color = colors.secondaryContent,
                     textAlign = TextAlign.Center,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    GlasmioButton(
-                        onClick = onCreateClick,
-                        emphasis = GlassEmphasis.Prominent,
-                        size = GlasmioButtonSize.Small,
-                    ) { Text(stringResource(R.string.lib_new_playlist)) }
-                    GlasmioButton(
-                        onClick = onImportClick,
-                        size = GlasmioButtonSize.Small,
-                    ) { Text(stringResource(R.string.lib_import_qq_playlist)) }
+                val emptyCanvas = if (colors.isDark) colors.groupedBackground else Color.White
+                val emptyBackdrop = rememberCanvasBackdrop { drawRect(emptyCanvas) }
+                CompositionLocalProvider(
+                    LocalIosToolbarActionGroup provides null,
+                    LocalGlassSurfaceStyle provides GlassSurfaceStyle.Navigation,
+                ) {
+                    BottomNavigationContact(
+                        backdrop = emptyBackdrop,
+                        fillMaxWidth = false,
+                        modifier = Modifier.height(40.dp),
+                    ) {
+                        GlassSurface(
+                            onClick = onCreateClick,
+                            emphasis = GlassEmphasis.Regular,
+                            style = GlassSurfaceStyle.Navigation,
+                            shape = Capsule(),
+                            navigationSurfaceColor = colors.accent.copy(alpha = 0.22f),
+                            backdrop = emptyBackdrop,
+                            nativeNavigationFlex = true,
+                            modifier = Modifier.height(40.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.lib_new_playlist),
+                                style = IosTypography.footnote,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.accent,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(SpringPresets.LiquidContactRestingGap))
+                        GlassSurface(
+                            onClick = onImportClick,
+                            emphasis = GlassEmphasis.Regular,
+                            style = GlassSurfaceStyle.Navigation,
+                            shape = Capsule(),
+                            backdrop = emptyBackdrop,
+                            nativeNavigationFlex = true,
+                            modifier = Modifier.height(40.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.lib_import_qq_playlist),
+                                style = IosTypography.footnote,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.content,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                            )
+                        }
+                    }
                 }
             }
         }

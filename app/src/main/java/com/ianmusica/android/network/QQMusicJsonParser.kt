@@ -50,6 +50,48 @@ class QQMusicJsonParser @Inject constructor(
             size > MAX_SONG_ID_CACHE_ENTRIES
     }
 
+    /** 曲库时长缓存只用于匿名截断试听兜底，独立于歌单与用户状态，不落盘。 */
+    private val songDurationSecCache = object : LinkedHashMap<String, Long>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean =
+            size > MAX_SONG_ID_CACHE_ENTRIES
+    }
+
+    /** songmid → 完整多歌手列表 LRU 缓存（供播放页/红心/队列等多歌手跳转零 RTT 命中）。 */
+    private val songArtistsCache = object : LinkedHashMap<String, List<com.ianmusica.android.domain.ArtistRef>>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<com.ianmusica.android.domain.ArtistRef>>?): Boolean =
+            size > MAX_SONG_ID_CACHE_ENTRIES
+    }
+
+    /** songmid → (albumMid, albumName) LRU 缓存（供播放页直达所属专辑零 RTT 命中）。 */
+    private val songAlbumCache = object : LinkedHashMap<String, Pair<String, String>>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<String, String>>?): Boolean =
+            size > MAX_SONG_ID_CACHE_ENTRIES
+    }
+
+    fun cacheSongArtists(songmid: String, artists: List<com.ianmusica.android.domain.ArtistRef>) {
+        if (songmid.isBlank() || artists.isEmpty()) return
+        synchronized(songArtistsCache) { songArtistsCache[songmid] = artists }
+    }
+
+    fun getCachedSongArtists(songmid: String): List<com.ianmusica.android.domain.ArtistRef> =
+        if (songmid.isBlank()) emptyList() else synchronized(songArtistsCache) { songArtistsCache[songmid].orEmpty() }
+
+    fun cacheSongAlbum(songmid: String, albumMid: String, albumName: String) {
+        if (songmid.isBlank() || albumMid.isBlank()) return
+        synchronized(songAlbumCache) { songAlbumCache[songmid] = albumMid to albumName }
+    }
+
+    fun getCachedSongAlbum(songmid: String): Pair<String, String>? =
+        if (songmid.isBlank()) null else synchronized(songAlbumCache) { songAlbumCache[songmid] }
+
+    fun cacheSongDurationSec(songmid: String, durationSec: Long) {
+        if (songmid.isBlank() || durationSec <= 0L) return
+        synchronized(songDurationSecCache) { songDurationSecCache[songmid] = durationSec }
+    }
+
+    fun expectedDurationMsFor(songmid: String): Long =
+        synchronized(songDurationSecCache) { songDurationSecCache[songmid] ?: 0L } * 1000L
+
     /** 由 [AndroidSessionProvider] 同步写入的设备匿名会话（uid, sid），避免 Hilt 循环依赖。 */
     @Volatile
     private var androidSessionPair: Pair<String, String>? = null
@@ -250,6 +292,24 @@ class QQMusicJsonParser @Inject constructor(
         }.joinToString(" / ")
     }
 
+    /** 解析 singer 数组为完整 [com.ianmusica.android.domain.ArtistRef] 列表（自动去重与过滤空名）。 */
+    fun parseArtistRefs(singersArr: JSONArray?): List<com.ianmusica.android.domain.ArtistRef> {
+        if (singersArr == null || singersArr.length() == 0) return emptyList()
+        val out = ArrayList<com.ianmusica.android.domain.ArtistRef>(singersArr.length())
+        val seen = HashSet<String>(singersArr.length())
+        for (j in 0 until singersArr.length()) {
+            val sg = singersArr.optJSONObject(j) ?: continue
+            val name = sg.optString("name", sg.optString("title", "")).trim()
+            val mid = sg.optString("mid", sg.optString("singerMID", "")).trim()
+            if (name.isEmpty()) continue
+            val key = mid.ifEmpty { name.lowercase() }
+            if (seen.add(key)) {
+                out += com.ianmusica.android.domain.ArtistRef(id = mid, name = name)
+            }
+        }
+        return out
+    }
+
     /** 解析 singer 数组为 NewSongSinger 列表（兜底 title 字段） */
     fun parseSingerList(singersArr: JSONArray?): List<NewSongSinger> {
         if (singersArr == null) return emptyList()
@@ -284,14 +344,22 @@ class QQMusicJsonParser @Inject constructor(
         if (numericId > 0) cacheSongId(mid, numericId, songType)
 
         val singers = track.optJSONArray("singer")
-        val artistName = parseSingerNames(singers).ifEmpty {
-            track.optString("singer_name", track.optString("artist", ""))
+        val artistRefs = parseArtistRefs(singers)
+        val artistName = if (artistRefs.isNotEmpty()) {
+            artistRefs.joinToString(" / ") { it.name }
+        } else {
+            parseSingerNames(singers).ifEmpty {
+                track.optString("singer_name", track.optString("artist", ""))
+            }
         }
-        val firstSingerMid = singers?.optJSONObject(0)?.optString("mid", "") ?: ""
+        val firstSingerMid = artistRefs.firstOrNull { it.id.isNotBlank() }?.id
+            ?: singers?.optJSONObject(0)?.optString("mid", "") ?: ""
+        if (artistRefs.isNotEmpty()) cacheSongArtists(mid, artistRefs)
         val albumObj = track.optJSONObject("album")
         val albumMid = extractAlbumMid(track)
         val albumName = albumObj?.optString("name", albumObj.optString("title", ""))
             ?: track.optString("albumname", "")
+        if (albumMid.isNotBlank()) cacheSongAlbum(mid, albumMid, albumName)
         val mediaMid = track.optJSONObject("file")?.optString("media_mid", "")?.takeIf { it.isNotEmpty() }
             ?: track.optString("strMediaMid", "").takeIf { it.isNotEmpty() }
             ?: mid
@@ -307,6 +375,7 @@ class QQMusicJsonParser @Inject constructor(
             albumId = albumMid,
             albumName = albumName,
             artistId = firstSingerMid,
+            artists = artistRefs,
             albumUrlLarge = coverLarge,
         )
     }

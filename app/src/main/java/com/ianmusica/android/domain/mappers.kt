@@ -9,6 +9,7 @@ fun Song.toPlaylistItem() = PlaylistItem(
     streamUrl = localUri,
     mediaMid = mediaMid,
     playCount = 0,
+    durationSec = interval,
     artistId = artistId,
     albumId = albumId,
     albumName = albumName,

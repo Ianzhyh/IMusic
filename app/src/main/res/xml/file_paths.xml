@@ -7,4 +7,7 @@
     <cache-path
         name="update"
         path="update/" />
+    <cache-path
+        name="shared_posters"
+        path="shared_posters/" />
 </paths>

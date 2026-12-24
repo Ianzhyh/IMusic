@@ -567,7 +567,7 @@ private fun PhoneSmsLoginSection(
                 }
             }
             HorizontalDivider(
-                modifier = Modifier.padding(start = 16.dp),
+                modifier = Modifier.padding(horizontal = 16.dp),
                 thickness = 0.5.dp,
                 color = colors.separator,
             )
@@ -1094,9 +1094,21 @@ private fun SecurityCaptchaWebViewDialog(
                 style = IosTypography.footnote,
                 color = colors.secondaryContent,
             )
+            var webViewRef by remember { mutableStateOf<WebView?>(null) }
+            DisposableEffect(Unit) {
+                onDispose {
+                    webViewRef?.apply {
+                        stopLoading()
+                        removeJavascriptInterface("IanCaptchaObserver")
+                        destroy()
+                    }
+                    webViewRef = null
+                }
+            }
             AndroidView(
                 factory = { ctx ->
                     WebView(ctx).apply {
+                        webViewRef = this
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
@@ -1269,10 +1281,21 @@ private fun QqQuickOAuthWebViewDialog(
                 }
             }
 
+            var oauthWebViewRef by remember { mutableStateOf<WebView?>(null) }
+            DisposableEffect(Unit) {
+                onDispose {
+                    oauthWebViewRef?.apply {
+                        stopLoading()
+                        destroy()
+                    }
+                    oauthWebViewRef = null
+                }
+            }
             AndroidView(
                 factory = { ctx ->
                     CookieManager.getInstance().setAcceptCookie(true)
                     WebView(ctx).apply {
+                        oauthWebViewRef = this
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
@@ -1291,9 +1314,16 @@ private fun QqQuickOAuthWebViewDialog(
                                 if (scheme != "http" && scheme != "https") {
                                     return try {
                                         val intent = if (scheme == "intent") {
-                                            Intent.parseUri(target, Intent.URI_INTENT_SCHEME)
+                                            Intent.parseUri(target, Intent.URI_INTENT_SCHEME).apply {
+                                                // 加固 intent:// 解析，阻止任意组件/Selector 劫持跳转到私有 Activity
+                                                component = null
+                                                selector = null
+                                                addCategory(Intent.CATEGORY_BROWSABLE)
+                                            }
                                         } else {
-                                            Intent(Intent.ACTION_VIEW, Uri.parse(target))
+                                            Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
+                                                addCategory(Intent.CATEGORY_BROWSABLE)
+                                            }
                                         }.apply {
                                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                         }

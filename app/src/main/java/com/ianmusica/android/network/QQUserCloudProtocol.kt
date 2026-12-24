@@ -5,14 +5,22 @@ import com.ianmusica.android.data.AppPreferences
 import com.ianmusica.android.domain.CloudAlbum
 import com.ianmusica.android.domain.CloudArtist
 import com.ianmusica.android.domain.CloudPlaylist
+import com.ianmusica.android.domain.CloudRelationPage
+import com.ianmusica.android.domain.CloudRelationUser
 import com.ianmusica.android.domain.DislikeCategory
 import com.ianmusica.android.domain.DislikeEntry
+import com.ianmusica.android.domain.FriendListenRankEntry
+import com.ianmusica.android.domain.FriendListenRankSnapshot
 import com.ianmusica.android.domain.ListenRankEntry
 import com.ianmusica.android.domain.LocalTrackIds
+import com.ianmusica.android.domain.PrivateMessageItem
+import com.ianmusica.android.domain.PrivateMessageSendResult
+import com.ianmusica.android.domain.PrivateMessageSessionSummary
 import com.ianmusica.android.domain.QQUserProfile
 import com.ianmusica.android.domain.Song
 import com.ianmusica.android.domain.SoundPowerMedal
 import com.ianmusica.android.domain.SoundPowerProfile
+import com.ianmusica.android.domain.SoundPowerTaskItem
 import com.ianmusica.android.domain.UserMusicGeneSummary
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -95,6 +103,15 @@ class QQUserCloudProtocol @Inject constructor(
     }
 
     private val refreshMutex = Mutex()
+
+    /** 由 QQAccountRepository 注册：在续期写回 Cookie 前记录自刷新快照，防止触发重复全量云同步。 */
+    @Volatile
+    var onCredentialRefreshed: ((String) -> Unit)? = null
+
+    data class CloudPlaylistsResult(
+        val playlists: List<CloudPlaylist> = emptyList(),
+        val complete: Boolean = true,
+    )
 
     data class CloudLikedSongsResult(
         val songs: List<Song> = emptyList(),
@@ -488,20 +505,30 @@ class QQUserCloudProtocol @Inject constructor(
     }
 
     /** 拉取云端自建歌单列表（包含 dirId 与 dissId，按 sin/size 分页至多 2000 个）。 */
-    suspend fun fetchCloudCreatedPlaylists(): List<CloudPlaylist> = withContext(Dispatchers.IO) {
-        if (!jsonParser.isLoggedIn()) return@withContext emptyList()
+    suspend fun fetchCloudCreatedPlaylists(): List<CloudPlaylist> = fetchCloudCreatedPlaylistsResult().playlists
+
+    /** 拉取云端自建歌单并显式标记请求是否完整成功，避免网络失败误触发同名重复建单。 */
+    suspend fun fetchCloudCreatedPlaylistsResult(): CloudPlaylistsResult = withContext(Dispatchers.IO) {
+        if (!jsonParser.isLoggedIn()) return@withContext CloudPlaylistsResult(emptyList(), complete = false)
         val uin = jsonParser.extractUin()
         val gtk = jsonParser.extractGtk()
+        val seenTid = HashSet<String>()
+        val out = mutableListOf<CloudPlaylist>()
         try {
-            val seenTid = HashSet<String>()
-            val out = mutableListOf<CloudPlaylist>()
             var sin = 0
             val pageSize = 200
+            var ch1Failed = false
             while (sin < MAX_CLOUD_PLAYLISTS) {
                 val url = "https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss" +
                     "?hostuin=$uin&sin=$sin&size=$pageSize&g_tk=$gtk&format=json&inCharset=utf8&outCharset=utf-8&platform=yqq.json"
-                val root = getRaw(url) ?: break
-                val disslist = root.optJSONObject("data")?.optJSONArray("disslist") ?: break
+                val root = getRaw(url) ?: run {
+                    ch1Failed = true
+                    break
+                }
+                val disslist = root.optJSONObject("data")?.optJSONArray("disslist") ?: run {
+                    ch1Failed = true
+                    break
+                }
                 val pageLen = disslist.length()
                 if (pageLen == 0) break
                 var added = 0
@@ -531,8 +558,10 @@ class QQUserCloudProtocol @Inject constructor(
                 sin += pageLen
                 if (pageLen < pageSize || added == 0) break
             }
-            if (out.isNotEmpty()) return@withContext out
-            Log.w("QQUserCloud", "fetchCloudCreatedPlaylists(ch1) empty, trying fallback")
+            if (out.isNotEmpty()) return@withContext CloudPlaylistsResult(out, complete = !ch1Failed)
+            if (!ch1Failed) {
+                Log.w("QQUserCloud", "fetchCloudCreatedPlaylists(ch1) empty, trying fallback")
+            }
 
             // 备用通道：music.musicasset.PlaylistBaseRead.GetPlaylistByUin
             val payload = JSONObject().apply {
@@ -544,8 +573,9 @@ class QQUserCloudProtocol @Inject constructor(
                 })
             }
             val res = postMusicu(payload)
-            val vPlaylist = res.optJSONObject("req_1")?.optJSONObject("data")?.optJSONArray("v_playlist")
-                ?: return@withContext emptyList()
+            val req1 = res.optJSONObject("req_1")
+            val vPlaylist = req1?.optJSONObject("data")?.optJSONArray("v_playlist")
+                ?: return@withContext CloudPlaylistsResult(emptyList(), complete = req1?.optInt("code", -1) == 0 && !ch1Failed)
             val fallbackOut = mutableListOf<CloudPlaylist>()
             for (i in 0 until vPlaylist.length()) {
                 val item = vPlaylist.optJSONObject(i) ?: continue
@@ -566,10 +596,12 @@ class QQUserCloudProtocol @Inject constructor(
                     )
                 )
             }
-            fallbackOut
+            CloudPlaylistsResult(fallbackOut, complete = true)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w("QQUserCloud", "fetchCloudCreatedPlaylists failed", e)
-            emptyList()
+            CloudPlaylistsResult(out, complete = false)
         }
     }
 
@@ -1158,11 +1190,22 @@ class QQUserCloudProtocol @Inject constructor(
         // 首次失败或云端状态未变更：尝试自动续期凭据后重试一次
         val refreshed = refreshCredentialIfPossible()
         if (!refreshed.isNullOrBlank()) {
-            appPreferences.saveCookie(refreshed)
-            val retryWrite = syncPlaylistTracks(dirId = 201, songmids = listOf(songmid), add = liked)
-            if (retryWrite) {
-                val verified = querySongLikedOnCloud(songmid)
-                return@withContext verified == null || verified == liked
+            onCredentialRefreshed?.invoke(refreshed)
+            val saved = try {
+                appPreferences.saveCookie(refreshed)
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("QQUserCloud", "syncLikeSong saveCookie failed", e)
+                false
+            }
+            if (saved) {
+                val retryWrite = syncPlaylistTracks(dirId = 201, songmids = listOf(songmid), add = liked)
+                if (retryWrite) {
+                    val verified = querySongLikedOnCloud(songmid)
+                    return@withContext verified == null || verified == liked
+                }
             }
         }
         false
@@ -1260,10 +1303,14 @@ class QQUserCloudProtocol @Inject constructor(
                 val (songId, songType) = resolvedMap[mid] ?: continue
                 songInfos.put(JSONObject().apply {
                     put("songId", songId)
-                    put("songType", songType)
+                    put("songType", toSonglistWriteType(songType))
                 })
             }
             if (songInfos.length() == 0) return@withContext false
+            if (songInfos.length() != cleanMids.size) {
+                Log.w("QQUserCloud", "syncPlaylistTracks partial songId resolution dirId=$dirId resolved=${songInfos.length()}/${cleanMids.size}")
+                return@withContext false
+            }
             val payload = JSONObject().apply {
                 put("comm", jsonParser.buildCommJson(ct = 24, cv = 4747474))
                 put("mutation", JSONObject().apply {
@@ -1992,6 +2039,554 @@ class QQUserCloudProtocol @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** 按有序 `songmid` 列表批量解析 `(songId, songType)` 并写回云端歌单排序（`SeqSonglist`）。 */
+    suspend fun reorderCloudPlaylistByMids(
+        dirId: Int,
+        tid: Long,
+        songmids: List<String>,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!jsonParser.isLoggedIn() || dirId <= 0 || songmids.isEmpty()) return@withContext false
+        val onlineMids = songmids.filter { it.isNotBlank() && !LocalTrackIds.isLocalTrackId(it) }
+        if (onlineMids.isEmpty()) return@withContext false
+        val resolved = resolveSongIdsAndTypesBatch(onlineMids)
+        val pairs = onlineMids.mapNotNull { mid ->
+            val pair = resolved[mid] ?: return@mapNotNull null
+            if (pair.first > 0) pair.first.toLong() to pair.second else null
+        }
+        if (pairs.isEmpty()) return@withContext false
+        reorderCloudPlaylistTracks(dirId = dirId, tid = tid, songPairs = pairs)
+    }
+
+    /** 关注的人列表（`music.concern.RelationList.GetFollowUserList`）。 */
+    suspend fun fetchFollowUsers(
+        encryptUin: String,
+        page: Int = 1,
+        size: Int = 30,
+    ): CloudRelationPage = fetchRelationUsers(
+        method = "GetFollowUserList",
+        encryptUin = encryptUin,
+        page = page,
+        size = size,
+    )
+
+    /** 我的粉丝列表（`music.concern.RelationList.GetFansList`）。 */
+    suspend fun fetchFans(
+        encryptUin: String,
+        page: Int = 1,
+        size: Int = 30,
+    ): CloudRelationPage = fetchRelationUsers(
+        method = "GetFansList",
+        encryptUin = encryptUin,
+        page = page,
+        size = size,
+    )
+
+    private suspend fun fetchRelationUsers(
+        method: String,
+        encryptUin: String,
+        page: Int,
+        size: Int,
+    ): CloudRelationPage = withContext(Dispatchers.IO) {
+        if (!jsonParser.isLoggedIn()) return@withContext CloudRelationPage()
+        val hostUin = encryptUin.ifBlank { jsonParser.extractEncryptUin() }
+        if (hostUin.isBlank()) return@withContext CloudRelationPage()
+        val safePage = page.coerceAtLeast(1)
+        val safeSize = size.coerceIn(10, 50)
+        try {
+            val payload = JSONObject().apply {
+                put("comm", jsonParser.buildCommJson(ct = 24, cv = 4747474))
+                put("rel", JSONObject().apply {
+                    put("module", "music.concern.RelationList")
+                    put("method", method)
+                    put("param", JSONObject().apply {
+                        put("HostUin", hostUin)
+                        put("From", (safePage - 1) * safeSize)
+                        put("Size", safeSize)
+                    })
+                })
+            }
+            val data = postMusicu(payload).optJSONObject("rel")?.optJSONObject("data")
+            parseRelationUsers(data)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("QQUserCloudProtocol", "$method 失败: ${e.message}")
+            CloudRelationPage()
+        }
+    }
+
+    internal fun parseRelationUsers(data: JSONObject?): CloudRelationPage {
+        if (data == null) return CloudRelationPage()
+        val total = data.optInt("Total", data.optInt("total", 0))
+        val hasMore = data.optBoolean("HasMore", data.optInt("HasMore", 0) == 1)
+        val arr = data.optJSONArray("List") ?: data.optJSONArray("list")
+            ?: return CloudRelationPage(total = total, hasMore = false)
+        val out = ArrayList<CloudRelationUser>(arr.length())
+        val seen = HashSet<String>(arr.length())
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val encUin = item.optString("EncUin", item.optString("encUin", "")).trim()
+            val mid = item.optString("MID", item.optString("mid", "")).trim()
+            val name = item.optString("Name", item.optString("name", "")).trim()
+            val key = encUin.ifBlank { mid }.ifBlank { name }
+            if (name.isEmpty() || !seen.add(key)) continue
+            val rawAvatar = item.optString("AvatarUrl", item.optString("avatarUrl", "")).trim()
+            val avatarUrl = if (rawAvatar.startsWith("http://")) {
+                "https://" + rawAvatar.removePrefix("http://")
+            } else rawAvatar
+            out += CloudRelationUser(
+                mid = mid,
+                encUin = encUin,
+                name = name,
+                desc = item.optString("Desc", item.optString("desc", "")).trim(),
+                avatarUrl = avatarUrl,
+                fanCount = item.optInt("FanNum", item.optInt("fanNum", 0)),
+                isFollow = item.optBoolean("IsFollow", item.optInt("IsFollow", 0) == 1),
+            )
+        }
+        return CloudRelationPage(
+            users = out,
+            total = maxOf(total, out.size),
+            hasMore = hasMore,
+        )
+    }
+
+    /** 好友听歌日榜（`music.activeCenter.FriendRankSvr.GetRank`）。 */
+    suspend fun fetchFriendListenRank(
+        offset: Int = 0,
+        limit: Int = 30,
+        lastUin: String = "",
+        rankno: Int = 0,
+    ): FriendListenRankSnapshot = withContext(Dispatchers.IO) {
+        if (!jsonParser.isLoggedIn()) return@withContext FriendListenRankSnapshot()
+        try {
+            val payload = JSONObject().apply {
+                put("comm", jsonParser.buildCommJson(ct = 24, cv = 4747474))
+                put("rank", JSONObject().apply {
+                    put("module", "music.activeCenter.FriendRankSvr")
+                    put("method", "GetRank")
+                    put("param", JSONObject().apply {
+                        put("rank_type", 1)
+                        put("offset", offset.coerceAtLeast(0))
+                        put("limit", limit.coerceIn(10, 50))
+                        put("last_uin", lastUin)
+                        put("rankno", rankno)
+                    })
+                })
+            }
+            val data = postMusicu(payload).optJSONObject("rank")?.optJSONObject("data")
+            parseFriendListenRank(data)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("QQUserCloudProtocol", "fetchFriendListenRank 失败: ${e.message}")
+            FriendListenRankSnapshot()
+        }
+    }
+
+    internal fun parseFriendListenRank(data: JSONObject?): FriendListenRankSnapshot {
+        if (data == null) return FriendListenRankSnapshot()
+        val arr = data.optJSONArray("ranks")
+        val entries = ArrayList<FriendListenRankEntry>(arr?.length() ?: 0)
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val uin = item.optString("uin", "").trim()
+                val nick = item.optString("nick", "").trim()
+                if (uin.isEmpty() && nick.isEmpty()) continue
+                val rawPic = item.optString("pic", "").trim()
+                val pic = if (rawPic.startsWith("http://")) {
+                    "https://" + rawPic.removePrefix("http://")
+                } else rawPic
+                val spInfo = item.optJSONObject("spInfo")
+                val levelName = spInfo?.optString("name", "").orEmpty().trim()
+                    .ifBlank {
+                        val lv = spInfo?.optInt("level", -1) ?: -1
+                        if (lv >= 0) "S$lv" else ""
+                    }
+                entries += FriendListenRankEntry(
+                    uin = uin,
+                    nickname = nick.ifBlank { uin },
+                    avatarUrl = pic,
+                    playSeconds = item.optInt("play_time", 0).coerceAtLeast(0),
+                    likeCount = item.optInt("like_num", 0).coerceAtLeast(0),
+                    isLiked = item.optInt("like_status", 0) == 1,
+                    rankNo = item.optInt("no", i + 1),
+                    levelName = levelName,
+                )
+            }
+        }
+        return FriendListenRankSnapshot(
+            entries = entries,
+            myRankNo = data.optInt("my_rank_no", 0),
+            myPlaySeconds = data.optInt("my_play_time", 0).coerceAtLeast(0),
+            myLikeCount = data.optInt("my_like_num", 0).coerceAtLeast(0),
+            hasMore = data.optInt("has_more", 0) == 1,
+            rankBatchNo = data.optInt("rankno", 0),
+        )
+    }
+
+    /** 好友听歌榜点赞 / 取消点赞（`music.activeCenter.FriendRankSvr.Like`）。 */
+    suspend fun likeFriendRank(uin: String, cancel: Boolean): Boolean = withContext(Dispatchers.IO) {
+        if (!jsonParser.isLoggedIn() || uin.isBlank()) return@withContext false
+        try {
+            val payload = JSONObject().apply {
+                put("comm", jsonParser.buildCommJson(ct = 24, cv = 4747474))
+                put("req_0", JSONObject().apply {
+                    put("module", "music.activeCenter.FriendRankSvr")
+                    put("method", "Like")
+                    put("param", JSONObject().apply {
+                        put("rank_type", 1)
+                        put("uin", uin)
+                        put("cancel", if (cancel) 1 else 0)
+                    })
+                })
+            }
+            val req0 = postMusicu(payload, tier = MusicuClient.TimeoutTier.WRITE).optJSONObject("req_0")
+            req0?.optInt("code", -1) == 0
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("QQUserCloudProtocol", "likeFriendRank 失败: ${e.message}")
+            false
+        }
+    }
+
+    /** 音响力成长任务列表（`music.activeCenter.ActTaskNewSvr.GetTaskModules`）。 */
+    suspend fun fetchSoundPowerTasks(
+        actId: String = "1nsAQf",
+        taskModuleIds: List<String> = listOf("Z1jtHy7"),
+    ): List<SoundPowerTaskItem> = withContext(Dispatchers.IO) {
+        if (!jsonParser.isLoggedIn()) return@withContext emptyList()
+        try {
+            val payload = JSONObject().apply {
+                put("comm", jsonParser.buildCommJson(ct = 24, cv = 4747474))
+                put("tasks", JSONObject().apply {
+                    put("module", "music.activeCenter.ActTaskNewSvr")
+                    put("method", "GetTaskModules")
+                    put("param", JSONObject().apply {
+                        put("actID", actId)
+                        put("taskModuleIDs", JSONArray().apply { taskModuleIds.forEach { put(it) } })
+                    })
+                })
+            }
+            val data = postMusicu(payload).optJSONObject("tasks")?.optJSONObject("data")
+            parseSoundPowerTasks(data)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("QQUserCloudProtocol", "fetchSoundPowerTasks 失败: ${e.message}")
+            emptyList()
+        }
+    }
+
+    internal fun parseSoundPowerTasks(data: JSONObject?): List<SoundPowerTaskItem> {
+        if (data == null) return emptyList()
+        val modules = data.optJSONArray("taskModules")
+            ?: data.optJSONArray("modules")
+            ?: return emptyList()
+        val out = ArrayList<SoundPowerTaskItem>()
+        val seen = HashSet<String>()
+        for (i in 0 until modules.length()) {
+            val mod = modules.optJSONObject(i) ?: continue
+            val taskArr = mod.optJSONArray("tasks")
+                ?: mod.optJSONArray("taskList")
+                ?: mod.optJSONArray("items")
+                ?: continue
+            for (j in 0 until taskArr.length()) {
+                val t = taskArr.optJSONObject(j) ?: continue
+                val title = t.optString("taskName", "")
+                    .ifBlank { t.optString("title", "") }
+                    .ifBlank { t.optString("name", "") }
+                    .trim()
+                if (title.isEmpty()) continue
+                val id = t.optString("taskID", "")
+                    .ifBlank { t.optString("taskId", "") }
+                    .ifBlank { t.optString("id", "") }
+                    .ifBlank { "${i}_${j}_$title" }
+                if (!seen.add(id)) continue
+                val subtitle = t.optString("taskDesc", "")
+                    .ifBlank { t.optString("desc", "") }
+                    .ifBlank { t.optString("subTitle", "") }
+                    .trim()
+                val reward = t.optString("rewardDesc", "")
+                    .ifBlank { t.optString("awardText", "") }
+                    .ifBlank { t.optString("reward", "") }
+                    .trim()
+                val cur = t.optInt("finishNum", t.optInt("curProgress", t.optInt("progress", 0))).coerceAtLeast(0)
+                val target = t.optInt("totalNum", t.optInt("maxProgress", t.optInt("target", 0))).coerceAtLeast(0)
+                val statusVal = t.optInt("status", -1)
+                val completed = t.optBoolean("isFinished", false) ||
+                    t.optInt("isFinished", 0) == 1 ||
+                    statusVal in setOf(2, 3) ||
+                    (target > 0 && cur >= target)
+                out += SoundPowerTaskItem(
+                    id = id,
+                    title = title,
+                    subtitle = subtitle,
+                    rewardText = reward,
+                    currentCount = cur,
+                    targetCount = target,
+                    completed = completed,
+                )
+            }
+        }
+        return out
+    }
+
+    /** QQ 音乐私信与音乐人消息会话列表（Android 通道 `music.privateMsg.PrivateMsgRead.GetSessionList`）。 */
+    suspend fun fetchPrivateMessageSessions(size: Int = 30): List<PrivateMessageSessionSummary> =
+        withContext(Dispatchers.IO) {
+            if (!jsonParser.isLoggedIn()) return@withContext emptyList()
+            try {
+                val payload = JSONObject().apply {
+                    put("comm", jsonParser.buildAndroidCommJson())
+                    put("pm", JSONObject().apply {
+                        put("module", "music.privateMsg.PrivateMsgRead")
+                        put("method", "GetSessionList")
+                        put("param", JSONObject().apply {
+                            put("last_id", "")
+                            put("order", 1)
+                            put("size", size.coerceIn(10, 50))
+                            put("last_time", 0)
+                            put("from", 0)
+                            put("FansFlag", 1)
+                        })
+                    })
+                }
+                val data = postMusicu(payload).optJSONObject("pm")?.optJSONObject("data")
+                parsePrivateMessageSessions(data)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("QQUserCloudProtocol", "fetchPrivateMessageSessions 失败: ${e.message}")
+                emptyList()
+            }
+        }
+
+    internal fun parsePrivateMessageSessions(data: JSONObject?): List<PrivateMessageSessionSummary> {
+        if (data == null) return emptyList()
+        val arr = data.optJSONArray("sessions") ?: return emptyList()
+        val out = ArrayList<PrivateMessageSessionSummary>(arr.length())
+        val seen = HashSet<String>(arr.length())
+        for (i in 0 until arr.length()) {
+            val s = arr.optJSONObject(i) ?: continue
+            val sessionId = s.optString("session_id", "").trim()
+            val user = s.optJSONObject("user")
+            val userId = user?.optString("uin", "").orEmpty().trim()
+            val encUin = user?.optString("encrypt_uin", "").orEmpty().trim()
+            val nick = user?.optString("nick", "").orEmpty().trim()
+            val key = sessionId.ifBlank { userId }.ifBlank { encUin }
+            if (key.isEmpty() || !seen.add(key)) continue
+            val rawAvatar = user?.optString("avatar", "").orEmpty().trim()
+            val avatar = if (rawAvatar.startsWith("http://")) "https://" + rawAvatar.removePrefix("http://") else rawAvatar
+            val newMsg = s.optJSONObject("new_msg")
+            val meta = newMsg?.optJSONObject("meta_data")
+            val preview = meta?.optString("content", "").orEmpty().trim()
+                .ifBlank { meta?.optString("title", "").orEmpty().trim() }
+                .ifBlank { newMsg?.optString("tips", "").orEmpty().trim() }
+            val identity = user?.optInt("identity", -1) ?: -1
+            val isMusician = identity > 0 || user?.optString("identity_pic", "").orEmpty().isNotBlank()
+            out += PrivateMessageSessionSummary(
+                sessionId = sessionId,
+                userId = userId,
+                encryptUin = encUin,
+                nickname = nick.ifBlank { "QQ 音乐用户" },
+                avatarUrl = avatar,
+                previewText = preview,
+                unreadCount = s.optInt("new_msg_cnt", 0).coerceAtLeast(0),
+                timestampSec = s.optLong("sort_time", newMsg?.optLong("time", 0L) ?: 0L),
+                isMusician = isMusician,
+            )
+        }
+        return out
+    }
+
+    /** 拉取单个私信会话内的消息记录（Android 通道 `music.privateMsg.PrivateMsgRead.GetMessage`）。 */
+    suspend fun fetchPrivateMessages(
+        sessionId: String,
+        userId: String = "",
+        size: Int = 40,
+    ): List<PrivateMessageItem> = withContext(Dispatchers.IO) {
+        if (!jsonParser.isLoggedIn() || (sessionId.isBlank() && userId.isBlank())) return@withContext emptyList()
+        try {
+            val param = JSONObject().apply {
+                put("order", 1)
+                put("size", size.coerceIn(10, 60))
+                put("flag", 0)
+                if (sessionId.isNotBlank()) put("session_id", sessionId)
+                if (userId.isNotBlank()) put("user_id", userId)
+            }
+            val payload = JSONObject().apply {
+                put("comm", jsonParser.buildAndroidCommJson())
+                put("pm", JSONObject().apply {
+                    put("module", "music.privateMsg.PrivateMsgRead")
+                    put("method", "GetMessage")
+                    put("param", param)
+                })
+            }
+            val data = postMusicu(payload).optJSONObject("pm")?.optJSONObject("data")
+            parsePrivateMessages(data, selfUin = jsonParser.extractUin())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("QQUserCloudProtocol", "fetchPrivateMessages 失败: ${e.message}")
+            emptyList()
+        }
+    }
+
+    internal fun parsePrivateMessages(
+        data: JSONObject?,
+        selfUin: String = "",
+    ): List<PrivateMessageItem> {
+        if (data == null) return emptyList()
+        val arr = data.optJSONArray("messages") ?: return emptyList()
+        val out = ArrayList<PrivateMessageItem>(arr.length())
+        for (i in 0 until arr.length()) {
+            val m = arr.optJSONObject(i) ?: continue
+            val id = m.optString("id", "").trim().ifBlank { "msg_$i" }
+            val fromUser = m.optJSONObject("from_user")
+            val senderUin = fromUser?.optString("uin", "").orEmpty().trim()
+            val senderName = fromUser?.optString("nick", "").orEmpty().trim()
+            val rawAvatar = fromUser?.optString("avatar", "").orEmpty().trim()
+            val avatar = if (rawAvatar.startsWith("http://")) "https://" + rawAvatar.removePrefix("http://") else rawAvatar
+            val meta = m.optJSONObject("meta_data")
+            val title = meta?.optString("title", "").orEmpty().trim()
+            val content = meta?.optString("content", "").orEmpty().trim()
+                .ifBlank { m.optString("tips", "").trim() }
+            if (title.isEmpty() && content.isEmpty()) continue
+            val rawPic = meta?.optString("pic", "").orEmpty().trim()
+            val pic = if (rawPic.startsWith("http://")) "https://" + rawPic.removePrefix("http://") else rawPic
+            out += PrivateMessageItem(
+                id = id,
+                senderName = senderName,
+                senderAvatar = avatar,
+                isSelf = selfUin.isNotBlank() && senderUin == selfUin,
+                title = title,
+                content = content,
+                coverUrl = pic,
+                timestampSec = m.optLong("time", m.optLong("sort_time", 0L)),
+                msgType = m.optInt("msg_type", 0),
+                showType = m.optInt("show_type", 0),
+                sequence = m.optLong("sequence", 0L),
+            )
+        }
+        return out.sortedWith(compareBy<PrivateMessageItem> { it.timestampSec }.thenBy { it.sequence })
+    }
+
+    /** 发送一条文本私信（Android 通道 `music.privateMsg.PrivateMsgWrite.SendMessageAsync`）。 */
+    suspend fun sendPrivateMessage(
+        sessionId: String,
+        userId: String,
+        content: String,
+        lastId: String = "",
+        lastMsgSeq: Long = 0L,
+    ): PrivateMessageSendResult = withContext(Dispatchers.IO) {
+        val trimmed = content.trim()
+        if (!jsonParser.isLoggedIn() || trimmed.isEmpty() || (sessionId.isBlank() && userId.isBlank())) {
+            return@withContext PrivateMessageSendResult(success = false)
+        }
+        try {
+            val clientKey = "im_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}"
+            val param = JSONObject().apply {
+                put("user_id", userId)
+                // QQ 音乐私信纯文本 msg_type=0；msg_type=1 会触发服务端模板「你收藏了他在听的《》」
+                put("msg_type", 0)
+                put("last_msg_seq", lastMsgSeq)
+                put("entrance", 0)
+                put("client_key", clientKey)
+                put("super_msg_flag", 0)
+                put("user_input", trimmed)
+                put("meta_data", JSONObject().apply {
+                    put("content", trimmed)
+                })
+                if (sessionId.isNotBlank()) put("session_id", sessionId)
+                if (lastId.isNotBlank()) put("last_id", lastId)
+            }
+            val payload = JSONObject().apply {
+                put("comm", jsonParser.buildAndroidCommJson())
+                put("req_0", JSONObject().apply {
+                    put("module", "music.privateMsg.PrivateMsgWrite")
+                    put("method", "SendMessageAsync")
+                    put("param", param)
+                })
+            }
+            val reqObj = postMusicu(payload, tier = MusicuClient.TimeoutTier.WRITE).optJSONObject("req_0")
+            val code = reqObj?.optInt("code", -1) ?: -1
+            val data = reqObj?.optJSONObject("data")
+            parseSendPrivateMessageResult(
+                data = data,
+                code = code,
+                selfUin = jsonParser.extractUin(),
+                fallbackContent = trimmed,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("QQUserCloudProtocol", "sendPrivateMessage 失败: ${e.message}")
+            PrivateMessageSendResult(success = false)
+        }
+    }
+
+    internal fun parseSendPrivateMessageResult(
+        data: JSONObject?,
+        code: Int,
+        selfUin: String = "",
+        fallbackContent: String = "",
+    ): PrivateMessageSendResult {
+        val tip = data?.optString("tips", "").orEmpty().trim()
+            .ifBlank { data?.optString("msg", "").orEmpty().trim() }
+        val reason = data?.optInt("reason", 0) ?: 0
+        val parsedList = parsePrivateMessages(data, selfUin = selfUin)
+        val firstMsg = parsedList.lastOrNull()?.let { item ->
+            if (item.isSelf) item else item.copy(isSelf = true)
+        }
+        val ok = code == 0 && reason == 0
+        if (!ok) {
+            return PrivateMessageSendResult(success = false, tip = tip)
+        }
+        val effectiveMsg = firstMsg ?: fallbackContent.takeIf { it.isNotBlank() }?.let { text ->
+            PrivateMessageItem(
+                id = "local_${System.currentTimeMillis()}",
+                senderName = "",
+                isSelf = true,
+                content = text,
+                timestampSec = System.currentTimeMillis() / 1000L,
+                msgType = 0,
+                sequence = data?.optLong("end_msg_seq", 0L) ?: 0L,
+            )
+        }
+        return PrivateMessageSendResult(success = true, sentMessage = effectiveMsg, tip = tip)
+    }
+
+    /** 将全部私信设为已读（`music.privateMsg.PrivateMsgWrite.SetAllMsgMardRead`）。 */
+    suspend fun markAllPrivateMessagesRead(encryptUin: String): Boolean = withContext(Dispatchers.IO) {
+        if (!jsonParser.isLoggedIn()) return@withContext false
+        val enc = encryptUin.ifBlank { jsonParser.extractEncryptUin() }
+        if (enc.isBlank()) return@withContext false
+        try {
+            val payload = JSONObject().apply {
+                put("comm", jsonParser.buildAndroidCommJson())
+                put("req_0", JSONObject().apply {
+                    put("module", "music.privateMsg.PrivateMsgWrite")
+                    put("method", "SetAllMsgMardRead")
+                    put("param", JSONObject().apply {
+                        put("CmdFlag", 1)
+                        put("EncryptUin", enc)
+                    })
+                })
+            }
+            postMusicu(payload, tier = MusicuClient.TimeoutTier.WRITE)
+                .optJSONObject("req_0")
+                ?.optInt("code", -1) == 0
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("QQUserCloudProtocol", "markAllPrivateMessagesRead 失败: ${e.message}")
             false
         }
     }

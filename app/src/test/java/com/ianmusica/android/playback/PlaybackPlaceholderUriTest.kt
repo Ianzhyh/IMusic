@@ -63,4 +63,16 @@ class PlaybackPlaceholderUriTest {
         assertEquals(songmid, resolver.extractSongmid(uri))
         assertEquals(mediaMid, resolver.extractMediaMid(uri))
     }
+
+    @Test
+    fun `重载版本和手动目标出现在占位URI中且不改变曲目ID`() {
+        val uri = PlaybackConstants.buildPlaceholderUri("s1", "mid1", streamRevision = 7L, maxQuality = com.ianmusica.android.domain.AudioQuality.LOSSLESS)
+        assertTrue(resolver.isPlaceholderUri(uri))
+        assertEquals("s1", resolver.extractSongmid(uri))
+        assertEquals("mid1", resolver.extractMediaMid(uri))
+        assertEquals(7L, resolver.extractStreamRevision(uri))
+        assertEquals(com.ianmusica.android.domain.AudioQuality.LOSSLESS, resolver.extractMaxQualityOverride(uri))
+        // 缓存键仍只取songmid/mediaMid，streamRevision不能混入缓存键。
+        assertEquals("s1", resolver.extractSongmid("ianmusic://songmid/s1?streamRevision=7&maxQuality=lossless"))
+    }
 }

@@ -375,6 +375,9 @@ private fun SyllableLayout.prepareLongTone(phoneticInset: Float): PreparedLongTo
         return (earliest + (latest - earliest) * ratio).toLong()
     }
 
+    val textCellOffsetX = if (phoneticLayoutResult != null) {
+        ((width - textLayoutResult.size.width.toFloat()) * 0.5f).coerceAtLeast(0f)
+    } else 0f
     val glyphs = syllable.content.indices.mapNotNull { index ->
         val layout = charLayouts?.getOrNull(index) ?: return@mapNotNull null
         val box = charOriginalBounds?.getOrNull(index) ?: return@mapNotNull null
@@ -382,16 +385,17 @@ private fun SyllableLayout.prepareLongTone(phoneticInset: Float): PreparedLongTo
         PreparedLyricGlyph(
             layout = layout,
             startMs = startAt((charOffsetInWord + index).toFloat()),
-            x = position.x + (box.left + centeredX),
+            x = position.x + textCellOffsetX + (box.left + centeredX),
             rowY = position.y,
             glyphY = box.top,
         )
     }
     val phonetic = phoneticLayoutResult?.let { layout ->
+        val phoneticCenterX = ((width - layout.size.width.toFloat()) * 0.5f).coerceAtLeast(0f)
         PreparedLyricGlyph(
             layout = layout,
             startMs = startAt(charOffsetInWord + (syllable.content.length - 1) / 2f),
-            x = position.x,
+            x = position.x + phoneticCenterX,
             rowY = position.y,
             glyphY = -layout.size.height.toFloat() + phoneticInset,
         )
@@ -421,7 +425,7 @@ private fun DrawScope.drawPreparedLyricsLine(
     glowEnabled: Boolean = true,
     liftEnabled: Boolean = true,
 ) {
-    val phoneticDrawColor = color.copy(alpha = 0.40f)
+    val phoneticDrawColor = color.copy(alpha = 0.62f)
     val longToneGlowMaxPx = MaxGlowBlurPx.toFloat()
     val activeSyllableGlowMaxPx = 4f
     val activePulseLiftPx = 0.4.dp.toPx()
@@ -472,17 +476,25 @@ private fun DrawScope.drawPreparedLyricsLine(
                         ) - activePulseLiftPx * vocalPulse
                     } else 0f
                     val position = layout.position.copy(y = layout.position.y + lift)
+                    val phoneticResult = if (showPhonetic) layout.phoneticLayoutResult else null
+                    val textOffsetX = if (phoneticResult != null) {
+                        ((layout.width - layout.textLayoutResult.size.width.toFloat()) * 0.5f).coerceAtLeast(0f)
+                    } else 0f
                     val syllableShadow = if (glowEnabled && !unstarted && isFocused && isCurrentlySung) {
                         glowShadow(activeSyllableGlowColor, activeSyllableGlowMaxPx * vocalPulse)
                     } else {
                         Shadow.None
                     }
-                    drawText(layout.textLayoutResult, color = rowColor, topLeft = position, shadow = syllableShadow)
-                    if (showPhonetic) {
-                        layout.phoneticLayoutResult?.let { phonetic ->
-                            val y = position.y - phonetic.size.height + phoneticInset
-                            drawText(phonetic, color = rowPhoneticColor, topLeft = Offset(position.x, y))
-                        }
+                    drawText(
+                        layout.textLayoutResult,
+                        color = rowColor,
+                        topLeft = Offset(position.x + textOffsetX, position.y),
+                        shadow = syllableShadow,
+                    )
+                    if (phoneticResult != null) {
+                        val phoneticOffsetX = ((layout.width - phoneticResult.size.width.toFloat()) * 0.5f).coerceAtLeast(0f)
+                        val y = position.y - phoneticResult.size.height + phoneticInset
+                        drawText(phoneticResult, color = rowPhoneticColor, topLeft = Offset(position.x + phoneticOffsetX, y))
                     }
                 }
             }
@@ -682,7 +694,7 @@ internal fun PlayerKaraokeLineText(
             }
 
             val initialLayouts = remember(
-                precalculatedLayouts, processedSyllables, textMeasurer, textStyle, phoneticTextStyle, spaceWidth,
+                precalculatedLayouts, processedSyllables, textMeasurer, textStyle, phoneticTextStyle, spaceWidth, showPhonetic,
             ) {
                 precalculatedLayouts ?: measureSyllablesAndDetermineAnimation(
                     syllables = processedSyllables,
@@ -691,6 +703,7 @@ internal fun PlayerKaraokeLineText(
                     phoneticStyle = phoneticTextStyle,
                     isAccompanimentLine = line is KaraokeLine.AccompanimentKaraokeLine,
                     spaceWidth = spaceWidth,
+                    showPhonetic = showPhonetic,
                 )
             }
 
@@ -727,7 +740,7 @@ internal fun PlayerKaraokeLineText(
                 )
             }
 
-            val phoneticInset = with(density) { 4.dp.toPx() }
+            val phoneticInset = (phoneticHeight * 0.14f).coerceAtMost(with(density) { 3.dp.toPx() })
             val liftPx = SyllableLiftPx
             val minFadeWidthPx = with(density) { 36.dp.toPx() }
             val preparedRows = remember(rowRenderData, phoneticInset, longToneEnabled, liftPx, minFadeWidthPx) {
@@ -741,7 +754,7 @@ internal fun PlayerKaraokeLineText(
             val totalHeight = remember(wrappedLines, lineHeight, hasPhonetics, phoneticHeight) {
                 var height = lineHeight * wrappedLines.size
                 if (hasPhonetics) {
-                    height += phoneticHeight * wrappedLines.size
+                    height += (phoneticHeight * 0.96f) * wrappedLines.size
                 }
                 height
             }
@@ -779,7 +792,7 @@ internal fun PlayerKaraokeLineText(
                 Text(
                     text = phonetic,
                     style = phoneticTextStyle,
-                    color = activeColor.copy(alpha = 0.6f),
+                    color = activeColor.copy(alpha = 0.44f),
                     textAlign = translationTextAlign,
                 )
             }

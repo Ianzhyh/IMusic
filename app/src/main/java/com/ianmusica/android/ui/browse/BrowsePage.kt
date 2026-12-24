@@ -56,6 +56,8 @@ import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.ianmusica.android.R
+import com.ianmusica.android.domain.AlbumPreview
+import com.ianmusica.android.domain.ArtistPreview
 import com.ianmusica.android.domain.DiscoverCategory
 import com.ianmusica.android.domain.PlaylistPreview
 import com.ianmusica.android.domain.Song
@@ -140,6 +142,13 @@ fun BrowsePage(
     onPlayAll: (List<Song>, Int) -> Unit,
     playlists: List<PlaylistPreview>,
     toplists: List<ToplistPreview>,
+    newAlbums: List<AlbumPreview> = emptyList(),
+    hotSingers: List<ArtistPreview> = emptyList(),
+    onArtistClick: (ArtistPreview) -> Unit = {},
+    onAlbumClick: (AlbumPreview) -> Unit = {},
+    onOpenSingerPlaza: () -> Unit = {},
+    onOpenAllToplists: (() -> Unit)? = null,
+    onOpenNewReleases: (() -> Unit)? = null,
     onCategorySearch: (String, Int?) -> Unit,
     onClearCategorySearch: () -> Unit,
     categorySearchState: CategorySearchState,
@@ -421,6 +430,7 @@ fun BrowsePage(
                                 song = song,
                                 index = index,
                                 showDivider = index < displayed.lastIndex,
+                                swipeEnabled = true,
                                 onClick = { onPlayAll(displayed, index) },
                             )
                         }
@@ -443,16 +453,111 @@ fun BrowsePage(
                 }
             }
 
-            // ── 排行榜横向画廊 ──
+            // ── 热门歌手横滑栏（直连 music.musichallSinger.SingerList.GetSingerListIndex）──
+            if (hotSingers.isNotEmpty()) {
+                item(key = "hot_singers_header", contentType = "section_header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = horizontalPadding),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.singer_plaza_hot_title),
+                            style = IosTypography.title2,
+                            color = colors.content,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .clip(Capsule())
+                                .clickable(role = Role.Button, onClick = onOpenSingerPlaza)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.singer_plaza_see_all),
+                                style = IosTypography.subheadline,
+                                color = colors.accent,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            SfIcon(
+                                systemName = "chevron.right",
+                                contentDescription = null,
+                                tint = colors.accent,
+                                size = 12.dp,
+                            )
+                        }
+                    }
+                }
+                item(key = "hot_singers_row", contentType = "hot_singers_row") {
+                    val singerRowState = rememberLazyListState()
+                    LazyRow(
+                        state = singerRowState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .glasmioHorizontalEdgeToEdge()
+                            .swipeBackExcluded(),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        contentPadding = glasmioHorizontalContentPadding(PaddingValues(horizontal = horizontalPadding)),
+                    ) {
+                        itemsIndexed(
+                            items = hotSingers.take(16),
+                            key = { idx, artist -> "bhs_${artist.id}_$idx" },
+                            contentType = { _, _ -> "hot_singer_card" },
+                        ) { _, artist ->
+                            SingerPlazaAvatarCard(
+                                artist = artist,
+                                onClick = { onArtistClick(artist) },
+                                modifier = Modifier.width(if (useTabletLayout) 96.dp else 82.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // ── 排行榜横向画廊（附「全部 >」打开 4 大分栏榜单抽屉）──
             if (toplists.isNotEmpty()) {
                 item(key = "toplists_header", contentType = "section_header") {
-                    Text(
-                        text = toplistsTitle,
-                        style = IosTypography.title2,
-                        color = colors.content,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = horizontalPadding),
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = horizontalPadding),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = toplistsTitle,
+                            style = IosTypography.title2,
+                            color = colors.content,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        if (onOpenAllToplists != null) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(Capsule())
+                                    .clickable(role = Role.Button, onClick = onOpenAllToplists)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.singer_plaza_see_all),
+                                    style = IosTypography.subheadline,
+                                    color = colors.accent,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                SfIcon(
+                                    systemName = "chevron.right",
+                                    contentDescription = null,
+                                    tint = colors.accent,
+                                    size = 12.dp,
+                                )
+                            }
+                        }
+                    }
                 }
                 item(key = "toplists_row", contentType = "toplist_row") {
                     val rowState = rememberLazyListState()
@@ -479,6 +584,74 @@ fun BrowsePage(
                                 staggerIndex = idx,
                                 size = if (useTabletLayout) 186.dp else 164.dp,
                                 onClick = { onToplistClick(toplist.id, toplist.title, toplist.coverUrl) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            // ── 新碟与新歌横滑预览（附「全部 >」打开 5 地区分栏抽屉）──
+            if (newAlbums.isNotEmpty()) {
+                item(key = "discover_new_releases_header", contentType = "section_header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = horizontalPadding),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.discover_new_releases_title),
+                            style = IosTypography.title2,
+                            color = colors.content,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        if (onOpenNewReleases != null) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(Capsule())
+                                    .clickable(role = Role.Button, onClick = onOpenNewReleases)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.singer_plaza_see_all),
+                                    style = IosTypography.subheadline,
+                                    color = colors.accent,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                SfIcon(
+                                    systemName = "chevron.right",
+                                    contentDescription = null,
+                                    tint = colors.accent,
+                                    size = 12.dp,
+                                )
+                            }
+                        }
+                    }
+                }
+                item(key = "discover_new_releases_row", contentType = "new_releases_row") {
+                    val albumRowState = rememberLazyListState()
+                    val cardWidth = if (useTabletLayout) 156.dp else 138.dp
+                    LazyRow(
+                        state = albumRowState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .glasmioHorizontalEdgeToEdge()
+                            .swipeBackExcluded(),
+                        horizontalArrangement = Arrangement.spacedBy(IanHomeCardSpacing),
+                        contentPadding = glasmioHorizontalContentPadding(PaddingValues(horizontal = horizontalPadding)),
+                    ) {
+                        itemsIndexed(
+                            items = newAlbums.take(12),
+                            key = { idx, alb -> "bna_${alb.id}_$idx" },
+                            contentType = { _, _ -> "new_album_card" },
+                        ) { _, album ->
+                            NewReleaseAlbumCard(
+                                album = album,
+                                onClick = { onAlbumClick(album) },
+                                modifier = Modifier.width(cardWidth),
                             )
                         }
                     }

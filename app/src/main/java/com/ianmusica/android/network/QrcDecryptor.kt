@@ -204,7 +204,7 @@ object QrcDecryptor {
             val buffer = ByteArray(4096)
             while (!inflater.finished()) {
                 val count = inflater.inflate(buffer)
-                if (count == 0 && inflater.needsInput()) break
+                if (count == 0 && (inflater.needsInput() || inflater.needsDictionary())) break
                 outputStream.write(buffer, 0, count)
             }
             return outputStream.toString("UTF-8")

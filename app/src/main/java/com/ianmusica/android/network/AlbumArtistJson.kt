@@ -2,6 +2,7 @@ package com.ianmusica.android.network
 
 import com.ianmusica.android.domain.AlbumDetail
 import com.ianmusica.android.domain.AlbumPreview
+import com.ianmusica.android.domain.ArtistRef
 import com.ianmusica.android.domain.Song
 import org.json.JSONArray
 import org.json.JSONObject
@@ -48,11 +49,17 @@ internal object AlbumArtistJson {
             item.optString("name").ifEmpty { item.optString("title") }
         }
         val singers = item.optJSONArray("singer")
-        val artist = joinSingerNames(singers)
+        val artistRefs = parseArtistRefs(singers)
+        val artist = if (artistRefs.isNotEmpty()) {
+            artistRefs.joinToString(" / ") { it.name }
+        } else {
+            joinSingerNames(singers)
+        }
         // 主歌手 mid（用于跳转歌手页）
-        val firstSingerMid = singers?.optJSONObject(0)?.let { s ->
-            s.optString("mid").ifEmpty { s.optString("id") }
-        }.orEmpty()
+        val firstSingerMid = artistRefs.firstOrNull { it.id.isNotBlank() }?.id
+            ?: singers?.optJSONObject(0)?.let { s ->
+                s.optString("mid").ifEmpty { s.optString("id") }
+            }.orEmpty()
 
         return Song(
             id = songmid,
@@ -63,8 +70,24 @@ internal object AlbumArtistJson {
             interval = item.optInt("interval", 0),
             albumUrlLarge = albumArtUrl(albummid, 800),
             artistId = firstSingerMid,
+            artists = artistRefs,
             albumId = albummid
         )
+    }
+
+    private fun parseArtistRefs(singers: JSONArray?): List<ArtistRef> {
+        if (singers == null || singers.length() == 0) return emptyList()
+        val out = ArrayList<ArtistRef>(singers.length())
+        val seen = HashSet<String>(singers.length())
+        for (i in 0 until singers.length()) {
+            val s = singers.optJSONObject(i) ?: continue
+            val n = s.optString("name").ifEmpty { s.optString("title") }.trim()
+            val mid = s.optString("mid").ifEmpty { s.optString("id") }.trim()
+            if (n.isEmpty()) continue
+            val key = mid.ifEmpty { n.lowercase() }
+            if (seen.add(key)) out += ArtistRef(id = mid, name = n)
+        }
+        return out
     }
 
     private fun joinSingerNames(singers: JSONArray?): String {

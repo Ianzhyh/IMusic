@@ -47,7 +47,11 @@ class NextTrackPreloader @Inject constructor(
 ) {
     companion object {
         private const val TAG = "NextTrackPreloader"
-        private const val PRELOAD_DEBOUNCE_MS = 400L
+        /** 稳定切歌 150ms 后启动预解析；切歌瞬间直接取消上一条，不再多等 400ms。 */
+        internal const val PRELOAD_DEBOUNCE_MS = 150L
+        /** 前台取流或切档窗口内等待让路，窗口结束后继续预解析下一首。 */
+        internal const val PRELOAD_LEAD_WAIT_MS = 1_800L
+        internal const val PRELOAD_LEAD_POLL_MS = 80L
         /** Wi-Fi 下预缓冲下一首前 1.5MB（约覆盖 320k 35 秒或无损 FLAC 12 秒，足以秒开）。 */
         private const val WIFI_HEAD_PREFETCH_BYTES = 1536L * 1024L
         private const val CACHE_FRAGMENT_SIZE_BYTES = 512L * 1024L
@@ -89,6 +93,13 @@ class NextTrackPreloader @Inject constructor(
         activeJob = scope.launch(Dispatchers.IO) {
             delay(PRELOAD_DEBOUNCE_MS)
             if (cancelFlag.get()) return@launch
+            // 前台正在起播/切档时先让路；当前曲目出链并稳定后，再继续预解析下一首，不放弃预热机会。
+            val leadDeadlineNs = System.nanoTime() + PRELOAD_LEAD_WAIT_MS * 1_000_000L
+            while (!streamUrlCacheRepository.claimPrefetchLead()) {
+                if (cancelFlag.get()) return@launch
+                if (System.nanoTime() >= leadDeadlineNs) return@launch
+                delay(PRELOAD_LEAD_POLL_MS)
+            }
             try {
                 // 1. 全网预解析下一首流地址（不覆盖当前播放曲目的音质铭牌）
                 val resolvedUrl = streamUrlCacheRepository.prefetchStreamUrl(songmid, mediaMid)
@@ -115,6 +126,11 @@ class NextTrackPreloader @Inject constructor(
         activeCancelFlag = null
         activeJob?.cancel()
         activeJob = null
+    }
+
+    /** 实际进入播放缓冲时让出带宽：取消预取，未完成的共享取流仍可继续为当前曲目服务。 */
+    fun yieldForForegroundPlayback() {
+        cancel()
     }
 
     private suspend fun preloadHeadBytes(

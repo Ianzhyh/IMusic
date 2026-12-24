@@ -32,6 +32,7 @@ fun PlaylistDetailPage(
     onSongClick: (PlaylistItem) -> Unit,
     onPlayAll: (List<PlaylistItem>, Int) -> Unit,
     onBack: () -> Unit,
+    fullBleedImmersive: Boolean = false,
     bottomPadding: Dp = 0.dp,
     modifier: Modifier = Modifier,
     onRemoveSongs: (List<String>) -> Unit = {},
@@ -84,6 +85,10 @@ fun PlaylistDetailPage(
         onRemoveSelected = onRemoveSongs,
         onRemoveSong = { song -> onRemoveSongs(listOf(song.id)) },
         showTrackIndex = true,
+        fullBleedImmersive = fullBleedImmersive,
+        onReorderTracks = if (playlistName != "Favorites" && playlistName != "Recent" && songs.size > 1) {
+            { reordered -> libraryViewModel.reorderLocalPlaylist(playlistId, reordered) }
+        } else null,
         emptyMessage = stringResource(R.string.playlist_empty_hint),
         contentPadding = PaddingValues(bottom = bottomPadding),
         modifier = modifier,

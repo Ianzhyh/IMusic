@@ -63,11 +63,19 @@ class AppUpdateViewModel @Inject constructor(
      *
      * @param silent 启动时的静默检查：没有新版本 / 失败都不改状态，只有发现新版才弹窗。
      */
+    private var checkJob: Job? = null
+
     fun check(silent: Boolean = false) {
-        viewModelScope.launch {
+        if (_state.value is UpdateUiState.Downloading || _state.value is UpdateUiState.ReadyToInstall) return
+        checkJob?.cancel()
+        checkJob = viewModelScope.launch {
             if (!silent) _state.value = UpdateUiState.Checking
             when (val result = repository.checkForUpdate()) {
-                is UpdateCheckResult.Available -> _state.value = UpdateUiState.Available(result.manifest)
+                is UpdateCheckResult.Available -> {
+                    if (_state.value !is UpdateUiState.Downloading && _state.value !is UpdateUiState.ReadyToInstall) {
+                        _state.value = UpdateUiState.Available(result.manifest)
+                    }
+                }
                 is UpdateCheckResult.UpToDate -> if (!silent) _state.value = UpdateUiState.UpToDate
                 is UpdateCheckResult.Failed -> if (!silent) _state.value = UpdateUiState.Error(result.message)
             }
@@ -77,29 +85,34 @@ class AppUpdateViewModel @Inject constructor(
     /** 开始下载。 */
     fun download(manifest: UpdateManifest) {
         downloadJob?.cancel()
-        downloadJob = viewModelScope.launch {
+        var currentJob: Job? = null
+        currentJob = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             _state.value = UpdateUiState.Downloading(manifest, 0L, manifest.size)
-            runCatching {
-                repository.downloadApk(manifest) { downloaded, total ->
-                    _state.update { current ->
-                        if (current is UpdateUiState.Downloading) {
-                            current.copy(downloaded = downloaded, total = total)
-                        } else {
-                            current
+            try {
+                val apk = repository.downloadApk(manifest) { downloaded, total ->
+                    if (downloadJob === currentJob) {
+                        _state.update { current ->
+                            if (current is UpdateUiState.Downloading) {
+                                current.copy(downloaded = downloaded, total = total)
+                            } else {
+                                current
+                            }
                         }
                     }
                 }
-            }.onSuccess { apk ->
-                _state.value = UpdateUiState.ReadyToInstall(manifest, apk)
-            }.onFailure { error ->
-                // 主动取消不算失败，回到可确认状态
-                if (error is kotlinx.coroutines.CancellationException) {
-                    _state.value = UpdateUiState.Available(manifest)
-                    throw error
+                if (downloadJob === currentJob) {
+                    _state.value = UpdateUiState.ReadyToInstall(manifest, apk)
                 }
-                _state.value = UpdateUiState.Error(error.message ?: "下载失败")
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (downloadJob === currentJob) {
+                    _state.value = UpdateUiState.Error(error.message ?: "下载失败")
+                }
             }
         }
+        downloadJob = currentJob
+        currentJob.start()
     }
 
     /** 取消下载。 */

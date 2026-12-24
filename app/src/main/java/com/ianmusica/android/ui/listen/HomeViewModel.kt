@@ -8,6 +8,8 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import com.ianmusica.android.domain.PlaylistRepository
 import com.ianmusica.android.domain.SearchRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -15,12 +17,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 import com.ianmusica.android.domain.*
 
@@ -37,6 +40,8 @@ sealed interface HomeUiState {
         /** 真实 QQ 音乐首页推荐流卡片（Android 通道 RecommendFeed 下发的场景/精选歌单卡）。 */
         val heroFeedCards: List<HomeFeedCard> = emptyList(),
         val toplists: List<ToplistPreview> = emptyList(),
+        /** 完整分组排行榜（巅峰榜 / 地区榜 / 特色榜 / 全球榜）。 */
+        val toplistGroups: List<ToplistGroup> = emptyList(),
         /** 纯华语新歌（`type=1 内地` + `type=6 港台` 并行聚合，最多 30 首，绝不混入英文歌）。 */
         val newSongsCn: List<Song> = emptyList(),
         /** 懂你的新歌（在纯华语新歌中按用户红心/常听歌手加权前置排序）。 */
@@ -95,6 +100,71 @@ class HomeViewModel @Inject constructor(
     private val _categorySearchState = MutableStateFlow<CategorySearchState>(CategorySearchState.Idle)
     val categorySearchState: StateFlow<CategorySearchState> = _categorySearchState.asStateFlow()
 
+    /** 发现页「新碟与新歌」地区分栏状态（0=新碟 / 1=新歌；region: 0=内地, 1=港台, 2=欧美, 3=韩国, 4=日本）。 */
+    @Immutable
+    data class NewReleasesUiState(
+        val tab: Int = 0,
+        val regionIndex: Int = 0,
+        val albums: List<AlbumPreview> = emptyList(),
+        val songs: List<Song> = emptyList(),
+        val loading: Boolean = false,
+    )
+
+    private val _newReleasesState = MutableStateFlow(NewReleasesUiState())
+    val newReleasesState: StateFlow<NewReleasesUiState> = _newReleasesState.asStateFlow()
+    private val newAlbumsCache = mutableMapOf<Int, List<AlbumPreview>>()
+    private val newSongsCache = mutableMapOf<Int, List<Song>>()
+    private var newReleasesJob: Job? = null
+
+    fun loadNewReleases(
+        tab: Int = _newReleasesState.value.tab,
+        regionIndex: Int = _newReleasesState.value.regionIndex,
+        force: Boolean = false,
+    ) {
+        val safeRegion = regionIndex.coerceIn(0, 4)
+        val albumArea = safeRegion + 1 // 1=内地 2=港台 3=欧美 4=韩国 5=日本
+        val songType = when (safeRegion) {
+            0 -> 1 // 内地
+            1 -> 6 // 港台
+            2 -> 2 // 欧美
+            3 -> 4 // 韩国
+            else -> 3 // 日本
+        }
+        val cachedAlbums = newAlbumsCache[safeRegion]
+        val cachedSongs = newSongsCache[safeRegion]
+        val needFetch = force || (tab == 0 && cachedAlbums == null) || (tab == 1 && cachedSongs == null)
+        _newReleasesState.value = NewReleasesUiState(
+            tab = tab,
+            regionIndex = safeRegion,
+            albums = cachedAlbums.orEmpty(),
+            songs = cachedSongs.orEmpty(),
+            loading = needFetch,
+        )
+        if (!needFetch) return
+        newReleasesJob?.cancel()
+        newReleasesJob = viewModelScope.launch {
+            if (tab == 0) {
+                val list = safeSource("区域新碟($albumArea)") {
+                    playlistProtocol.getRealNewAlbumsByArea(area = albumArea, limit = 30)
+                }
+                if (list.isNotEmpty()) newAlbumsCache[safeRegion] = list
+                val latest = _newReleasesState.value
+                if (latest.tab == 0 && latest.regionIndex == safeRegion) {
+                    _newReleasesState.value = latest.copy(albums = list, loading = false)
+                }
+            } else {
+                val list = safeSource("区域新歌($songType)") {
+                    playlistProtocol.getRealNewSongs(type = songType)
+                }
+                if (list.isNotEmpty()) newSongsCache[safeRegion] = list
+                val latest = _newReleasesState.value
+                if (latest.tab == 1 && latest.regionIndex == safeRegion) {
+                    _newReleasesState.value = latest.copy(songs = list, loading = false)
+                }
+            }
+        }
+    }
+
     // ---- 首页可编辑布局 ----
 
     /**
@@ -107,30 +177,16 @@ class HomeViewModel @Inject constructor(
     private val _editMode = MutableStateFlow(false)
     val editMode: StateFlow<Boolean> = _editMode.asStateFlow()
 
-    init {
-        viewModelScope.launch {
-            appPreferences.homeLayoutFlow.collect { stored ->
-                // 读到过磁盘值之后才允许 mutate 写回（见 layoutLoaded）
-                layoutLoaded = true
-                // 有本地改动还没落盘时忽略回流值。
-                // 否则连点 ↑/↓ 时：save#1 先落盘并回流，会把已经显示 save#2 结果的界面
-                // 短暂拽回 save#1 的状态 —— 肉眼就是「点完跳一下再跳回来」。
-                // 落盘失败时（unsavedLayout != null）同样忽略：磁盘上的旧 JSON 不能覆盖用户的新布局。
-                if (pendingSaves == 0 && unsavedLayout == null) _homeLayout.value = stored
-            }
-        }
-        // 登录 / 退出（Cookie 变化）后自动刷新首页。
-        // 首页数据只在 ViewModel 初始化时拉一次，而 Cookie 是登录后才写入的：
-        // 之前用户在设置里扫码登录完回到主页，看到的还是旧内容，只能手动下拉。
-        // drop(1) 跳过 StateFlow 的当前值，避免和 init 里的 fetchHomeData 重复请求。
-        viewModelScope.launch {
-            appPreferences.cookieStateFlow
-                .drop(1)
-                .distinctUntilChanged()
-                .collect { fetchHomeDataInternal(isRefresh = true) }
-        }
-        fetchHomeData()
-    }
+    // 所有被 init 协程立即读取/写入的状态属性必须声明在 init 块之前，
+    // 否则 Dispatchers.Main.immediate 在构造期同步进入协程时会触发 NPE。
+    private val _isRefreshing = MutableStateFlow(false)
+    val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
+
+    /** 当前进行中的首页拉取任务与单调代际号：确保新请求取消旧请求且旧结果绝不覆盖新状态。 */
+    private var homeFetchJob: Job? = null
+    private var homeFetchGeneration: Long = 0L
+    private var lastObservedAccountIdentity: String? = null
+    private var lastFetchAccountIdentity: String? = null
 
     /**
      * 是否已经从磁盘读到过布局。
@@ -151,6 +207,47 @@ class HomeViewModel @Inject constructor(
      */
     private var unsavedLayout: HomeLayout? = null
 
+    init {
+        viewModelScope.launch {
+            appPreferences.homeLayoutFlow.collect { stored ->
+                // 读到过磁盘值之后才允许 mutate 写回（见 layoutLoaded）
+                layoutLoaded = true
+                // 有本地改动还没落盘时忽略回流值。
+                // 否则连点 ↑/↓ 时：save#1 先落盘并回流，会把已经显示 save#2 结果的界面
+                // 短暂拽回 save#1 的状态 —— 肉眼就是「点完跳一下再跳回来」。
+                // 落盘失败时（unsavedLayout != null）同样忽略：磁盘上的旧 JSON 不能覆盖用户的新布局。
+                if (pendingSaves == 0 && unsavedLayout == null) _homeLayout.value = stored
+            }
+        }
+        // 冷启动先等 DataStore 完成首次 Cookie 解密（有超时兜底），避免游客态→登录态连拉两次首页；
+        // 后续仅在账号身份（已登录 uin / 未登录 ""）真正变化时刷新，忽略同账号 token 轮换。
+        viewModelScope.launch {
+            startHomeDataObservation()
+        }
+    }
+
+    private suspend fun startHomeDataObservation() {
+        withTimeoutOrNull(COOKIE_HYDRATION_WAIT_MS) {
+            appPreferences.cookieHydratedFlow.first { it }
+        }
+        val initialIdentity = extractHomeAccountIdentity(appPreferences.cookieStateFlow.value)
+        lastObservedAccountIdentity = initialIdentity
+        if (homeFetchGeneration == 0L || initialIdentity != lastFetchAccountIdentity) {
+            launchHomeFetch(
+                isRefresh = _uiState.value is HomeUiState.Success,
+                fromUserRefresh = false,
+            )
+        }
+        appPreferences.cookieStateFlow
+            .map(::extractHomeAccountIdentity)
+            .distinctUntilChanged()
+            .collect { identity ->
+                if (identity == lastObservedAccountIdentity) return@collect
+                lastObservedAccountIdentity = identity
+                launchHomeFetch(isRefresh = true, fromUserRefresh = false)
+            }
+    }
+
     fun setEditMode(enabled: Boolean) {
         _editMode.value = enabled
     }
@@ -162,6 +259,9 @@ class HomeViewModel @Inject constructor(
     fun moveModuleUp(id: HomeModuleId) = mutate { it.moveModuleUp(id) }
 
     fun moveModuleDown(id: HomeModuleId) = mutate { it.moveModuleDown(id) }
+
+    fun moveVisibleModule(fromVisibleIndex: Int, toVisibleIndex: Int) =
+        mutate { it.moveVisibleModule(fromVisibleIndex, toVisibleIndex) }
 
     fun toggleModuleVisible(id: HomeModuleId) = mutate { it.toggleVisible(id) }
 
@@ -210,29 +310,35 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    private val _isRefreshing = MutableStateFlow(false)
-    val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
-
     fun refresh() {
         if (_isRefreshing.value) return
-        viewModelScope.launch {
-            _isRefreshing.value = true
+        launchHomeFetch(isRefresh = true, fromUserRefresh = true)
+    }
+
+    fun fetchHomeData() {
+        launchHomeFetch(isRefresh = false, fromUserRefresh = false)
+    }
+
+    private fun launchHomeFetch(isRefresh: Boolean, fromUserRefresh: Boolean) {
+        val gen = ++homeFetchGeneration
+        homeFetchJob?.cancel()
+        lastFetchAccountIdentity = extractHomeAccountIdentity(appPreferences.cookieStateFlow.value)
+        if (!isRefresh) {
+            _uiState.update { HomeUiState.Loading }
+        }
+        _isRefreshing.value = fromUserRefresh
+        homeFetchJob = viewModelScope.launch {
             try {
-                fetchHomeDataInternal(isRefresh = true)
+                fetchHomeDataInternal(isRefresh = isRefresh, generation = gen)
             } finally {
-                _isRefreshing.value = false
+                if (gen == homeFetchGeneration) {
+                    _isRefreshing.value = false
+                }
             }
         }
     }
 
-    fun fetchHomeData() {
-        _uiState.update { HomeUiState.Loading }
-        viewModelScope.launch {
-            fetchHomeDataInternal(isRefresh = false)
-        }
-    }
-
-    private suspend fun fetchHomeDataInternal(isRefresh: Boolean) {
+    private suspend fun fetchHomeDataInternal(isRefresh: Boolean, generation: Long) {
         try {
             // 使用 supervisorScope 避免单个请求失败导致 "Parent job is Cancelling" 连锁崩溃
             kotlinx.coroutines.supervisorScope {
@@ -241,7 +347,7 @@ class HomeViewModel @Inject constructor(
                 val playlistsDeferred = async { safeSource("推荐歌单") { playlistProtocol.getRecommendPlaylists() } }
                 val editorPicksDeferred = async { safeSource("编辑严选") { playlistProtocol.getEditorPickPlaylists(24) } }
                 val heroFeedDeferred = async { safeSource("首页精选流") { playlistProtocol.getHomeRecommendFeed(maxPages = 2) } }
-                val toplistsDeferred = async { safeSource("排行榜") { playlistProtocol.getToplist() } }
+                val toplistGroupsDeferred = async { safeSource("分组排行榜") { playlistProtocol.getToplistGroups() } }
                 val guessDeferred = async { safeSource("猜你喜欢电台") { playlistProtocol.getGuessYouLikeSongs(DAILY_30_LIMIT) } }
                 val chineseNewSongsDeferred = async { safeSource("纯华语新歌") { playlistProtocol.getChineseNewSongs() } }
                 val westernNewSongsDeferred = async { safeSource("欧美新歌") { playlistProtocol.getRealNewSongs(2) } }
@@ -256,7 +362,19 @@ class HomeViewModel @Inject constructor(
                 val playlists = playlistsDeferred.await()
                 val rawEditorPicks = editorPicksDeferred.await()
                 val heroFeedCards = heroFeedDeferred.await()
-                val toplists = toplistsDeferred.await()
+                val fetchedGroups = toplistGroupsDeferred.await()
+                val toplists = if (fetchedGroups.isNotEmpty()) {
+                    fetchedGroups.flatMap { it.toplists }
+                } else {
+                    safeSource("排行榜") { playlistProtocol.getToplist() }
+                }
+                val toplistGroups = if (fetchedGroups.isNotEmpty()) {
+                    fetchedGroups
+                } else if (toplists.isNotEmpty()) {
+                    listOf(ToplistGroup(groupName = "巅峰榜", toplists = toplists))
+                } else {
+                    emptyList()
+                }
                 val guessSongs = guessDeferred.await()
                 val chineseNewSongs = chineseNewSongsDeferred.await()
                 val westernNewSongs = westernNewSongsDeferred.await().take(DAILY_30_LIMIT)
@@ -311,6 +429,7 @@ class HomeViewModel @Inject constructor(
                 val newAlbums = realNewAlbums.ifEmpty { buildNewAlbums(newSongsCn) }
 
                 // 全部为空说明网络/接口整体不可用，此时报错才有意义
+                if (generation != homeFetchGeneration) return@supervisorScope
                 if (playlists.isEmpty() && toplists.isEmpty() &&
                     newSongsCn.isEmpty() && risingSongs.isEmpty() && hotSongs.isEmpty() &&
                     forYouSongs.isEmpty() && frequent.songs.isEmpty()
@@ -325,6 +444,7 @@ class HomeViewModel @Inject constructor(
                             editorPicks = editorPicks,
                             heroFeedCards = heroFeedCards,
                             toplists = toplists,
+                            toplistGroups = toplistGroups,
                             newSongsCn = newSongsCn,
                             personalizedNewSongs = personalizedNewSongs,
                             westernNewSongs = westernNewSongs,
@@ -339,7 +459,10 @@ class HomeViewModel @Inject constructor(
                     }
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
+            if (generation != homeFetchGeneration) return
             if (!isRefresh || _uiState.value !is HomeUiState.Success) {
                 _uiState.update { HomeUiState.Error(message = e.message ?: "加载失败") }
             }
@@ -468,7 +591,7 @@ class HomeViewModel @Inject constructor(
         val localPool = runCatching { musicRepository.recentSongsFlow.first() }.getOrDefault(emptyList()) +
             runCatching { musicRepository.favoriteSongsFlow.first() }.getOrDefault(emptyList())
         val localSorted = localPool
-            .filter { it.songmid.isNotBlank() && !it.songmid.startsWith("local_") }
+            .filter { it.songmid.isNotBlank() && !LocalTrackIds.isLocalTrackId(it.songmid) }
             .distinctBy { it.songmid }
             .sortedByDescending { it.playCount }
 
@@ -547,7 +670,7 @@ class HomeViewModel @Inject constructor(
             .getOrDefault(emptyList())
         val localSeeds = (recent.take(5) + favorites.take(5))
             .map { it.songmid }
-            .filter { it.isNotBlank() && !it.startsWith("local_") }
+            .filter { it.isNotBlank() && !LocalTrackIds.isLocalTrackId(it) }
 
         val seedSongmids = (cloudSeeds + localSeeds)
             .distinct()
@@ -677,8 +800,28 @@ class HomeViewModel @Inject constructor(
 
         /** 「常听」至少凑够多少首：云端周榜常只回 5 首，不足时用本地真实播放次数补齐。 */
         const val FREQUENT_MIN_COUNT = 12
+
+        /** 冷启动等待 DataStore Cookie 首次解密的最长时间（ms），超时后降级游客态先渲染首屏。 */
+        const val COOKIE_HYDRATION_WAIT_MS = 500L
     }
 
+}
+
+private val HOME_REGEX_UIN = Regex("""(?:^|;\s*)(?:uin|qqmusic_uin|musicid|p_uin|wxuin)=o?(\d+)""")
+private val HOME_REGEX_AUTHST = Regex("""(?:^|;\s*)(?:qm_keyst|qqmusic_key|musickey)=([^;\s]+)""")
+
+/**
+ * 提取首页自动刷新所关心的账号身份（与 `QQMusicJsonParser.isLoggedIn()` / `extractUinFrom()` 语义一致）：
+ * - 登录态返回去除前导 `0` / `o` 后的 `uin`；
+ * - 未登录或缺少有效 authst 时返回 `""`。
+ *
+ * 同一账号续期轮换 `qm_keyst` / `refresh_token` / `g_tk` 时返回值不变，避免后台续期静默重刷主页。
+ */
+internal fun extractHomeAccountIdentity(cookie: String): String {
+    if (cookie.isBlank()) return ""
+    val uin = HOME_REGEX_UIN.find(cookie)?.groupValues?.get(1)?.trimStart('0')?.ifEmpty { "0" } ?: "0"
+    val authst = HOME_REGEX_AUTHST.find(cookie)?.groupValues?.get(1).orEmpty()
+    return if (uin != "0" && uin.isNotBlank() && authst.isNotBlank()) uin else ""
 }
 
 /**

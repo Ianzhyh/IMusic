@@ -9,10 +9,11 @@ package com.ianmusica.android.domain
 object LocalTrackIds {
     const val PREFIX_COLON = "local:"
     const val PREFIX_UNDERSCORE = "local_"
+    const val PREFIX_ENCRYPTED = "localcrypto:"
 
     @JvmStatic
     fun isLocalTrackId(id: String?): Boolean {
         if (id.isNullOrBlank()) return false
-        return id.startsWith(PREFIX_COLON) || id.startsWith(PREFIX_UNDERSCORE)
+        return id.startsWith(PREFIX_COLON) || id.startsWith(PREFIX_UNDERSCORE) || id.startsWith(PREFIX_ENCRYPTED)
     }
 }

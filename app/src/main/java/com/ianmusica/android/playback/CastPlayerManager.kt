@@ -101,8 +101,9 @@ class CastPlayerManager @Inject constructor(
                 val finalItem = if (streamResolver.isPlaceholderUri(uriStr)) {
                     val songmid = streamResolver.extractSongmid(uriStr)
                     val mediaMid = streamResolver.extractMediaMid(uriStr)
+                    val maxQuality = streamResolver.extractMaxQualityOverride(uriStr)
                     val streamUrl = try {
-                        streamResolver.resolve(songmid, mediaMid)
+                        streamResolver.resolve(songmid, mediaMid, maxQualityOverride = maxQuality)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -134,6 +135,8 @@ class CastPlayerManager @Inject constructor(
     }
 
     private fun handleCastSessionUnavailable() {
+        castJob?.cancel()
+        castJob = null
         val session = mediaSession ?: return
         val cast = castPlayer ?: return
         val forwarding = forwardingPlayer ?: return

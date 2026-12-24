@@ -36,6 +36,11 @@ fun OnlinePlaylistDetailPage(
     onBatchDownload: ((List<Song>) -> Unit)? = null,
     onBatchPlayNext: ((List<Song>) -> Unit)? = null,
     enableSelectionMode: Boolean = true,
+    shareUrl: String? = null,
+    deepLinkUrl: String? = null,
+    fullBleedImmersive: Boolean = false,
+    onOpenComments: (() -> Unit)? = null,
+    onReorderTracks: ((List<Song>, onDone: (Boolean) -> Unit) -> Unit)? = null,
     bottomPadding: Dp = 0.dp,
     modifier: Modifier = Modifier,
     viewModel: PlaylistDetailViewModel = hiltViewModel(),
@@ -80,9 +85,20 @@ fun OnlinePlaylistDetailPage(
         onSongClick = onPlaySong,
         onAddToPlaylist = onAddToPlaylist,
         enableSelectionMode = enableSelectionMode,
+        shareUrl = shareUrl,
+        deepLinkUrl = deepLinkUrl,
         onBatchAddToPlaylist = onBatchAddToPlaylist,
         onBatchDownload = onBatchDownload,
         onBatchPlayNext = onBatchPlayNext,
+        fullBleedImmersive = fullBleedImmersive,
+        onOpenComments = onOpenComments,
+        onReorderTracks = onReorderTracks?.let { reorder ->
+            { reordered ->
+                reorder(reordered) { ok ->
+                    if (ok) viewModel.onLoad()
+                }
+            }
+        },
         errorMessage = errorMessage,
         onRetry = { viewModel.retry() },
         modifier = modifier,

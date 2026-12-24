@@ -3,7 +3,17 @@ package com.ianmusica.android.ui.lyrics
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.EaseInOut
 import androidx.compose.animation.core.LinearOutSlowInEasing
@@ -78,10 +88,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.ianmusica.android.R
+import com.ianmusica.android.domain.LyricPhoneticPosition
 import com.ianmusica.android.domain.LyricSettings
+import com.ianmusica.android.playback.AlbumPalette
 import com.ianmusica.android.ui.components.AppToastManager
 import com.ianmusica.android.ui.components.IanProgressIndicator
 import com.ianmusica.android.ui.components.SpringPresets
+import com.kyant.shapes.Capsule
 import com.kyant.capsule.ContinuousRoundedRectangle
 import com.mocharealm.accompanist.lyrics.core.model.ISyncedLine
 import com.mocharealm.accompanist.lyrics.core.model.SyncedLyrics
@@ -92,6 +105,15 @@ import com.mocharealm.accompanist.lyrics.ui.composable.lyrics.SyllableLayout
 import com.mocharealm.accompanist.lyrics.ui.composable.lyrics.measureSyllablesAndDetermineAnimation
 import com.mocharealm.accompanist.lyrics.ui.utils.isRtl
 import io.github.neoruaa.glasmio.core.IosTypography
+import io.github.neoruaa.glasmio.core.LocalGlassColors
+import io.github.neoruaa.glasmio.glass.BottomNavigationContact
+import io.github.neoruaa.glasmio.glass.GlassEmphasis
+import io.github.neoruaa.glasmio.glass.GlassSurface
+import io.github.neoruaa.glasmio.glass.GlassSurfaceStyle
+import io.github.neoruaa.glasmio.glass.LocalGlassSurfaceStyle
+import io.github.neoruaa.glasmio.glass.LocalIosToolbarActionGroup
+import io.github.neoruaa.glasmio.glass.render.Backdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
 import io.github.neoruaa.glasmio.icons.SfIcon
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -232,6 +254,12 @@ fun KaraokeLyrics(
     bottomPadding: Dp = 40.dp,
     entryAlphaProvider: () -> Float = { 1f },
     onControlsVisibilityChange: ((Boolean) -> Unit)? = null,
+    songTitle: String = "",
+    songArtist: String = "",
+    coverUrl: String = "",
+    albumPalette: AlbumPalette? = null,
+    barBackdrop: Backdrop? = null,
+    onOpenLyricPoster: ((List<LyricPosterLine>) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     if (lyrics.isEmpty()) {
@@ -278,14 +306,36 @@ fun KaraokeLyrics(
         return
     }
 
-    val synced: SyncedLyrics = remember(lyrics) { LyricMapping.toSyncedLyrics(lyrics) }
+    val effectivePhoneticPosition = remember(lyrics, settings.phoneticPosition, settings.showTranslation) {
+        LyricMapping.resolveEffectivePhoneticPosition(
+            lines = lyrics,
+            preference = settings.phoneticPosition,
+            showTranslation = settings.showTranslation,
+        )
+    }
+    val synced: SyncedLyrics = remember(lyrics, effectivePhoneticPosition) {
+        LyricMapping.toSyncedLyrics(lyrics, effectivePhoneticPosition, settings.showTranslation)
+    }
     val latestPosition by rememberUpdatedState(positionMs)
     val latestControlsCallback by rememberUpdatedState(onControlsVisibilityChange)
     val context = LocalContext.current
     val copiedToastText = stringResource(R.string.lyric_copied_toast)
+    val maxSelectHint = stringResource(R.string.lyric_select_max_hint)
+    val copyLabel = stringResource(R.string.lyric_select_copy)
+    val posterLabel = stringResource(R.string.lyric_select_poster)
+    val cancelLabel = stringResource(R.string.action_cancel)
+    val colors = LocalGlassColors.current
+    val barAccentColor = albumPalette?.themeColor ?: colors.accent
+    val fallbackBarBackdrop = rememberCanvasBackdrop {
+        drawRect(albumPalette?.base ?: Color(0xFF1A1826))
+    }
+    val resolvedBarBackdrop = barBackdrop ?: fallbackBarBackdrop
 
-    fun copyLineToClipboard(line: ISyncedLine) {
-        val text = formatCopyableLyricText(line, includeTranslation = settings.showTranslation)
+    fun copyLinesToClipboard(selectedLines: List<ISyncedLine>) {
+        val text = selectedLines
+            .map { formatCopyableLyricText(it, includeTranslation = settings.showTranslation) }
+            .filter { it.isNotBlank() }
+            .joinToString("\n")
         if (text.isBlank()) return
         runCatching {
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -296,6 +346,21 @@ fun KaraokeLyrics(
 
     key(System.identityHashCode(synced)) {
         val lines = synced.lines
+        var selectedIndices by remember { mutableStateOf<Set<Int>>(emptySet()) }
+        val isSelecting = selectedIndices.isNotEmpty()
+        BackHandler(enabled = isSelecting) {
+            selectedIndices = emptySet()
+        }
+        fun handleLineLongPress(index: Int) {
+            selectedIndices = setOf(index)
+        }
+        fun handleSelectionTap(index: Int) {
+            val res = LyricPosterMath.toggleConsecutiveLine(selectedIndices, index, maxCount = 6)
+            selectedIndices = res.indices
+            if (res.status == LyricPosterMath.SelectionUpdateStatus.MAX_REACHED) {
+                AppToastManager.show(maxSelectHint)
+            }
+        }
         val accompanimentToMainMap = remember(lines) { lyricAccompanimentOwners(lines) }
         val quietIntervals = remember(lines) { lyricQuietIntervals(lines, accompanimentToMainMap) }
         val motionBoundaries = remember(lines) { lyricMotionBoundaries(lines) }
@@ -360,20 +425,30 @@ fun KaraokeLyrics(
                 textMotion = TextMotion.Animated,
             )
         }
-        val phoneticStyle = remember(settings) {
-            TextStyle(
-                fontSize = (settings.activeSp * 0.5f).coerceAtLeast(12f).sp,
-                fontWeight = FontWeight.Normal,
-                textMotion = TextMotion.Animated,
-            )
+        val phoneticStyle = remember(settings, effectivePhoneticPosition) {
+            if (effectivePhoneticPosition == LyricPhoneticPosition.BELOW_LINE) {
+                TextStyle(
+                    fontSize = (settings.translationSp * 0.94f).coerceIn(13f, 22f).sp,
+                    fontWeight = settings.translationFontWeight,
+                    lineHeight = 1.20.em,
+                    textMotion = TextMotion.Animated,
+                )
+            } else {
+                TextStyle(
+                    fontSize = (settings.activeSp * 0.42f).coerceIn(11f, 15f).sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 0.01.em,
+                    textMotion = TextMotion.Animated,
+                )
+            }
         }
 
         // 后台预计算逐字测量缓存，滚动零掉帧
         val textMeasurer = rememberTextMeasurer()
-        val layoutCache = remember(synced, activeStyle, phoneticStyle, textMeasurer) {
+        val layoutCache = remember(synced, activeStyle, phoneticStyle, settings.showPhonetic, textMeasurer) {
             mutableStateOf(emptyMap<Int, List<SyllableLayout>>())
         }
-        LaunchedEffect(layoutCache) {
+        LaunchedEffect(layoutCache, settings.showPhonetic) {
             if (!hasKaraoke) return@LaunchedEffect
             layoutCache.value = withContext(Dispatchers.Default) {
                 val normalStyle = activeStyle.copy(textDirection = TextDirection.Content)
@@ -395,6 +470,7 @@ fun KaraokeLyrics(
                                 phoneticStyle = pStyle,
                                 isAccompanimentLine = false,
                                 spaceWidth = spaceWidth,
+                                showPhonetic = settings.showPhonetic,
                             ),
                         )
                     }
@@ -574,7 +650,7 @@ fun KaraokeLyrics(
                             else -> focusIdx
                         }
                         // 压缩为单个原始 Long，避免 60Hz 逐帧分配 ArrayList + 装箱
-                        val flags = (if (manualScroll.isBrowsing) 1L else 0L) or
+                        val flags = (if (manualScroll.isBrowsing || isSelecting) 1L else 0L) or
                             (if (manualScroll.returnToPlaybackPending) 2L else 0L) or
                             (if (listState.isScrollInProgress) 4L else 0L)
                         ((targetIdx.toLong() + 1L) shl 32) or ((focusIdx.toLong() + 1L) shl 4) or flags
@@ -679,6 +755,7 @@ fun KaraokeLyrics(
             val motionScope = key(placementGeneration) { rememberCoroutineScope() }
             val rowMotion = remember(motionScope) { LyricRowsMotion(motionScope) }
 
+            Box(modifier = Modifier.fillMaxSize()) {
             LazyColumn(
                 state = listState,
                 flingBehavior = flingBehavior,
@@ -809,10 +886,12 @@ fun KaraokeLyrics(
                             )
                         }
 
+                        val isLineSelected = index in selectedIndices
                         val targetBlurRadius = if (
                             settings.blurEnabled &&
                             !manualScroll.isBrowsing &&
-                            !listState.isScrollInProgress
+                            !listState.isScrollInProgress &&
+                            !isSelecting
                         ) {
                             with(density) { (blurDistance * settings.blurDelta).dp.toPx() }
                         } else 0f
@@ -820,19 +899,24 @@ fun KaraokeLyrics(
                         when (line) {
                             is KaraokeLine.MainKaraokeLine -> {
                                 PlayerLyricsLineItem(
-                                    isFocused = isCurrentFocusLine,
+                                    isFocused = if (isSelecting) isLineSelected else isCurrentFocusLine,
+                                    isSelected = isLineSelected,
                                     isRightAligned = isVisualRightAligned,
                                     onLineClicked = {
-                                        tappedLineIndex = index
-                                        manualScroll.onLineSelected()
-                                        onSeekTo(line.start.toLong())
+                                        if (isSelecting) {
+                                            handleSelectionTap(index)
+                                        } else {
+                                            tappedLineIndex = index
+                                            manualScroll.onLineSelected()
+                                            onSeekTo(line.start.toLong())
+                                        }
                                     },
                                     onLinePressed = {
-                                        copyLineToClipboard(line)
+                                        handleLineLongPress(index)
                                     },
                                     blurRadius = targetBlurRadius,
-                                    inactiveBrightness = inactiveRowBrightness,
-                                    inactiveScale = settings.inactiveScale,
+                                    inactiveBrightness = if (isSelecting) 0.34f else inactiveRowBrightness,
+                                    inactiveScale = if (isSelecting) 0.985f else settings.inactiveScale,
                                     blendMode = BlendMode.SrcOver,
                                 ) {
                                     val window = remember(line, renderWindows, index) {
@@ -878,24 +962,29 @@ fun KaraokeLyrics(
                                 // 纯逐行 LRC 无行内 0.20 未唱字遮罩，未聚焦时补上 0.24 基底透明度，
                                 // 与外层 inactiveBrightness(0.40) 相乘得到 ~0.10 柔暗效果，保证和逐字歌词同等级立体对比。
                                 val syncedLineInternalAlpha = animateFloatAsState(
-                                    targetValue = if (isCurrentFocusLine || manualScroll.isBrowsing) 1f else 0.28f,
+                                    targetValue = if (isCurrentFocusLine || manualScroll.isBrowsing || isSelecting) 1f else 0.28f,
                                     animationSpec = LyricFocusTransition,
                                     label = "SyncedLineInternalAlpha",
                                 )
                                 PlayerLyricsLineItem(
-                                    isFocused = isCurrentFocusLine,
+                                    isFocused = if (isSelecting) isLineSelected else isCurrentFocusLine,
+                                    isSelected = isLineSelected,
                                     isRightAligned = isLineRtl,
                                     onLineClicked = {
-                                        tappedLineIndex = index
-                                        manualScroll.onLineSelected()
-                                        onSeekTo(line.start.toLong())
+                                        if (isSelecting) {
+                                            handleSelectionTap(index)
+                                        } else {
+                                            tappedLineIndex = index
+                                            manualScroll.onLineSelected()
+                                            onSeekTo(line.start.toLong())
+                                        }
                                     },
                                     onLinePressed = {
-                                        copyLineToClipboard(line)
+                                        handleLineLongPress(index)
                                     },
                                     blurRadius = targetBlurRadius,
-                                    inactiveBrightness = inactiveRowBrightness,
-                                    inactiveScale = settings.inactiveScale,
+                                    inactiveBrightness = if (isSelecting) 0.34f else inactiveRowBrightness,
+                                    inactiveScale = if (isSelecting) 0.985f else settings.inactiveScale,
                                     blendMode = BlendMode.SrcOver,
                                 ) {
                                     Column(
@@ -906,6 +995,18 @@ fun KaraokeLyrics(
                                         verticalArrangement = Arrangement.spacedBy(2.dp),
                                         horizontalAlignment = if (isLineRtl) Alignment.End else Alignment.Start,
                                     ) {
+                                        val showPhoneticAbove = settings.showPhonetic &&
+                                            effectivePhoneticPosition == LyricPhoneticPosition.ABOVE_SYLLABLE
+                                        if (showPhoneticAbove) {
+                                            line.phonetic?.let { phonetic ->
+                                                Text(
+                                                    text = phonetic,
+                                                    style = phoneticStyle,
+                                                    color = Color.White.copy(alpha = 0.62f),
+                                                    textAlign = if (isLineRtl) TextAlign.End else TextAlign.Start,
+                                                )
+                                            }
+                                        }
                                         Text(
                                             text = line.content,
                                             style = activeStyle,
@@ -922,6 +1023,16 @@ fun KaraokeLyrics(
                                                 )
                                             }
                                         }
+                                        if (settings.showPhonetic && !showPhoneticAbove) {
+                                            line.phonetic?.let { phonetic ->
+                                                Text(
+                                                    text = phonetic,
+                                                    style = phoneticStyle,
+                                                    color = Color.White.copy(alpha = 0.44f),
+                                                    textAlign = if (isLineRtl) TextAlign.End else TextAlign.Start,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -933,6 +1044,127 @@ fun KaraokeLyrics(
                 item("BottomSpacing") {
                     Spacer(modifier = Modifier.fillMaxWidth().height(2000.dp))
                 }
+            }
+
+            // 统一歌词多选浮条（原生真折射 BottomNavigationContact：× / 复制 / 有色海报）
+            AnimatedVisibility(
+                visible = isSelecting,
+                enter = slideInVertically(SpringPresets.bouncy()) { it } + fadeIn(SpringPresets.bouncy()),
+                exit = slideOutVertically(SpringPresets.standard()) { it } + fadeOut(SpringPresets.standard()),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = (bottomPadding - 16.dp).coerceAtLeast(12.dp)),
+            ) {
+                val haptics = LocalHapticFeedback.current
+                val sortedLines = remember(selectedIndices, lines) {
+                    selectedIndices.sorted().mapNotNull { lines.getOrNull(it) }
+                }
+                CompositionLocalProvider(
+                    LocalIosToolbarActionGroup provides null,
+                    LocalGlassSurfaceStyle provides GlassSurfaceStyle.Navigation,
+                ) {
+                    BottomNavigationContact(
+                        backdrop = resolvedBarBackdrop,
+                        fillMaxWidth = false,
+                    ) {
+                        GlassSurface(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                selectedIndices = emptySet()
+                            },
+                            emphasis = GlassEmphasis.Regular,
+                            style = GlassSurfaceStyle.Navigation,
+                            shape = Capsule(),
+                            backdrop = resolvedBarBackdrop,
+                            nativeNavigationFlex = true,
+                            modifier = Modifier.size(44.dp),
+                        ) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                SfIcon("xmark", cancelLabel, tint = Color.White, size = 14.dp, weight = FontWeight.SemiBold)
+                            }
+                        }
+
+                        Spacer(Modifier.width(SpringPresets.LiquidContactRestingGap))
+
+                        GlassSurface(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                copyLinesToClipboard(sortedLines)
+                                selectedIndices = emptySet()
+                            },
+                            emphasis = GlassEmphasis.Regular,
+                            style = GlassSurfaceStyle.Navigation,
+                            shape = Capsule(),
+                            backdrop = resolvedBarBackdrop,
+                            nativeNavigationFlex = true,
+                            modifier = Modifier.height(44.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 18.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                SfIcon("doc.on.doc", null, tint = Color.White, size = 15.dp)
+                                Text(
+                                    text = copyLabel,
+                                    style = IosTypography.subheadline.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+
+                        if (onOpenLyricPoster != null) {
+                            Spacer(Modifier.width(SpringPresets.LiquidContactRestingGap))
+
+                            GlassSurface(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val posterLines = sortedLines.mapNotNull { line ->
+                                        val mainText = formatCopyableLyricText(line, includeTranslation = false)
+                                        if (mainText.isBlank()) return@mapNotNull null
+                                        val transText = if (settings.showTranslation) {
+                                            when (line) {
+                                                is KaraokeLine.MainKaraokeLine -> line.translation
+                                                is SyncedLine -> line.translation
+                                                else -> null
+                                            }?.takeIf { it.isNotBlank() }
+                                        } else null
+                                        LyricPosterLine(text = mainText, translation = transText)
+                                    }
+                                    selectedIndices = emptySet()
+                                    if (posterLines.isNotEmpty()) {
+                                        onOpenLyricPoster(posterLines)
+                                    }
+                                },
+                                emphasis = GlassEmphasis.Prominent,
+                                style = GlassSurfaceStyle.Navigation,
+                                shape = Capsule(),
+                                navigationSurfaceColor = barAccentColor,
+                                backdrop = resolvedBarBackdrop,
+                                nativeNavigationFlex = true,
+                                modifier = Modifier.height(44.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 18.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    SfIcon("photo", null, tint = Color.White, size = 15.dp)
+                                    Text(
+                                        text = posterLabel,
+                                        style = IosTypography.subheadline.copy(fontWeight = FontWeight.SemiBold),
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             }
         }
     }
@@ -948,6 +1180,7 @@ private fun PlayerLyricsLineItem(
     inactiveBrightness: Float,
     inactiveScale: Float,
     blendMode: BlendMode,
+    isSelected: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
@@ -988,6 +1221,13 @@ private fun PlayerLyricsLineItem(
                 renderEffect = cachedLyricBlurEffect(blurState.value)
             }
             .clip(LyricRowShape)
+            .then(
+                if (isSelected) {
+                    Modifier.background(Color.White.copy(alpha = 0.13f), LyricRowShape)
+                } else {
+                    Modifier
+                },
+            )
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = null,

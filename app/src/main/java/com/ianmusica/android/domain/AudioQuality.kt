@@ -98,6 +98,10 @@ enum class AudioQuality(
     );
 
     companion object {
+        /** 默认 AAC 优先：优先完整、快速起播的标准档，AAC 不可用时才回退主源完整高音质。 */
+        const val PREF_AUTO = "auto"
+        const val AUTO_LABEL = "自动 · AAC 优先"
+
         /** 按等级降序的**全部**档位（含加密档，取流瀑布用）。 */
         val ALL_QUALITIES_DESC: List<AudioQuality> = entries.sortedWith(
             compareByDescending<AudioQuality> { it.level }.thenBy { it.encrypted },
@@ -145,6 +149,16 @@ enum class AudioQuality(
         val SELECTABLE_TIERS: List<AudioQuality> = entries
             .filter { it.playable && !it.encrypted && it != LOW }
             .sortedBy { it.level }
+
+        /**
+         * 结合当前设备实际输出声道数过滤对外展示的可选档位：
+         * 立体声手机/平板（2 声道）直接隐藏需要 12 声道输出的「臻品全景声 7.1」，
+         * 避免展示当前设备并不支持的空间音频档位；接上 HDMI/多声道设备后自动显现。
+         */
+        fun selectableTiersForDevice(deviceOutputChannels: Int): List<AudioQuality> =
+            SELECTABLE_TIERS.filter { isSupportedByOutputChannels(it, deviceOutputChannels) }
+
+        fun isAutoPreference(key: String?): Boolean = key.isNullOrBlank() || key == PREF_AUTO
 
         /**
          * 返回严格低于 [current] 的下一档**非加密**音质；已到最低档时返回 null。
@@ -229,7 +243,8 @@ enum class AudioQuality(
          * - 解析结果若**当前不可播放**（例如用户早先选了 `dts_x`，但该档是 `.mp4`
          *   容器、本播放器解不了），自动归一到最近的可播放档 —— 否则启动即无声。
          */
-        fun fromPrefKey(key: String?): AudioQuality {
+        fun fromPrefKeyOrNull(key: String?): AudioQuality? {
+            if (key.isNullOrBlank()) return null
             val parsed = when (key) {
                 "dts_x" -> DTS_X
                 "master" -> MASTER
@@ -244,10 +259,12 @@ enum class AudioQuality(
                 "high" -> HIGH
                 "standard" -> STANDARD
                 "low", "lowest" -> LOW
-                else -> HIGH
+                else -> return null
             }
             return nearestPlayable(parsed)
         }
+
+        fun fromPrefKey(key: String?): AudioQuality = fromPrefKeyOrNull(key) ?: HIGH
 
         /**
          * 从实际流地址或本地文件名解析真实音质等级：

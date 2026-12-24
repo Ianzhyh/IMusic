@@ -487,14 +487,17 @@ class QqLoginDataSourceImpl @Inject constructor(
         val xloginReq = Request.Builder().url(XLOGIN_URL)
             .headers(buildQqHeaders(referer = "https://xui.ptlogin2.qq.com/").build())
             .build()
-        val xloginResp = httpClient.newCall(xloginReq).execute()
-        val xloginBody = xloginResp.body?.string() ?: ""
-        val xloginCookies = mutableListOf<String>()
-        var ptLoginSig = ""
-        xloginResp.headers("Set-Cookie").forEach { c ->
-            val (key, value) = QqLoginCrypto.parseSetCookieKeyValue(c) ?: return@forEach
-            xloginCookies.add("$key=$value")
-            Regex("pt_login_sig=([^;]+)").find(c)?.let { ptLoginSig = it.groupValues[1] }
+        val (xloginBody, xloginCookies, ptLoginSig) = httpClient.newCall(xloginReq).execute().use { xloginResp ->
+            if (!xloginResp.isSuccessful) throw Exception("xlogin HTTP ${xloginResp.code}")
+            val body = xloginResp.body?.string() ?: ""
+            val cookies = mutableListOf<String>()
+            var sig = ""
+            xloginResp.headers("Set-Cookie").forEach { c ->
+                val (key, value) = QqLoginCrypto.parseSetCookieKeyValue(c) ?: return@forEach
+                cookies.add("$key=$value")
+                Regex("pt_login_sig=([^;]+)").find(c)?.let { sig = it.groupValues[1] }
+            }
+            Triple(body, cookies, sig)
         }
         val jsVer = QqLoginCrypto.extractJsVer(xloginBody) ?: "26050114"
         val xloginCookiesStr = xloginCookies.joinToString("; ")
@@ -503,16 +506,19 @@ class QqLoginDataSourceImpl @Inject constructor(
         val ptqrshowReq = Request.Builder().url(ptqrshowUrl)
             .headers(buildQqHeaders(referer = "https://xui.ptlogin2.qq.com/", cookie = xloginCookiesStr).build())
             .build()
-        val ptqrshowResp = httpClient.newCall(ptqrshowReq).execute()
-        val qrBytes = ptqrshowResp.body?.bytes() ?: throw Exception("ptqrshow 返回空")
-        val bitmap = BitmapFactory.decodeByteArray(qrBytes, 0, qrBytes.size) ?: throw Exception("二维码图片解析失败")
-        var qrsig = ""
-        val allCookies = xloginCookies.toMutableList()
-        ptqrshowResp.headers("Set-Cookie").forEach { c ->
-            val (key, value) = QqLoginCrypto.parseSetCookieKeyValue(c) ?: return@forEach
-            allCookies.add("$key=$value")
-            Regex("qrsig=([^;]+)").find(c)?.let { qrsig = it.groupValues[1] }
+        val (qrBytes, qrsig, allCookies) = httpClient.newCall(ptqrshowReq).execute().use { ptqrshowResp ->
+            if (!ptqrshowResp.isSuccessful) throw Exception("ptqrshow HTTP ${ptqrshowResp.code}")
+            val bytes = ptqrshowResp.body?.bytes() ?: throw Exception("ptqrshow 返回空")
+            var sig = ""
+            val cookies = xloginCookies.toMutableList()
+            ptqrshowResp.headers("Set-Cookie").forEach { c ->
+                val (key, value) = QqLoginCrypto.parseSetCookieKeyValue(c) ?: return@forEach
+                cookies.add("$key=$value")
+                Regex("qrsig=([^;]+)").find(c)?.let { sig = it.groupValues[1] }
+            }
+            Triple(bytes, sig, cookies)
         }
+        val bitmap = BitmapFactory.decodeByteArray(qrBytes, 0, qrBytes.size) ?: throw Exception("二维码图片解析失败")
         if (qrsig.isEmpty()) throw Exception("未获取到 qrsig")
         val ptqrtoken = QqLoginCrypto.calcPtqrtoken(qrsig)
         val cookiesStr = allCookies.joinToString("; ")
@@ -610,11 +616,7 @@ class QqLoginDataSourceImpl @Inject constructor(
                 }
                 if (resp.code in 301..399) {
                     val loc = resp.header("Location") ?: return Pair(resp.code, "")
-                    currentUrl = if (loc.startsWith("http")) loc else {
-                        val base = java.net.URI(currentUrl)
-                        if (loc.startsWith("//")) "${base.scheme}:$loc"
-                        else "${base.scheme}://${base.host}$loc"
-                    }
+                    currentUrl = java.net.URI(currentUrl).resolve(loc).toString()
                 } else {
                     cookieMap.putAll(currentCookieMap)
                     return Pair(resp.code, resp.body?.string() ?: "")
@@ -677,13 +679,25 @@ class QqLoginDataSourceImpl @Inject constructor(
             .build()
         httpClient.newCall(oauthReq).execute().use { oauthResp ->
             val location = oauthResp.header("Location") ?: ""
-            val m = Regex("code=([^&]+)").find(location)
+            val m = Regex("""[?&]code=([^&]+)""").find(location)
             return m?.groupValues?.get(1) ?: ""
         }
     }
 
     private fun exchangeMusicKeyToCookie(authCode: String): String {
-        val payload = """{"comm":{"g_tk":5381,"platform":"yqq","ct":24,"cv":0},"req":{"module":"QQConnectLogin.LoginServer","method":"QQLogin","param":{"code":"$authCode"}}}"""
+        val payload = JSONObject().apply {
+            put("comm", JSONObject().apply {
+                put("g_tk", 5381)
+                put("platform", "yqq")
+                put("ct", 24)
+                put("cv", 0)
+            })
+            put("req", JSONObject().apply {
+                put("module", "QQConnectLogin.LoginServer")
+                put("method", "QQLogin")
+                put("param", JSONObject().put("code", authCode))
+            })
+        }.toString()
         val contentType = "application/x-www-form-urlencoded".toMediaType()
         val req = Request.Builder().url(MUSICU_URL)
             .headers(buildQqHeaders(referer = "https://y.qq.com/", cookie = null).build())
@@ -691,6 +705,7 @@ class QqLoginDataSourceImpl @Inject constructor(
             .post(payload.toRequestBody(contentType))
             .build()
         httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return ""
             val body = resp.body?.string() ?: return ""
             val json = JSONObject(body)
             if (json.optInt("code") == 0) {

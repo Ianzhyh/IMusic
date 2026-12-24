@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.sp
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.FloatingLyricsSettings
 import com.ianmusica.android.domain.FloatingLyricsStyle
+import com.ianmusica.android.domain.LyricPhoneticPosition
 import com.ianmusica.android.domain.LyricSettings
 import com.ianmusica.android.domain.LyricStyle
 import com.ianmusica.android.playback.floating.FloatingLyricsPermission
@@ -460,6 +461,7 @@ internal fun LyricsSettingsSection(
             )
             GlasmioListRow(
                 title = stringResource(R.string.lyrics_show_phonetic),
+                subtitle = stringResource(R.string.lyrics_show_phonetic_desc),
                 systemName = "character.phonetic",
                 trailing = {
                     GlasmioSwitch(
@@ -468,6 +470,29 @@ internal fun LyricsSettingsSection(
                     )
                 },
             )
+            if (settings.showPhonetic) {
+                val autoLabel = stringResource(R.string.lyrics_phonetic_position_auto)
+                val belowLabel = stringResource(R.string.lyrics_phonetic_position_below)
+                val aboveLabel = stringResource(R.string.lyrics_phonetic_position_above)
+                val currentLabel = when (settings.phoneticPosition) {
+                    LyricPhoneticPosition.AUTO -> autoLabel
+                    LyricPhoneticPosition.BELOW_LINE -> belowLabel
+                    LyricPhoneticPosition.ABOVE_SYLLABLE -> aboveLabel
+                }
+                SettingsChoiceRow(
+                    title = stringResource(R.string.lyrics_phonetic_position_title),
+                    description = stringResource(R.string.lyrics_phonetic_position_desc),
+                    valueLabel = currentLabel,
+                    options = listOf(
+                        LyricPhoneticPosition.AUTO to autoLabel,
+                        LyricPhoneticPosition.BELOW_LINE to belowLabel,
+                        LyricPhoneticPosition.ABOVE_SYLLABLE to aboveLabel,
+                    ),
+                    current = settings.phoneticPosition,
+                    sfSymbol = "text.alignleft",
+                    onSelect = { onSave(settings.copy(phoneticPosition = it)) },
+                )
+            }
         }
 
         GlasmioSectionTitle(stringResource(R.string.lyrics_layout))
@@ -631,8 +656,25 @@ private fun LyricsLivePreviewCard(
                 },
             )
 
-            // 当前焦点行 + 可选译文
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            // 当前焦点行 + 可选注音（AUTO 随译文自动切顶标/行下，或按用户显式选择）+ 可选译文
+            val previewPhoneticAbove = settings.showPhonetic && (
+                settings.phoneticPosition == LyricPhoneticPosition.ABOVE_SYLLABLE ||
+                    (settings.phoneticPosition == LyricPhoneticPosition.AUTO && settings.showTranslation)
+                )
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                if (previewPhoneticAbove) {
+                    Text(
+                        text = stringResource(R.string.lyrics_preview_line_phonetic),
+                        style = TextStyle(
+                            fontSize = (activePreviewSp * 0.44f).coerceIn(10f, 13f).sp,
+                            fontWeight = FontWeight.Medium,
+                            letterSpacing = 0.02.em,
+                        ),
+                        color = Color.White.copy(alpha = 0.62f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Text(
                     text = stringResource(R.string.lyrics_preview_line_active),
                     style = TextStyle(
@@ -651,6 +693,19 @@ private fun LyricsLivePreviewCard(
                         text = stringResource(R.string.lyrics_preview_line_translation),
                         style = TextStyle(
                             fontSize = transPreviewSp.sp,
+                            fontWeight = settings.translationFontWeight,
+                            lineHeight = 1.20.em,
+                        ),
+                        color = Color.White.copy(alpha = 0.48f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (settings.showPhonetic && !previewPhoneticAbove) {
+                    Text(
+                        text = stringResource(R.string.lyrics_preview_line_phonetic),
+                        style = TextStyle(
+                            fontSize = (transPreviewSp * 0.94f).coerceIn(10f, 18f).sp,
                             fontWeight = settings.translationFontWeight,
                             lineHeight = 1.20.em,
                         ),

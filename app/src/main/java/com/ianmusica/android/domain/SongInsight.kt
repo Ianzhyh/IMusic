@@ -19,6 +19,7 @@ data class SongInsight(
     val similar: List<Song> = emptyList(),
     val otherVersions: List<Song> = emptyList(),
     val relatedPlaylists: List<PlaylistPreview> = emptyList(),
+    val relatedMvs: List<MvPreview> = emptyList(),
 )
 
 interface SongInsightRepository {

@@ -153,4 +153,99 @@ class LyricMappingTest {
         assertTrue(activeMainLyricLineIndices(synced.lines, 15_000).isEmpty())
         assertEquals(1, lyricFocusLineIndex(synced.lines, 15_000))
     }
+
+    @Test
+    fun `智能注音位置：粤语无翻译走默认行下，日语与开翻译外语自动逐字顶标，手动挡强制生效`() {
+        val cantoneseQrc = listOf(
+            LyricLine(
+                timeMs = 1_000,
+                text = "钟声",
+                chars = listOf(
+                    LyricChar("钟", 1_000, 300, phonetic = "zong"),
+                    LyricChar("声", 1_300, 300, phonetic = "sing"),
+                ),
+                roma = "zong sing",
+                endTimeMs = 1_600,
+            ),
+        )
+        // 1) AUTO + 粤语（无译文、非日语）：行下对照（同翻译），主歌词音节不带顶标避免拉宽字距
+        val autoCantonese = LyricMapping.toSyncedLyrics(
+            cantoneseQrc,
+            phoneticPosition = com.ianmusica.android.domain.LyricPhoneticPosition.AUTO,
+            showTranslation = true,
+        ).lines[0] as KaraokeLine.MainKaraokeLine
+        assertEquals(listOf(null, null), autoCantonese.syllables.map { it.phonetic })
+        assertEquals("zong sing", autoCantonese.phonetic)
+
+        // 2) 手动逐字顶标：粤语也能按音节顶标且不重复底行
+        val forcedAboveCantonese = LyricMapping.toSyncedLyrics(
+            cantoneseQrc,
+            phoneticPosition = com.ianmusica.android.domain.LyricPhoneticPosition.ABOVE_SYLLABLE,
+            showTranslation = true,
+        ).lines[0] as KaraokeLine.MainKaraokeLine
+        assertEquals(listOf("zong", "sing"), forcedAboveCantonese.syllables.map { it.phonetic })
+        assertEquals(null, forcedAboveCantonese.phonetic)
+
+        // 3) AUTO + 日语歌（含假名，无论开不开翻译）：自动逐字顶标
+        val japaneseQrc = listOf(
+            LyricLine(
+                timeMs = 1_547,
+                text = "夢ならば",
+                chars = listOf(
+                    LyricChar("夢", 1_547, 377, phonetic = "yume"),
+                    LyricChar("な", 1_924, 223, phonetic = "na"),
+                    LyricChar("ら", 2_147, 164, phonetic = "ra"),
+                    LyricChar("ば", 2_312, 386, phonetic = "ba"),
+                ),
+                trans = "如果只是一场梦",
+                roma = "yume na ra ba",
+                endTimeMs = 2_698,
+            ),
+        )
+        val autoJapanese = LyricMapping.toSyncedLyrics(
+            japaneseQrc,
+            phoneticPosition = com.ianmusica.android.domain.LyricPhoneticPosition.AUTO,
+            showTranslation = false,
+        ).lines[0] as KaraokeLine.MainKaraokeLine
+        assertEquals(listOf("yume", "na", "ra", "ba"), autoJapanese.syllables.map { it.phonetic })
+        assertEquals(null, autoJapanese.phonetic)
+
+        // 4) AUTO + 韩语外语歌：开翻译自动顶标（不与译文拥挤），关翻译自然落回行下
+        val koreanQrc = listOf(
+            LyricLine(
+                timeMs = 1_000,
+                text = "사랑해",
+                chars = listOf(
+                    LyricChar("사", 1_000, 300, phonetic = "sa"),
+                    LyricChar("랑", 1_300, 300, phonetic = "rang"),
+                    LyricChar("해", 1_600, 300, phonetic = "hae"),
+                ),
+                trans = "我爱你",
+                roma = "sa rang hae",
+                endTimeMs = 1_900,
+            ),
+        )
+        val koreanWithTrans = LyricMapping.toSyncedLyrics(
+            koreanQrc,
+            phoneticPosition = com.ianmusica.android.domain.LyricPhoneticPosition.AUTO,
+            showTranslation = true,
+        ).lines[0] as KaraokeLine.MainKaraokeLine
+        assertEquals(listOf("sa", "rang", "hae"), koreanWithTrans.syllables.map { it.phonetic })
+        assertEquals(null, koreanWithTrans.phonetic)
+
+        val koreanWithoutTrans = LyricMapping.toSyncedLyrics(
+            koreanQrc,
+            phoneticPosition = com.ianmusica.android.domain.LyricPhoneticPosition.AUTO,
+            showTranslation = false,
+        ).lines[0] as KaraokeLine.MainKaraokeLine
+        assertEquals(listOf(null, null, null), koreanWithoutTrans.syllables.map { it.phonetic })
+        assertEquals("sa rang hae", koreanWithoutTrans.phonetic)
+
+        // 5) 纯 LRC 保留行级注音
+        val lrcWithLineRoma = listOf(
+            LyricLine(timeMs = 2_000, text = "海阔天空", roma = "hoi fut tin hung"),
+        )
+        val mappedLrc = LyricMapping.toSyncedLyrics(lrcWithLineRoma).lines[0] as SyncedLine
+        assertEquals("hoi fut tin hung", mappedLrc.phonetic)
+    }
 }

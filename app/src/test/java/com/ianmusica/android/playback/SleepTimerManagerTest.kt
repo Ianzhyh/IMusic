@@ -170,4 +170,67 @@ class SleepTimerManagerTest {
         assertEquals(0L, manager.activeFlow.value)
         assertTrue(manager.playUntilEndFlow.value)
     }
+
+    @Test
+    fun `set - 最后15秒按余弦曲线渐弱并在暂停后复位音量`() = runTest(testDispatcher) {
+        val scales = mutableListOf<Float>()
+        var paused = false
+        manager.set(
+            minutes = 1,
+            onVolumeScale = { scales.add(it) },
+            onPause = { paused = true },
+        )
+
+        advanceTimeBy(44_900L)
+        assertTrue("前 45 秒不应开始淡出", scales.isEmpty())
+        assertFalse(paused)
+
+        advanceTimeBy(7_600L)
+        assertTrue("进入淡出中段应已输出递减系数", scales.isNotEmpty())
+        assertTrue("淡出中段音量应低于 0.6f: ${scales.last()}", scales.last() < 0.6f)
+        assertFalse("到期前不应暂停", paused)
+
+        advanceTimeBy(7_600L)
+        assertTrue("到期后应调用 onPause", paused)
+        assertTrue("到期前应衰减到 0f", scales.contains(0f))
+
+        advanceTimeBy(300L)
+        assertEquals("暂停落地后应恢复到 1f 避免遗留静音", 1f, scales.last(), 0.0001f)
+    }
+
+    @Test
+    fun `cancel - 淡出中途取消立即恢复音量且不再暂停`() = runTest(testDispatcher) {
+        val scales = mutableListOf<Float>()
+        var paused = false
+        manager.set(
+            minutes = 1,
+            onVolumeScale = { scales.add(it) },
+            onPause = { paused = true },
+        )
+
+        advanceTimeBy(52_000L)
+        assertTrue("淡出途中应已降低音量", scales.last() < 1f)
+
+        manager.cancel()
+        assertEquals("取消后应立即恢复音量系数为 1f", 1f, scales.last(), 0.0001f)
+
+        advanceTimeBy(30_000L)
+        assertFalse("取消后不应调用 onPause", paused)
+    }
+
+    @Test
+    fun `setFadeOutEnabled - 关闭淡出后直接按时暂停且不缩放音量`() = runTest(testDispatcher) {
+        manager.setFadeOutEnabled(false)
+        val scales = mutableListOf<Float>()
+        var paused = false
+        manager.set(
+            minutes = 1,
+            onVolumeScale = { scales.add(it) },
+            onPause = { paused = true },
+        )
+
+        advanceTimeBy(60_100L)
+        assertTrue("到期后应调用 onPause", paused)
+        assertTrue("关闭淡出时不应输出任何衰减系数: $scales", scales.none { it < 1f })
+    }
 }

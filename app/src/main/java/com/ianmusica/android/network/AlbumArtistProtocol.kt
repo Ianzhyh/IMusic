@@ -4,10 +4,14 @@ import android.util.Log
 import com.ianmusica.android.domain.AlbumArtistRepository
 import com.ianmusica.android.domain.AlbumDetail
 import com.ianmusica.android.domain.AlbumPreview
+import com.ianmusica.android.domain.ArtistAlbumFilter
 import com.ianmusica.android.domain.ArtistDetail
+import com.ianmusica.android.domain.ArtistMvPage
 import com.ianmusica.android.domain.ArtistPreview
 import com.ianmusica.android.domain.ArtistWikiFact
 import com.ianmusica.android.domain.ArtistWikiSection
+import com.ianmusica.android.domain.MvPreview
+import com.ianmusica.android.domain.SingerPlazaPage
 import com.ianmusica.android.domain.Song
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -230,6 +234,257 @@ class AlbumArtistProtocol @Inject constructor(
                 Log.w(TAG, "getSimilarArtists 失败: $singermid", it)
             }.getOrDefault(emptyList())
         }
+
+    /**
+     * 歌手 MV 分页列表（`MvService.MvInfoProServer.GetSingerMvList`）。
+     * 实测 `order=1` 最热 / `order=0` 最新，响应位于 `mv.data.list[]` + `mv.data.total`。
+     */
+    override suspend fun getArtistMvs(
+        singermid: String,
+        artistName: String,
+        page: Int,
+        limit: Int,
+        order: Int,
+    ): ArtistMvPage = withContext(Dispatchers.IO) {
+        if (singermid.isBlank()) return@withContext ArtistMvPage(emptyList())
+        val safePage = page.coerceAtLeast(1)
+        val safeLimit = limit.coerceIn(1, 50)
+        val start = (safePage - 1) * safeLimit
+        runCatching {
+            val payload = JSONObject().apply {
+                put("comm", jsonParser.buildCommJson(ct = 24, cv = 4747474))
+                put("mv", JSONObject().apply {
+                    put("module", "MvService.MvInfoProServer")
+                    put("method", "GetSingerMvList")
+                    put("param", JSONObject().apply {
+                        put("singermid", singermid)
+                        put("order", order)
+                        put("count", safeLimit)
+                        put("start", start)
+                    })
+                })
+            }
+            val root = musicuClient.post(payload, MusicuClient.Channel.SIGNED, MusicuClient.TimeoutTier.READ)
+            parseArtistMvsMusicu(root, artistName = artistName, start = start, count = safeLimit)
+        }.onFailure {
+            if (it is CancellationException) throw it
+            Log.w(TAG, "getArtistMvs 失败: $singermid page=$safePage", it)
+        }.getOrDefault(ArtistMvPage(emptyList()))
+    }
+
+    internal fun parseArtistMvsMusicu(
+        root: JSONObject,
+        artistName: String = "",
+        start: Int = 0,
+        count: Int = 20,
+    ): ArtistMvPage {
+        val data = root.optJSONObject("mv")?.optJSONObject("data")
+            ?: root.optJSONObject("data")
+            ?: return ArtistMvPage(emptyList())
+        val total = data.optInt("total", 0)
+        val arr = data.optJSONArray("list")
+            ?: data.optJSONArray("mv_list")
+            ?: data.optJSONArray("vecMv")
+            ?: return ArtistMvPage(emptyList(), total = total, hasMore = false)
+        val out = ArrayList<MvPreview>(arr.length())
+        val seen = HashSet<String>(arr.length())
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val vid = item.optString("vid", "").ifBlank { item.optString("v_id", "") }.trim()
+            val title = item.optString("title", "").ifBlank { item.optString("name", "") }.trim()
+            if (vid.isEmpty() || title.isEmpty() || !seen.add(vid)) continue
+            val rawCover = item.optString("picurl", "")
+                .ifBlank { item.optString("cover_pic", "") }
+                .ifBlank { item.optString("pic", "") }
+                .trim()
+            val coverUrl = if (rawCover.startsWith("http://")) {
+                "https://" + rawCover.removePrefix("http://")
+            } else rawCover
+            val pubEpoch = item.optLong("pubdate", 0L)
+            val publishDate = if (pubEpoch > 100_000_000L) {
+                java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply {
+                    timeZone = java.util.TimeZone.getTimeZone("GMT+8")
+                }.format(java.util.Date(pubEpoch * 1000L))
+            } else {
+                item.optString("pubdate", "").takeIf { it.contains('-') }.orEmpty()
+            }
+            out += MvPreview(
+                vid = vid,
+                title = title,
+                artist = artistName,
+                coverUrl = coverUrl,
+                durationSeconds = item.optInt("duration", 0),
+                playCount = item.optLong("playcnt", 0L).takeIf { it > 0L } ?: item.optLong("play_count", 0L),
+                publishDate = publishDate,
+            )
+        }
+        val hasMore = when {
+            out.isEmpty() -> false
+            total > 0 -> start + arr.length() < total
+            else -> arr.length() >= count
+        }
+        return ArtistMvPage(items = out, total = maxOf(total, out.size), hasMore = hasMore)
+    }
+
+    /**
+     * 发现页歌手广场分类浏览（`music.musichallSinger.SingerList.GetSingerListIndex`）。
+     * 支持按地区、性别、流派、首字母分页拉取真实歌手列表。
+     */
+    override suspend fun getSingerPlazaList(
+        area: Int,
+        sex: Int,
+        genre: Int,
+        index: Int,
+        page: Int,
+        limit: Int,
+    ): SingerPlazaPage = withContext(Dispatchers.IO) {
+        val safePage = page.coerceAtLeast(1)
+        val safeLimit = limit.coerceIn(10, 80)
+        val sin = (safePage - 1) * safeLimit
+        runCatching {
+            val payload = JSONObject().apply {
+                put("comm", jsonParser.buildCommJson(ct = 24, cv = 4747474))
+                put("singers", JSONObject().apply {
+                    put("module", "music.musichallSinger.SingerList")
+                    put("method", "GetSingerListIndex")
+                    put("param", JSONObject().apply {
+                        put("area", area)
+                        put("sex", sex)
+                        put("genre", genre)
+                        put("index", index)
+                        put("sin", sin)
+                        put("cur_page", safePage)
+                    })
+                })
+            }
+            val root = musicuClient.post(payload, MusicuClient.Channel.SIGNED, MusicuClient.TimeoutTier.READ)
+            parseSingerPlazaMusicu(root, sin = sin, limit = safeLimit)
+        }.onFailure {
+            if (it is CancellationException) throw it
+            Log.w(TAG, "getSingerPlazaList 失败 area=$area sex=$sex genre=$genre page=$safePage", it)
+        }.getOrDefault(SingerPlazaPage(emptyList()))
+    }
+
+    internal fun parseSingerPlazaMusicu(
+        root: JSONObject,
+        sin: Int = 0,
+        limit: Int = 40,
+    ): SingerPlazaPage {
+        val data = root.optJSONObject("singers")?.optJSONObject("data")
+            ?: root.optJSONObject("data")
+            ?: return SingerPlazaPage(emptyList())
+        val total = data.optInt("total", 0)
+        val arr = data.optJSONArray("singerlist")
+            ?: data.optJSONArray("hotlist")
+            ?: return SingerPlazaPage(emptyList(), total = total, hasMore = false)
+        val out = ArrayList<ArtistPreview>(minOf(arr.length(), limit))
+        val seen = HashSet<String>(arr.length())
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val mid = item.optString("singer_mid", "")
+                .ifBlank { item.optString("singerMid", "") }
+                .ifBlank { item.optString("mid", "") }
+                .trim()
+            val name = item.optString("singer_name", "")
+                .ifBlank { item.optString("singerName", "") }
+                .ifBlank { item.optString("name", "") }
+                .trim()
+            if (mid.isEmpty() || name.isEmpty() || !seen.add(mid)) continue
+            val rawPic = item.optString("singer_pic", "")
+                .ifBlank { item.optString("singerPic", "") }
+                .trim()
+            val coverUrl = if (rawPic.isNotBlank()) {
+                QqCoverUrlUtils.upgradeCoverUrl(rawPic, 500)
+            } else {
+                AlbumArtistJson.artistArtUrl(mid)
+            }
+            out += ArtistPreview(
+                id = mid,
+                name = name,
+                coverUrl = coverUrl,
+            )
+            if (out.size >= limit) break
+        }
+        val hasMore = when {
+            out.isEmpty() -> false
+            total > 0 -> sin + out.size < total
+            else -> arr.length() >= limit
+        }
+        return SingerPlazaPage(items = out, total = maxOf(total, out.size), hasMore = hasMore)
+    }
+
+    /**
+     * 歌手按类型筛选专辑列表（`music.musichallAlbum.AlbumListServer.GetAlbumList`）：
+     * `filterType = -1` 全部 / `0` 录音室 / `1` 现场 / `11` EP。
+     */
+    override suspend fun getArtistAlbums(
+        singermid: String,
+        artistName: String,
+        filterType: Int,
+        page: Int,
+        limit: Int,
+    ): List<AlbumPreview> = withContext(Dispatchers.IO) {
+        if (singermid.isBlank()) return@withContext emptyList()
+        val safePage = page.coerceAtLeast(1)
+        val safeLimit = limit.coerceIn(1, 100)
+        val begin = (safePage - 1) * safeLimit
+        runCatching {
+            val param = JSONObject().apply {
+                put("singerMid", singermid)
+                put("order", 0)
+                put("begin", begin)
+                put("num", safeLimit)
+                put("songNumTag", 0)
+                put("singerID", 0)
+                if (filterType >= 0) {
+                    put("types", JSONArray().put(filterType))
+                }
+            }
+            val payload = JSONObject().apply {
+                put("comm", jsonParser.buildCommJson(ct = 24, cv = 4747474))
+                put("albums", JSONObject().apply {
+                    put("module", "music.musichallAlbum.AlbumListServer")
+                    put("method", "GetAlbumList")
+                    put("param", param)
+                })
+            }
+            val root = musicuClient.post(payload, MusicuClient.Channel.SIGNED, MusicuClient.TimeoutTier.READ)
+            parseArtistAlbumsMusicu(root, singermid = singermid, artistName = artistName)
+        }.onFailure {
+            if (it is CancellationException) throw it
+            Log.w(TAG, "getArtistAlbums 失败: $singermid filterType=$filterType", it)
+        }.getOrDefault(emptyList())
+    }
+
+    internal fun parseArtistAlbumsMusicu(
+        root: JSONObject,
+        singermid: String,
+        artistName: String = "",
+    ): List<AlbumPreview> {
+        val albumsData = root.optJSONObject("albums")?.optJSONObject("data")
+            ?: root.optJSONObject("data")
+            ?: return emptyList()
+        val albumListArr = albumsData.optJSONArray("albumList") ?: return emptyList()
+        val out = ArrayList<AlbumPreview>(albumListArr.length())
+        val seen = HashSet<String>(albumListArr.length())
+        for (i in 0 until albumListArr.length()) {
+            val a = albumListArr.optJSONObject(i) ?: continue
+            val mid = a.optString("albumMid", a.optString("albumMID", "")).trim()
+            val title = a.optString("albumName", "").trim()
+            if (mid.isEmpty() || title.isEmpty() || !seen.add(mid)) continue
+            val cover = "https://y.gtimg.cn/music/photo_new/T002R500x500M000$mid.jpg"
+            out += AlbumPreview(
+                id = mid,
+                name = title,
+                coverUrl = cover,
+                date = a.optString("publishDate", "").trim(),
+                artist = artistName,
+                artistId = singermid,
+                songCount = a.optInt("totalNum", 0),
+            )
+        }
+        return out
+    }
 
     private suspend fun fetchArtistDetailMusicu(singermid: String, fallbackName: String): ArtistDetail? {
         val payload = JSONObject().apply {

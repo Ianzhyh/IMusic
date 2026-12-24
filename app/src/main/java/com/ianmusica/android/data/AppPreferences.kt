@@ -18,8 +18,11 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.SharingStarted
 
@@ -51,6 +54,8 @@ class AppPreferences @Inject constructor(
         val DYNAMIC_COVER_WIFI_ONLY = androidx.datastore.preferences.core.booleanPreferencesKey("dynamic_cover_wifi_only")
         val PLAYER_FULL_BLEED_STATIC_COVER = androidx.datastore.preferences.core.booleanPreferencesKey("player_full_bleed_static_cover")
         val GLASS_EFFECT_MODE = stringPreferencesKey("glass_effect_mode")
+        val SHEET_GLASS_QUALITY = stringPreferencesKey("sheet_glass_quality")
+        val CLIPBOARD_LINK_AUTO_DETECT = androidx.datastore.preferences.core.booleanPreferencesKey("clipboard_link_auto_detect")
         val SHOW_SETTINGS_TAB = androidx.datastore.preferences.core.booleanPreferencesKey("show_settings_tab")
         val VENDOR_ISLAND_SETTINGS = stringPreferencesKey("vendor_island_settings")
         val FLOATING_LYRICS_SETTINGS = stringPreferencesKey("floating_lyrics_settings")
@@ -58,7 +63,10 @@ class AppPreferences @Inject constructor(
         val AUDIO_CACHE_LIMIT_MB = androidx.datastore.preferences.core.intPreferencesKey("audio_cache_limit_mb")
         val LAST_SYNCED_ACCOUNT_UIN = stringPreferencesKey("last_synced_account_uin")
         val PLAYER_VOLUME = androidx.datastore.preferences.core.floatPreferencesKey("player_volume")
+        val CROSSFADE_SECONDS = androidx.datastore.preferences.core.intPreferencesKey("crossfade_seconds")
         const val DEFAULT_PLAYER_VOLUME = 1f
+        const val DEFAULT_CROSSFADE_SECONDS = 0
+        const val MAX_CROSSFADE_SECONDS = 8
         const val DEFAULT_AUDIO_CACHE_LIMIT_MB = 512
 
         /** 将 0..1 滑块位置映射为符合人耳响度感知的 ExoPlayer 线性增益（0=静音、1=原电平 1.0）。 */
@@ -103,13 +111,31 @@ class AppPreferences @Inject constructor(
         .map { stored -> cookieCipher.decrypt(stored) }
         .distinctUntilChanged()
     
-    val cookieStateFlow: StateFlow<String> = cookieFlow.stateIn(scope, SharingStarted.Eagerly, "")
+    private val _cookieHydrated = MutableStateFlow(false)
+    /** DataStore 首次读取并完成 Cookie 解密后变为 true；冷启动用于避免先按游客态拉取首页、水合后再重复拉第二次。 */
+    val cookieHydratedFlow: StateFlow<Boolean> = _cookieHydrated.asStateFlow()
+
+    private val _cookieState = MutableStateFlow("")
+    val cookieStateFlow: StateFlow<String> = _cookieState.asStateFlow()
+
+    init {
+        scope.launch {
+            cookieFlow.collect { cookie ->
+                // 先更新 Cookie 再标记 hydrated，确保观察者在 hydrated == true 时读到的一定是解密后的真实值。
+                _cookieState.value = cookie
+                _cookieHydrated.value = true
+            }
+        }
+    }
 
     suspend fun saveCookie(cookie: String) {
         val stored = cookieCipher.encrypt(cookie)
         dataStore.edit { preferences ->
             preferences[QQ_MUSIC_COOKIE] = stored
         }
+        // 同步更新内存态快照，避免紧随 saveCookie 的续期重试或并发刷新仍读到旧 Cookie。
+        _cookieState.value = cookie
+        _cookieHydrated.value = true
     }
 
     val themeModeFlow: Flow<String> = safeData
@@ -123,13 +149,32 @@ class AppPreferences @Inject constructor(
     }
 
     val audioQualityFlow: Flow<String> = safeData
-        .map { preferences -> preferences[AUDIO_QUALITY] ?: "high" }
+        .map { preferences -> preferences[AUDIO_QUALITY] ?: com.ianmusica.android.domain.AudioQuality.PREF_AUTO }
         .distinctUntilChanged()
     
-    val audioQualityStateFlow: StateFlow<String> = audioQualityFlow.stateIn(scope, SharingStarted.Eagerly, "high")
+    val audioQualityStateFlow: StateFlow<String> = audioQualityFlow.stateIn(scope, SharingStarted.Eagerly, com.ianmusica.android.domain.AudioQuality.PREF_AUTO)
+
+    /** 最近一次用户主动选择的音质键；取流和数据落盘必须先以它为准，不能等异步 DataStore 写入回显。 */
+    private val selectedAudioQuality = MutableStateFlow<String?>(null)
+    val activeAudioQualityFlow: StateFlow<String?> = selectedAudioQuality.asStateFlow()
+
+    /** 设置页/播放器选择后立刻更新取流模式，再持久化；DataStore 写入完成前不再误用旧档位。 */
+    fun selectAudioQuality(quality: String) {
+        selectedAudioQuality.value = quality
+    }
+
+    /** 写入成功后同步选择快照；仅当没有更新的一次选择时清空，避免较慢的旧写覆盖新选择。 */
+    fun confirmSelectedAudioQuality(quality: String) {
+        selectedAudioQuality.compareAndSet(quality, null)
+    }
     
     suspend fun saveAudioQuality(quality: String) {
-        dataStore.edit { preferences -> preferences[AUDIO_QUALITY] = quality }
+        selectAudioQuality(quality)
+        try {
+            dataStore.edit { preferences -> preferences[AUDIO_QUALITY] = quality }
+        } finally {
+            confirmSelectedAudioQuality(quality)
+        }
     }
 
     val gaplessPlaybackFlow: Flow<Boolean> = safeData
@@ -312,6 +357,31 @@ class AppPreferences @Inject constructor(
         }
     }
 
+    /** 歌词注音/音译开关（粤语注音、日语罗马音、韩语音译等），与 [LyricSettings.showPhonetic] 共享同一份数据。 */
+    val showPhoneticFlow: Flow<Boolean> = lyricSettingsFlow
+        .map { it.showPhonetic }
+        .distinctUntilChanged()
+
+    suspend fun saveShowPhonetic(enabled: Boolean) {
+        dataStore.edit { preferences ->
+            val current = com.ianmusica.android.domain.LyricSettings.parse(preferences[LYRIC_SETTINGS])
+            preferences[LYRIC_SETTINGS] =
+                current.copy(showPhonetic = enabled).sanitized().toJson()
+        }
+    }
+
+    val phoneticPositionFlow: Flow<com.ianmusica.android.domain.LyricPhoneticPosition> = lyricSettingsFlow
+        .map { it.phoneticPosition }
+        .distinctUntilChanged()
+
+    suspend fun savePhoneticPosition(position: com.ianmusica.android.domain.LyricPhoneticPosition) {
+        dataStore.edit { preferences ->
+            val current = com.ianmusica.android.domain.LyricSettings.parse(preferences[LYRIC_SETTINGS])
+            preferences[LYRIC_SETTINGS] =
+                current.copy(phoneticPosition = position).sanitized().toJson()
+        }
+    }
+
     // 播放器背景样式（默认流光网格 MESH；旧版选择过 dynamic_cover 的用户自动平滑回迁至 MESH，由独立开关控制动态封面）
     val playerBackgroundStyleFlow: Flow<com.ianmusica.android.domain.PlayerBackgroundStyle> = safeData
         .map { preferences -> preferences[PLAYER_BACKGROUND_STYLE] }
@@ -402,6 +472,26 @@ class AppPreferences @Inject constructor(
     suspend fun saveGlassEffectMode(mode: com.ianmusica.android.domain.GlassEffectMode) {
         dataStore.edit { preferences ->
             preferences[GLASS_EFFECT_MODE] = mode.key
+        }
+    }
+
+    // 抽屉玻璃实时折射档位（自动 / 实时折射 / 流畅省电）
+    val sheetGlassQualityFlow: Flow<com.ianmusica.android.domain.SheetGlassQuality> = safeData
+        .map { preferences -> preferences[SHEET_GLASS_QUALITY] }
+        .distinctUntilChanged()
+        .map { com.ianmusica.android.domain.SheetGlassQuality.fromKey(it) }
+        .distinctUntilChanged()
+
+    val sheetGlassQualityStateFlow: StateFlow<com.ianmusica.android.domain.SheetGlassQuality> =
+        sheetGlassQualityFlow.stateIn(
+            scope,
+            SharingStarted.Eagerly,
+            com.ianmusica.android.domain.SheetGlassQuality.AUTO,
+        )
+
+    suspend fun saveSheetGlassQuality(quality: com.ianmusica.android.domain.SheetGlassQuality) {
+        dataStore.edit { preferences ->
+            preferences[SHEET_GLASS_QUALITY] = quality.key
         }
     }
 
@@ -505,6 +595,38 @@ class AppPreferences @Inject constructor(
         val clamped = volume.coerceIn(0f, 1f)
         dataStore.edit { preferences ->
             preferences[PLAYER_VOLUME] = clamped
+        }
+    }
+
+    /** 切回前台时自动识别剪贴板中的 QQ 音乐 / IMusic 分享链接并弹出顶部液态提示条（默认开启）。 */
+    val clipboardLinkAutoDetectFlow: Flow<Boolean> = safeData
+        .map { preferences -> preferences[CLIPBOARD_LINK_AUTO_DETECT] ?: true }
+        .distinctUntilChanged()
+
+    val clipboardLinkAutoDetectStateFlow: StateFlow<Boolean> =
+        clipboardLinkAutoDetectFlow.stateIn(scope, SharingStarted.Eagerly, true)
+
+    suspend fun saveClipboardLinkAutoDetect(enabled: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[CLIPBOARD_LINK_AUTO_DETECT] = enabled
+        }
+    }
+
+    /** 切歌平滑淡入淡出时长（0=关闭，1..8 秒），实时生效。 */
+    val crossfadeSecondsFlow: Flow<Int> = safeData
+        .map { preferences ->
+            (preferences[CROSSFADE_SECONDS] ?: DEFAULT_CROSSFADE_SECONDS)
+                .coerceIn(0, MAX_CROSSFADE_SECONDS)
+        }
+        .distinctUntilChanged()
+
+    val crossfadeSecondsStateFlow: StateFlow<Int> =
+        crossfadeSecondsFlow.stateIn(scope, SharingStarted.Eagerly, DEFAULT_CROSSFADE_SECONDS)
+
+    suspend fun saveCrossfadeSeconds(seconds: Int) {
+        val clamped = seconds.coerceIn(0, MAX_CROSSFADE_SECONDS)
+        dataStore.edit { preferences ->
+            preferences[CROSSFADE_SECONDS] = clamped
         }
     }
 }

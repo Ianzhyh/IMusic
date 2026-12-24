@@ -27,34 +27,55 @@ class PlaylistDetailViewModel @Inject constructor(
     val uiState: StateFlow<PlaylistDetailUiState> = _uiState.asStateFlow()
 
     private var lastLoader: (() -> Unit)? = null
+    private var loadJob: kotlinx.coroutines.Job? = null
+    private var loadGeneration: Long = 0L
 
     fun loadPlaylist(dissId: String, url: String? = null) {
         lastLoader = { loadPlaylist(dissId, url) }
+        val gen = ++loadGeneration
+        loadJob?.cancel()
         _uiState.update { PlaylistDetailUiState.Loading }
-        viewModelScope.launch {
+        loadJob = viewModelScope.launch {
             try {
                 if (url != null) {
-                    val songs = playlistProtocol.getPlaylistSongs(url)?.second ?: emptyList()
-                    _uiState.update { PlaylistDetailUiState.Success(songs) }
+                    val result = playlistProtocol.getPlaylistSongs(url)
+                    if (gen != loadGeneration) return@launch
+                    if (result == null) {
+                        _uiState.update { PlaylistDetailUiState.Error("加载歌单失败") }
+                    } else {
+                        _uiState.update { PlaylistDetailUiState.Success(result.second) }
+                    }
                 } else {
                     val info = playlistProtocol.getPlaylistDetailInfo(dissId)
+                    if (gen != loadGeneration) return@launch
                     _uiState.update { PlaylistDetailUiState.Success(songs = info.songs, coverUrl = info.coverUrl) }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _uiState.update { PlaylistDetailUiState.Error(e.message ?: "加载失败") }
+                if (gen == loadGeneration) {
+                    _uiState.update { PlaylistDetailUiState.Error(e.message ?: "加载失败") }
+                }
             }
         }
     }
 
     fun loadToplist(topId: Int) {
         lastLoader = { loadToplist(topId) }
+        val gen = ++loadGeneration
+        loadJob?.cancel()
         _uiState.update { PlaylistDetailUiState.Loading }
-        viewModelScope.launch {
+        loadJob = viewModelScope.launch {
             try {
                 val songs = playlistProtocol.getNewSongs(topId)
+                if (gen != loadGeneration) return@launch
                 _uiState.update { PlaylistDetailUiState.Success(songs) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _uiState.update { PlaylistDetailUiState.Error(e.message ?: "加载失败") }
+                if (gen == loadGeneration) {
+                    _uiState.update { PlaylistDetailUiState.Error(e.message ?: "加载失败") }
+                }
             }
         }
     }

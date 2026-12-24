@@ -70,12 +70,29 @@ internal class DynamicLruCacheEvictor(initialMaxBytes: Long) : CacheEvictor {
         onSpanAdded(cache, newSpan)
     }
 
-    /** 运行时更新最大字节上限并立刻回收超出的旧分片。 */
-    @Synchronized
+    /** 运行时更新最大字节上限并立刻回收超出的旧分片（不在持锁期间回调 SimpleCache，避免 AB-BA 死锁）。 */
     fun updateMaxBytes(newMaxBytes: Long, cache: Cache?) {
-        maxBytes = newMaxBytes.coerceAtLeast(MIN_CACHE_BYTES)
-        if (cache != null) {
-            evictCache(cache, 0L)
+        val targetLimit = newMaxBytes.coerceAtLeast(MIN_CACHE_BYTES)
+        synchronized(this) {
+            maxBytes = targetLimit
+        }
+        if (cache == null) return
+        val attempted = HashSet<CacheSpan>()
+        while (true) {
+            val oldest = synchronized(this) {
+                if (currentSize <= maxBytes) return
+                leastRecentlyUsed.firstOrNull { it !in attempted }
+            } ?: return
+            attempted.add(oldest)
+            try {
+                cache.removeSpan(oldest)
+            } catch (_: Exception) {
+                synchronized(this) {
+                    if (leastRecentlyUsed.remove(oldest)) {
+                        currentSize = (currentSize - oldest.length).coerceAtLeast(0L)
+                    }
+                }
+            }
         }
     }
 
@@ -162,7 +179,7 @@ class MediaDownloadCache @Inject constructor(
         runCatching {
             val prefix = "song:$songmid:"
             c.keys.toList()
-                .filter { it.startsWith(prefix) || it.contains(songmid) }
+                .filter { it.startsWith(prefix) }
                 .forEach { key -> runCatching { c.removeResource(key) } }
         }.onFailure { Log.w(TAG, "移除单曲缓存失败: $songmid", it) }
     }
@@ -187,7 +204,13 @@ class MediaDownloadCache @Inject constructor(
             val parsed = runCatching { URI(resolvedUrl) }.getOrNull()
             val lastSeg = parsed?.path?.substringAfterLast('/').orEmpty()
             if (cleanMid.isNotEmpty() && quality != null) {
-                return "song:$cleanMid:${quality.prefKey}"
+                val filePrefix = lastSeg.take(4).uppercase()
+                    .takeIf { it.length == 4 && it[0].isLetter() && it.all(Char::isLetterOrDigit) }
+                return if (filePrefix != null) {
+                    "song:$cleanMid:${quality.prefKey}:$filePrefix"
+                } else {
+                    "song:$cleanMid:${quality.prefKey}"
+                }
             }
             if (cleanMid.isNotEmpty()) {
                 val ext = lastSeg.substringAfterLast('.', "").lowercase()

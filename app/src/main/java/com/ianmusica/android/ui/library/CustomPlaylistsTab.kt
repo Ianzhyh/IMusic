@@ -2,6 +2,7 @@ package com.ianmusica.android.ui.library
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +20,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,17 +48,26 @@ import com.ianmusica.android.R
 import com.ianmusica.android.domain.PlaylistCard
 import com.ianmusica.android.ui.components.IanAsyncImage
 import com.ianmusica.android.ui.components.IanHomeRowHorizontalPadding
+import com.ianmusica.android.ui.components.SpringPresets
 import com.ianmusica.android.ui.components.homeArtworkBorder
+import com.ianmusica.android.ui.components.liquidPressFeedback
 import com.kyant.capsule.ContinuousRoundedRectangle
+import com.kyant.shapes.Capsule
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassColors
+import io.github.neoruaa.glasmio.glass.BottomNavigationContact
 import io.github.neoruaa.glasmio.glass.GlassEmphasis
+import io.github.neoruaa.glasmio.glass.GlassSurface
+import io.github.neoruaa.glasmio.glass.GlassSurfaceStyle
 import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
+import io.github.neoruaa.glasmio.glass.LocalGlassSurfaceStyle
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.icons.SfSymbol
 import io.github.neoruaa.glasmio.ui.GlasmioButton
 import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
 import io.github.neoruaa.glasmio.ui.GlasmioMenu
+import io.github.neoruaa.glasmio.glass.LocalIosToolbarActionGroup
 import io.github.neoruaa.glasmio.ui.GlasmioMenuItem
 import kotlin.math.abs
 
@@ -108,19 +119,69 @@ internal fun LazyListScope.customPlaylistsItems(
                     textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.height(4.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    GlasmioButton(
-                        onClick = onCreateClick,
-                        emphasis = GlassEmphasis.Prominent,
+                val emptyCanvas = if (colors.isDark) colors.groupedBackground else Color.White
+                val emptyBackdrop = rememberCanvasBackdrop { drawRect(emptyCanvas) }
+                CompositionLocalProvider(
+                    LocalIosToolbarActionGroup provides null,
+                    LocalGlassSurfaceStyle provides GlassSurfaceStyle.Navigation,
+                ) {
+                    BottomNavigationContact(
+                        backdrop = emptyBackdrop,
+                        fillMaxWidth = false,
+                        modifier = Modifier.height(44.dp),
                     ) {
-                        SfIcon("plus", null, size = 14.dp)
-                        Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.lib_new_playlist))
-                    }
-                    GlasmioButton(onClick = onImportClick) {
-                        SfIcon("square.and.arrow.down", null, size = 14.dp)
-                        Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.lib_import_qq_playlist))
+                        GlassSurface(
+                            onClick = onCreateClick,
+                            emphasis = GlassEmphasis.Regular,
+                            style = GlassSurfaceStyle.Navigation,
+                            shape = Capsule(),
+                            navigationSurfaceColor = colors.accent.copy(alpha = 0.22f),
+                            backdrop = emptyBackdrop,
+                            nativeNavigationFlex = true,
+                            modifier = Modifier.height(44.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                SfIcon("plus", null, tint = colors.accent, size = 14.dp)
+                                Text(
+                                    text = stringResource(R.string.lib_new_playlist),
+                                    style = IosTypography.subheadline,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.accent,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(SpringPresets.LiquidContactRestingGap))
+                        GlassSurface(
+                            onClick = onImportClick,
+                            emphasis = GlassEmphasis.Regular,
+                            style = GlassSurfaceStyle.Navigation,
+                            shape = Capsule(),
+                            backdrop = emptyBackdrop,
+                            nativeNavigationFlex = true,
+                            modifier = Modifier.height(44.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                SfIcon("square.and.arrow.down", null, tint = colors.content, size = 14.dp)
+                                Text(
+                                    text = stringResource(R.string.lib_import_qq_playlist),
+                                    style = IosTypography.subheadline,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.content,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -128,44 +189,78 @@ internal fun LazyListScope.customPlaylistsItems(
         return
     }
 
-    // 精简双胶囊快捷操作条（不抢视觉重心，同时触手可及）
+    // 精简双胶囊快捷操作条（原生真折射 BottomNavigationContact，静止 8dp 净距）
     item(key = "custom-quick-pills") {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = IanHomeRowHorizontalPadding, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        val colors = LocalGlassColors.current
+        val pageCanvas = if (colors.isDark) colors.groupedBackground else Color.White
+        val actionBackdrop = rememberCanvasBackdrop { drawRect(pageCanvas) }
+        CompositionLocalProvider(
+            LocalIosToolbarActionGroup provides null,
+            LocalGlassSurfaceStyle provides GlassSurfaceStyle.Navigation,
         ) {
-            GlasmioButton(
-                onClick = onCreateClick,
-                size = GlasmioButtonSize.Medium,
-                emphasis = GlassEmphasis.Prominent,
-                modifier = Modifier.weight(1f),
+            BottomNavigationContact(
+                backdrop = actionBackdrop,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = IanHomeRowHorizontalPadding, vertical = 4.dp)
+                    .height(44.dp),
             ) {
-                SfIcon("plus", null, size = 14.dp)
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = stringResource(R.string.lib_new_playlist),
-                    style = IosTypography.subheadline,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            GlasmioButton(
-                onClick = onImportClick,
-                size = GlasmioButtonSize.Medium,
-                modifier = Modifier.weight(1f),
-            ) {
-                SfIcon("square.and.arrow.down", null, size = 14.dp)
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = stringResource(R.string.lib_import_qq_playlist),
-                    style = IosTypography.subheadline,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                GlassSurface(
+                    onClick = onCreateClick,
+                    emphasis = GlassEmphasis.Regular,
+                    style = GlassSurfaceStyle.Navigation,
+                    shape = Capsule(),
+                    navigationSurfaceColor = colors.accent.copy(alpha = 0.22f),
+                    backdrop = actionBackdrop,
+                    nativeNavigationFlex = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp),
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SfIcon("plus", null, tint = colors.accent, size = 14.dp)
+                        Text(
+                            text = stringResource(R.string.lib_new_playlist),
+                            style = IosTypography.subheadline,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            softWrap = false,
+                        )
+                    }
+                }
+                Spacer(Modifier.width(SpringPresets.LiquidContactRestingGap))
+                GlassSurface(
+                    onClick = onImportClick,
+                    emphasis = GlassEmphasis.Regular,
+                    style = GlassSurfaceStyle.Navigation,
+                    shape = Capsule(),
+                    backdrop = actionBackdrop,
+                    nativeNavigationFlex = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp),
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SfIcon("square.and.arrow.down", null, tint = colors.content, size = 14.dp)
+                        Text(
+                            text = stringResource(R.string.lib_import_qq_playlist),
+                            style = IosTypography.subheadline,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.content,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            softWrap = false,
+                        )
+                    }
+                }
             }
         }
     }
@@ -239,13 +334,16 @@ private fun CustomPlaylistGalleryCard(
     val removeLabel = stringResource(R.string.selection_remove)
     val moreDesc = stringResource(R.string.track_more_actions)
 
+    val cardInteraction = remember { MutableInteractionSource() }
     Column(
-        modifier = modifier.clickable(
-            interactionSource = null,
-            indication = null,
-            role = Role.Button,
-            onClick = onClick,
-        ),
+        modifier = modifier
+            .liquidPressFeedback(cardInteraction, pressedScale = 0.962f, pressedAlpha = 0.92f)
+            .clickable(
+                interactionSource = cardInteraction,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
     ) {
         Box(
             modifier = Modifier
@@ -292,13 +390,15 @@ private fun CustomPlaylistGalleryCard(
                     itemCount = 1,
                     backdrop = blurBackdrop,
                     anchor = { onOpen ->
+                        val menuBtnInteraction = remember { MutableInteractionSource() }
                         Box(
                             modifier = Modifier
                                 .size(28.dp)
+                                .liquidPressFeedback(menuBtnInteraction, pressedScale = 0.86f, pressedAlpha = 0.8f)
                                 .clip(CircleShape)
                                 .background(Color.Black.copy(alpha = 0.42f))
                                 .clickable(
-                                    interactionSource = null,
+                                    interactionSource = menuBtnInteraction,
                                     indication = null,
                                     role = Role.Button,
                                     onClickLabel = moreDesc,

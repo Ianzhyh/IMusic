@@ -15,19 +15,24 @@ import com.ianmusica.android.domain.PlaylistItem
  */
 internal object MediaUriResolver {
 
-    fun playbackUriFor(item: PlaylistItem): String {
+    fun playbackUriFor(
+        item: PlaylistItem,
+        streamRevision: Long = 0L,
+        maxQuality: com.ianmusica.android.domain.AudioQuality? = null,
+    ): String {
         val local = item.streamUrl
         return if (isLocalUri(local)) {
             local
         } else {
-            PlaybackConstants.buildPlaceholderUri(item.songmid, item.mediaMid)
+            PlaybackConstants.buildPlaceholderUri(item.songmid, item.mediaMid, streamRevision, maxQuality)
         }
     }
 
     /** 是否是不需要网络解析的本地 URI。 */
     fun isLocalUri(uri: String): Boolean {
         if (uri.isEmpty()) return false
-        return uri.startsWith("content://") ||
+        return uri.startsWith("localcrypto://") ||
+            uri.startsWith("content://") ||
             uri.startsWith("file://") ||
             uri.startsWith("asset://") ||
             uri.startsWith("android.resource://") ||

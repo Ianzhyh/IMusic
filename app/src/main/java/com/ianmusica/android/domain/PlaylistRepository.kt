@@ -13,6 +13,8 @@ interface PlaylistRepository {
     suspend fun getPlaylistSongs(url: String): Pair<String, List<Song>>?
     suspend fun getRecommendPlaylists(): List<PlaylistPreview>
     suspend fun getToplist(): List<ToplistPreview>
+    /** 官方分组排行榜（`musicToplist.ToplistInfoServer.GetAll` 保留巅峰榜/地区榜/特色榜/全球榜 4 组）。 */
+    suspend fun getToplistGroups(): List<ToplistGroup> = emptyList()
     suspend fun getNewSongs(topId: Int = 27): List<Song>
     suspend fun getPlaylistDetail(dissId: String): List<Song>
     suspend fun getPlaylistDetailInfo(dissId: String): PlaylistDetailResult =
@@ -39,6 +41,10 @@ interface PlaylistRepository {
 
     /** 真实「新碟上架」（`newalbum.NewAlbumServer.get_new_album_info`）。 */
     suspend fun getRealNewAlbums(limit: Int = 20): List<AlbumPreview> = emptyList()
+
+    /** 按地区拉取真实「新碟上架」（1=内地, 2=港台, 3=欧美, 4=韩国, 5=日本）。 */
+    suspend fun getRealNewAlbumsByArea(area: Int, limit: Int = 20): List<AlbumPreview> =
+        getRealNewAlbums(limit)
 
     /** 真实「推荐新歌」（`newsong.NewSongServer.get_new_song_info`：1=内地, 2=欧美, 3=日本, 4=韩国, 5=最新, 6=港台）。 */
     suspend fun getRealNewSongs(type: Int = 5): List<Song> = emptyList()

@@ -627,10 +627,12 @@ private fun FloatingLyricsOverlayCard(
     val secondaryDisplayText = when {
         !settings.showTranslation -> null
         currentLine != null && !currentLine.trans.isNullOrBlank() -> currentLine.trans
+        currentLine != null && !currentLine.roma.isNullOrBlank() -> currentLine.roma
         currentLine != null && nextLine != null && nextLine.text.isNotBlank() -> nextLine.text
         else -> null
     }
-    val isTranslationSecondary = currentLine != null && !currentLine.trans.isNullOrBlank()
+    val isTranslationSecondary = currentLine != null &&
+        (!currentLine.trans.isNullOrBlank() || !currentLine.roma.isNullOrBlank())
 
     fun touchInteraction() {
         lastInteractionAt = System.currentTimeMillis()

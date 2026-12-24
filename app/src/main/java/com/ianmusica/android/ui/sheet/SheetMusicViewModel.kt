@@ -44,12 +44,15 @@ class SheetMusicViewModel @Inject constructor(
     private val _state = MutableStateFlow<SheetMusicUiState>(SheetMusicUiState.Loading)
     val state: StateFlow<SheetMusicUiState> = _state.asStateFlow()
 
-    /** 当前歌曲 MID，用于「重试」时复用。 */
+    /** 当前歌曲 MID 与拉取任务，确保切换歌曲时取消旧请求并防旧结果覆盖。 */
     private var currentSongMid: String = ""
+    private var fetchJob: kotlinx.coroutines.Job? = null
 
     /** 首次进入或切换歌曲时调用。 */
     fun load(songMid: String) {
         if (songMid.isBlank()) {
+            fetchJob?.cancel()
+            currentSongMid = ""
             _state.value = SheetMusicUiState.Empty
             return
         }
@@ -57,39 +60,51 @@ class SheetMusicViewModel @Inject constructor(
             // 同一首歌且已有数据：不重复请求（页面返回再进入时省一次网络往返）。
             return
         }
+        fetchJob?.cancel()
         currentSongMid = songMid
         _state.value = SheetMusicUiState.Loading
-        viewModelScope.launch { fetch(songMid) }
+        fetchJob = viewModelScope.launch { fetch(songMid) }
     }
 
     /** 用户点「重试」。 */
     fun retry() {
         val mid = currentSongMid
         if (mid.isBlank()) return
+        fetchJob?.cancel()
         _state.value = SheetMusicUiState.Loading
-        viewModelScope.launch { fetch(mid) }
+        fetchJob = viewModelScope.launch { fetch(mid) }
     }
 
     private suspend fun fetch(songMid: String) {
-        val availability = runCatching { repository.checkAvailability(songMid) }
-        if (availability.isFailure) {
-            _state.value = SheetMusicUiState.Failed(availability.exceptionOrNull()?.message.orEmpty())
+        val availability = try {
+            repository.checkAvailability(songMid)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (songMid == currentSongMid) {
+                _state.value = SheetMusicUiState.Failed(e.message.orEmpty())
+            }
             return
         }
-        if (availability.getOrNull()?.hasAny != true) {
+        if (songMid != currentSongMid) return
+        if (!availability.hasAny) {
             _state.value = SheetMusicUiState.Empty
             return
         }
-        val sheets = runCatching {
-            repository.getSheets(
+        try {
+            val list = repository.getSheets(
                 songMid = songMid,
                 sources = setOf(SheetSource.USER_UPLOAD, SheetSource.ENGINE, SheetSource.CHONG_CHONG),
             )
-        }
-        sheets.onSuccess { list ->
-            _state.value = if (list.isEmpty()) SheetMusicUiState.Empty else SheetMusicUiState.Success(list)
-        }.onFailure { error ->
-            _state.value = SheetMusicUiState.Failed(error.message.orEmpty())
+            if (songMid == currentSongMid) {
+                _state.value = if (list.isEmpty()) SheetMusicUiState.Empty else SheetMusicUiState.Success(list)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (error: Exception) {
+            if (songMid == currentSongMid) {
+                _state.value = SheetMusicUiState.Failed(error.message.orEmpty())
+            }
         }
     }
 }

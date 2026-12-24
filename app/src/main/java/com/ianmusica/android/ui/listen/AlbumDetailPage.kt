@@ -35,10 +35,16 @@ fun AlbumDetailPage(
     onAddToPlaylist: (Song) -> Unit,
     /** 点击曲目行内的歌手名 → 跳转歌手页。 */
     onOpenArtist: (String, String) -> Unit = { _, _ -> },
+    /** 智能多歌手跳转回调（优先于 [onOpenArtist]，合作曲弹出多歌手选择浮层）。 */
+    onOpenSongArtists: ((Song) -> Unit)? = null,
     /** 当前专辑是否已被收藏至 QQ 音乐云端。 */
     isSaved: Boolean = false,
     /** 云端收藏 / 取消收藏专辑回调（参数为数字 albumId 与目标收藏状态）。 */
     onToggleSaveAlbum: ((Long, Boolean) -> Unit)? = null,
+    /** 联动外观「全幅沉浸封面」设置。 */
+    fullBleedImmersive: Boolean = false,
+    /** 打开专辑评论（参数为数字 albumId 字符串与专辑标题）。 */
+    onOpenComments: ((String, String) -> Unit)? = null,
     bottomPadding: Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
@@ -109,10 +115,16 @@ fun AlbumDetailPage(
                 onToggleSavePlaylist = toggleSaveCallback,
                 onSongClick = onSongClick,
                 onAddToPlaylist = onAddToPlaylist,
+                shareUrl = com.ianmusica.android.utils.ShareLinkParser.buildAlbumShareUrl(albummid),
+                deepLinkUrl = com.ianmusica.android.utils.ShareLinkParser.buildAlbumDeepLink(albummid),
                 onArtistClick = { song ->
-                    val artistId = song.artistId.ifEmpty { detail.artistId }
-                    if (artistId.isNotEmpty()) {
-                        onOpenArtist(artistId, song.artist.ifEmpty { detail.artist })
+                    if (onOpenSongArtists != null) {
+                        onOpenSongArtists(song)
+                    } else {
+                        val artistId = song.artistId.ifEmpty { detail.artistId }
+                        if (artistId.isNotEmpty()) {
+                            onOpenArtist(artistId, song.artist.ifEmpty { detail.artist })
+                        }
                     }
                 },
                 coverOverlay = if (albumDynamicCover != null && !albumDynamicCoverFailed) {
@@ -125,6 +137,10 @@ fun AlbumDetailPage(
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
+                } else null,
+                fullBleedImmersive = fullBleedImmersive,
+                onOpenComments = if (onOpenComments != null && detail.numericAlbumId > 0L) {
+                    { onOpenComments(detail.numericAlbumId.toString(), detail.name.ifEmpty { albumName }) }
                 } else null,
                 contentPadding = PaddingValues(bottom = bottomPadding),
                 modifier = modifier,

@@ -383,6 +383,23 @@ class MusicRepository @Inject constructor(
         dao.removeSongFromPlaylist(playlistId, songmid)
     }
 
+    /** 持久化本地歌单拖拽后的曲目顺序（直接更新 `PlaylistSongCrossRef.position`，零 Schema 迁移）。 */
+    suspend fun reorderPlaylistSongs(playlistId: Long, orderedSongmids: List<String>) {
+        if (playlistId <= 0L || orderedSongmids.isEmpty()) return
+        val clean = orderedSongmids.filter { it.isNotBlank() }.distinct()
+        if (clean.isEmpty()) return
+        db.withTransaction {
+            clean.chunked(SQLITE_BATCH_SIZE).forEachIndexed { chunkIdx, chunk ->
+                val offset = chunkIdx * SQLITE_BATCH_SIZE
+                dao.insertPlaylistSongCrossRefs(
+                    chunk.mapIndexed { idx, mid ->
+                        PlaylistSongCrossRef(playlistId, mid, position = offset + idx)
+                    },
+                )
+            }
+        }
+    }
+
     /**
      * 批量从歌单移除（分批事务，支持 >999 首不触碰 SQLite 变量上限）。
      *

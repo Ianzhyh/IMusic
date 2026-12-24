@@ -43,6 +43,10 @@ class LocalMusicRepositoryMappingTest {
         every { cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM) } returns 1
         every { cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID) } returns 4
         every { cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION) } returns 2
+        every { cursor.getColumnIndex(MediaStore.Audio.Media.IS_MUSIC) } returns -1
+        every { cursor.getColumnIndex(MediaStore.Audio.Media.MIME_TYPE) } returns -1
+        every { cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME) } returns -1
+        every { cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH) } returns -1
 
         var currentRow = -1
         every { cursor.moveToNext() } answers {
@@ -154,5 +158,64 @@ class LocalMusicRepositoryMappingTest {
         assertEquals("android.permission.READ_MEDIA_AUDIO", LocalMusicRepository.requiredPermission(34))
         assertEquals("android.permission.READ_EXTERNAL_STORAGE", LocalMusicRepository.requiredPermission(32))
         assertEquals("android.permission.READ_EXTERNAL_STORAGE", LocalMusicRepository.requiredPermission(24))
+    }
+
+    private fun filterCursor(rows: List<Map<String, Any?>>): Cursor {
+        val cursor = mockk<Cursor>(relaxed = true)
+        val colToField = mapOf(
+            0 to "id", 1 to "title", 2 to "artist", 3 to "album", 4 to "albumId", 5 to "duration",
+            6 to "isMusic", 7 to "mime", 8 to "displayName", 9 to "relativePath"
+        )
+        every { cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID) } returns 0
+        every { cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE) } returns 1
+        every { cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST) } returns 2
+        every { cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM) } returns 3
+        every { cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID) } returns 4
+        every { cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION) } returns 5
+        every { cursor.getColumnIndex(MediaStore.Audio.Media.IS_MUSIC) } returns 6
+        every { cursor.getColumnIndex(MediaStore.Audio.Media.MIME_TYPE) } returns 7
+        every { cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME) } returns 8
+        every { cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH) } returns 9
+        var current = -1
+        every { cursor.moveToNext() } answers { current++; current < rows.size }
+        every { cursor.getLong(any()) } answers { (rows[current][colToField[firstArg()]!!] as Number).toLong() }
+        every { cursor.getInt(any()) } answers { (rows[current][colToField[firstArg()]!!] as? Number)?.toInt() ?: 0 }
+        every { cursor.getString(any()) } answers { rows[current][colToField[firstArg()]!!] as? String }
+        return cursor
+    }
+
+    @Test
+    fun `录音铃声通知音不进入本地音乐列表`() {
+        val rows = filterCursor(listOf(
+            mapOf("id" to 1L, "title" to "我的歌", "artist" to "歌手", "album" to "专辑", "albumId" to 1L, "duration" to 180000L, "isMusic" to 1, "mime" to "audio/flac", "displayName" to "song.flac", "relativePath" to "Music/"),
+            mapOf("id" to 2L, "title" to "录音1", "artist" to "我", "album" to "", "albumId" to 0L, "duration" to 30000L, "isMusic" to 1, "mime" to "audio/mp4", "displayName" to "rec.m4a", "relativePath" to "Recordings/"),
+            mapOf("id" to 3L, "title" to "memo", "artist" to "", "album" to "", "albumId" to 0L, "duration" to 30000L, "isMusic" to 1, "mime" to "audio/amr", "displayName" to "memo.amr", "relativePath" to "Music/"),
+            mapOf("id" to 4L, "title" to "来电", "artist" to "", "album" to "", "albumId" to 0L, "duration" to 5000L, "isMusic" to 1, "mime" to "audio/ogg", "displayName" to "ring.ogg", "relativePath" to "Ringtones/"),
+            mapOf("id" to 5L, "title" to "通知音", "artist" to "", "album" to "", "albumId" to 0L, "duration" to 1000L, "isMusic" to 1, "mime" to "audio/ogg", "displayName" to "notify.ogg", "relativePath" to "Notifications/"),
+            mapOf("id" to 6L, "title" to "Screen Recording", "artist" to "", "album" to "", "albumId" to 0L, "duration" to 30000L, "isMusic" to 1, "mime" to "audio/mp4", "displayName" to "Screen Recording 1.mp4", "relativePath" to "Movies/"),
+            mapOf("id" to 7L, "title" to "语音备忘", "artist" to "", "album" to "", "albumId" to 0L, "duration" to 30000L, "isMusic" to 1, "mime" to "audio/mp4", "displayName" to "a.m4a", "relativePath" to "Music/")
+        ))
+        val mapped = repository.mapCursorRows(rows)
+        assertEquals(listOf(1L), mapped.map { it.mediaId })
+    }
+
+    @Test
+    fun `纯过滤策略`() {
+        assertTrue(LocalMusicFilter.isMusic("audio/flac", "Music/", "晴天", 200000L, true))
+        assertTrue(!LocalMusicFilter.isMusic("audio/mp4", "Recordings/", "录音", 200000L, true))
+        assertTrue(!LocalMusicFilter.isMusic("audio/ogg", "Ringtones/", "来电", 200000L, true))
+        assertTrue(!LocalMusicFilter.isMusic("audio/flac", "Music/", "录音文件", 200000L, true))
+        assertTrue(!LocalMusicFilter.isMusic("audio/flac", "Music/", "晴天", 200000L, false))
+        // Real phone samples: MediaStore reports IS_MUSIC=1 for these non-music rows.
+        assertTrue(!LocalMusicFilter.isMusic("audio/mp4", "Download/WeiXin/", "2026年06月03日 19点52分", 413416L, true, "2026年06月03日 19点52分.m4a"))
+        assertTrue(!LocalMusicFilter.isMusic("audio/mp4", "Download/WeiXin/", "06-22-2026 16.46", 606112L, true, "06-22-2026 16.46.m4a"))
+        assertTrue(!LocalMusicFilter.isMusic("audio/mp4", "Download/QQ/", "obj_w5rDlsOJwrLDjj7CmsOj_7969198017", 47694L, true, "obj_w5rDlsOJwrLDjj7CmsOj_7969198017.m4a"))
+        assertTrue(!LocalMusicFilter.isMusic("audio/mpeg", "Music/_.MscDir/", "MscDIValidatorDat", 0L, true, "MscDIValidatorDat.mp3"))
+        assertTrue(!LocalMusicFilter.isMusic("audio/mpeg", "Download/BaiduNetdisk/我的资源/", "风骚律师片头曲电话铃声", 17067L, true, "风骚律师片头曲电话铃声.mp3"))
+        // Legitimate local music in Music and in a third-party download folder remains visible.
+        assertTrue(LocalMusicFilter.isMusic("audio/mpeg", "Music/", "晴天", 200000L, true, "4_6030374829385852674.mp3"))
+        assertTrue(LocalMusicFilter.isMusic("audio/flac", "Download/KuGouLite/Music/", "陶喆 - 飞机场的10：30", 200000L, true, "陶喆 - 飞机场的10：30.kgm.flac"))
+        // QQ 音乐加密文件由加密曲库识别后并入本地列表；MediaStore 原始行不直接展示，避免被当成普通音频播放。
+        assertTrue(!LocalMusicFilter.isMusic("audio/flac", "Music/QQMusic/song/", "路小雨", 0L, true, "周杰伦 - 路小雨 [mqms2].mflac2.flac"))
     }
 }

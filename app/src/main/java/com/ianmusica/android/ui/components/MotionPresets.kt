@@ -1,6 +1,7 @@
 package com.ianmusica.android.ui.components
 
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.EnterTransition
@@ -9,6 +10,18 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.ianmusica.android.theme.Motion
@@ -90,6 +103,61 @@ object SpringPresets {
      * 2. 长按/拖拽或顶栏滑动收折靠近时自然跨过 `3.dp` 阈值，拉出真实折射水滴颈部。
      */
     val LiquidContactRestingGap: Dp = 8.dp
+}
+
+/**
+ * 统一 iOS 26 液态弹性按压反馈（零组合期状态读取，全部缩放与透明度延迟至 `graphicsLayer`）：
+ * 消除无水波纹 `clickable(indication = null)` 导致的「点了没反应」僵硬手感。
+ */
+fun Modifier.liquidPressFeedback(
+    interactionSource: MutableInteractionSource,
+    pressedScale: Float = 0.962f,
+    pressedAlpha: Float = 0.88f,
+): Modifier = composed {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val progress = animateFloatAsState(
+        targetValue = if (pressed) 1f else 0f,
+        animationSpec = SpringPresets.liquidPress(),
+        label = "UnifiedLiquidPress",
+    )
+    this.graphicsLayer {
+        val p = progress.value
+        val s = 1f + (pressedScale - 1f) * p
+        scaleX = s
+        scaleY = s
+        alpha = (1f + (pressedAlpha - 1f) * p).coerceIn(0.4f, 1f)
+    }
+}
+
+/** 带统一弹性按压反馈与可选轻震的无水波纹点击修饰符。 */
+fun Modifier.clickableWithLiquidPress(
+    enabled: Boolean = true,
+    role: Role? = Role.Button,
+    pressedScale: Float = 0.962f,
+    pressedAlpha: Float = 0.88f,
+    hapticOnClick: Boolean = false,
+    onClick: () -> Unit,
+): Modifier = composed {
+    val interactionSource = remember { MutableInteractionSource() }
+    val haptics = LocalHapticFeedback.current
+    this
+        .liquidPressFeedback(
+            interactionSource = interactionSource,
+            pressedScale = pressedScale,
+            pressedAlpha = pressedAlpha,
+        )
+        .clickable(
+            interactionSource = interactionSource,
+            indication = null,
+            enabled = enabled,
+            role = role,
+            onClick = {
+                if (hapticOnClick) {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                onClick()
+            },
+        )
 }
 
 /**

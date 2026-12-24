@@ -106,7 +106,7 @@ class OutputChannelProbe @Inject constructor(
         const val DEFAULT_CHANNELS = 2
 
         /** 可能支持多声道的输出类型给一个足够放 7.1(12ch) 的上限。 */
-        private const val MULTICHANNEL_CAPABLE = 12
+        const val MULTICHANNEL_CAPABLE = 12
 
         /** 纯函数推断单个输出设备支持的最大声道数（便于纯 JVM 单元测试覆盖）。 */
         internal fun inferDeviceChannels(deviceType: Int, reportedChannelCounts: IntArray): Int {

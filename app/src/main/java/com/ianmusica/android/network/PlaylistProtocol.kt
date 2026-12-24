@@ -10,6 +10,7 @@ import com.ianmusica.android.domain.PlaylistPreview
 import com.ianmusica.android.domain.PlaylistRepository
 import com.ianmusica.android.domain.RadarPageResult
 import com.ianmusica.android.domain.Song
+import com.ianmusica.android.domain.ToplistGroup
 import com.ianmusica.android.domain.ToplistPreview
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -590,49 +591,62 @@ class PlaylistProtocol @Inject constructor(
     }
 
     /** 真实「新碟上架」（newalbum.NewAlbumServer.get_new_album_info）。 */
-    override suspend fun getRealNewAlbums(limit: Int): List<AlbumPreview> = withContext(Dispatchers.IO) {
-        try {
-            val dataJson = JSONObject().apply {
-                put("comm", jsonParser.buildCommJson())
-                put("req_1", JSONObject().apply {
-                    put("module", "newalbum.NewAlbumServer")
-                    put("method", "get_new_album_info")
-                    put("param", JSONObject().apply {
-                        put("area", 1)
-                        put("start", 0)
-                        put("sin", 0)
-                        put("num", limit.coerceIn(6, 30))
+    override suspend fun getRealNewAlbums(limit: Int): List<AlbumPreview> =
+        getRealNewAlbumsByArea(area = 1, limit = limit)
+
+    /** 按地区拉取真实「新碟上架」（1=内地, 2=港台, 3=欧美, 4=韩国, 5=日本）。 */
+    override suspend fun getRealNewAlbumsByArea(area: Int, limit: Int): List<AlbumPreview> =
+        withContext(Dispatchers.IO) {
+            try {
+                val dataJson = JSONObject().apply {
+                    put("comm", jsonParser.buildCommJson())
+                    put("req_1", JSONObject().apply {
+                        put("module", "newalbum.NewAlbumServer")
+                        put("method", "get_new_album_info")
+                        put("param", JSONObject().apply {
+                            put("area", area.coerceIn(1, 5))
+                            put("start", 0)
+                            put("sin", 0)
+                            put("num", limit.coerceIn(6, 30))
+                        })
                     })
-                })
+                }
+                val root = postMusicu(dataJson)
+                parseNewAlbums(root)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("PlaylistProtocol", "getRealNewAlbumsByArea area=$area error", e)
+                emptyList()
             }
-            val root = postMusicu(dataJson)
-            val albums = root.optJSONObject("req_1")
-                ?.optJSONObject("data")
-                ?.optJSONArray("albums")
-                ?: return@withContext emptyList()
-            val out = mutableListOf<AlbumPreview>()
-            for (i in 0 until albums.length()) {
-                val alb = albums.optJSONObject(i) ?: continue
-                val mid = alb.optString("mid", "")
-                val name = alb.optString("name", "")
-                if (mid.isBlank() || name.isBlank()) continue
-                val artist = jsonParser.parseSingerNames(alb.optJSONArray("singers"))
-                    .ifEmpty { jsonParser.parseSingerNames(alb.optJSONArray("singer")) }
-                out.add(
-                    AlbumPreview(
-                        id = mid,
-                        name = name,
-                        artist = artist,
-                        coverUrl = "https://y.gtimg.cn/music/photo_new/T002R500x500M000$mid.jpg",
-                        date = alb.optString("release_time", ""),
-                    )
-                )
-            }
-            out
-        } catch (e: Exception) {
-            Log.w("PlaylistProtocol", "getRealNewAlbums error", e)
-            emptyList()
         }
+
+    internal fun parseNewAlbums(root: JSONObject): List<AlbumPreview> {
+        val albums = root.optJSONObject("req_1")
+            ?.optJSONObject("data")
+            ?.optJSONArray("albums")
+            ?: root.optJSONObject("data")?.optJSONArray("albums")
+            ?: return emptyList()
+        val out = ArrayList<AlbumPreview>(albums.length())
+        val seen = HashSet<String>(albums.length())
+        for (i in 0 until albums.length()) {
+            val alb = albums.optJSONObject(i) ?: continue
+            val mid = alb.optString("mid", "").trim()
+            val name = alb.optString("name", "").trim()
+            if (mid.isBlank() || name.isBlank() || !seen.add(mid)) continue
+            val artist = jsonParser.parseSingerNames(alb.optJSONArray("singers"))
+                .ifEmpty { jsonParser.parseSingerNames(alb.optJSONArray("singer")) }
+            out.add(
+                AlbumPreview(
+                    id = mid,
+                    name = name,
+                    artist = artist,
+                    coverUrl = "https://y.gtimg.cn/music/photo_new/T002R500x500M000$mid.jpg",
+                    date = alb.optString("release_time", "").trim(),
+                )
+            )
+        }
+        return out
     }
 
     /** 真实「最新推荐新歌」（newsong.NewSongServer.get_new_song_info：1=内地, 2=欧美, 3=日本, 4=韩国, 5=最新, 6=港台）。 */
@@ -738,7 +752,10 @@ class PlaylistProtocol @Inject constructor(
         return null
     }
 
-    override suspend fun getToplist(): List<ToplistPreview> = withContext(Dispatchers.IO) {
+    override suspend fun getToplist(): List<ToplistPreview> =
+        getToplistGroups().flatMap { it.toplists }
+
+    override suspend fun getToplistGroups(): List<ToplistGroup> = withContext(Dispatchers.IO) {
         try {
             val dataJson = JSONObject().apply {
                 put("comm", jsonParser.buildCommJson())
@@ -749,43 +766,65 @@ class PlaylistProtocol @Inject constructor(
                 })
             }
             val jsonObj = postMusicu(dataJson)
-            val items = mutableListOf<ToplistPreview>()
-            val reqData = jsonObj.optJSONObject("req_1")?.optJSONObject("data") ?: return@withContext emptyList()
-            val groups = reqData.optJSONArray("group") ?: return@withContext emptyList()
-            for (i in 0 until groups.length()) {
-                val group = groups.optJSONObject(i) ?: continue
-                val toplists = group.optJSONArray("toplist") ?: continue
-                for (j in 0 until toplists.length()) {
-                    val tl = toplists.optJSONObject(j) ?: continue
-                    val songList = mutableListOf<ToplistSong>()
-                    val songs = tl.optJSONArray("song")
-                    if (songs != null) {
-                        for (k in 0 until minOf(songs.length(), 3)) {
-                            val s = songs.optJSONObject(k) ?: continue
-                            songList.add(
-                                ToplistSong(
-                                    songName = s.optString("title", ""),
-                                    singerName = s.optString("singerName", "")
-                                )
-                            )
-                        }
-                    }
-                    items.add(
-                        ToplistItem(
-                            topId = tl.optInt("topId", 0),
-                            topName = tl.optString("title", ""),
-                            frontPicUrl = tl.optString("mbFrontPicUrl", tl.optString("frontPicUrl", ""))
-                                .replace("http://", "https://"),
-                            songList = songList
-                        ).toDomainModel()
-                    )
-                }
-            }
-            items
+            parseToplistGroups(jsonObj)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Log.e("PlaylistProtocol", "getToplist error", e)
+            Log.e("PlaylistProtocol", "getToplistGroups error", e)
             emptyList()
         }
+    }
+
+    internal fun parseToplistGroups(jsonObj: JSONObject): List<ToplistGroup> {
+        val reqData = jsonObj.optJSONObject("req_1")?.optJSONObject("data")
+            ?: jsonObj.optJSONObject("data")
+            ?: return emptyList()
+        val groups = reqData.optJSONArray("group") ?: return emptyList()
+        val result = ArrayList<ToplistGroup>(groups.length())
+        for (i in 0 until groups.length()) {
+            val group = groups.optJSONObject(i) ?: continue
+            val groupName = group.optString("groupName", "").trim()
+            val toplists = group.optJSONArray("toplist") ?: continue
+            val items = ArrayList<ToplistPreview>(toplists.length())
+            for (j in 0 until toplists.length()) {
+                val tl = toplists.optJSONObject(j) ?: continue
+                val topId = tl.optInt("topId", 0)
+                val title = tl.optString("title", "").trim()
+                if (topId <= 0 || title.isEmpty()) continue
+                val songList = mutableListOf<ToplistSong>()
+                val songs = tl.optJSONArray("song")
+                if (songs != null) {
+                    for (k in 0 until minOf(songs.length(), 3)) {
+                        val s = songs.optJSONObject(k) ?: continue
+                        songList.add(
+                            ToplistSong(
+                                songName = s.optString("title", ""),
+                                singerName = s.optString("singerName", ""),
+                            )
+                        )
+                    }
+                }
+                val pic = tl.optString("mbFrontPicUrl", tl.optString("frontPicUrl", ""))
+                    .replace("http://", "https://")
+                items.add(
+                    ToplistItem(
+                        topId = topId,
+                        topName = title,
+                        frontPicUrl = pic,
+                        songList = songList,
+                    ).toDomainModel().copy(
+                        listenCount = tl.optLong("listenNum", 0L),
+                    )
+                )
+            }
+            if (items.isNotEmpty()) {
+                result += ToplistGroup(
+                    groupName = groupName.ifBlank { "排行榜" },
+                    toplists = items,
+                )
+            }
+        }
+        return result
     }
 
     /**

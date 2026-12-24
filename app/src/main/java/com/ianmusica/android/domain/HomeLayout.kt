@@ -274,6 +274,19 @@ fun HomeLayout.moveModule(from: Int, to: Int): HomeLayout {
     return copy(modules = list)
 }
 
+/** 按可见模块下标拖拽移位（保持隐藏模块相对位置不变）。 */
+fun HomeLayout.moveVisibleModule(fromVisibleIndex: Int, toVisibleIndex: Int): HomeLayout {
+    val visibleIds = visibleModules.map { it.id }
+    if (fromVisibleIndex == toVisibleIndex ||
+        fromVisibleIndex !in visibleIds.indices ||
+        toVisibleIndex !in visibleIds.indices
+    ) return this
+    val fromFull = modules.indexOfFirst { it.id == visibleIds[fromVisibleIndex] }
+    val toFull = modules.indexOfFirst { it.id == visibleIds[toVisibleIndex] }
+    if (fromFull < 0 || toFull < 0) return this
+    return moveModule(fromFull, toFull)
+}
+
 /**
  * 上移**一个可见位**（已在最上面则不动）。
  *

@@ -83,11 +83,14 @@ class SearchViewModel @Inject constructor(
             val words = try {
                 searchProtocol.hotSearchWords()
             } catch (e: CancellationException) {
+                hotWordsRequested = false
                 throw e
             } catch (e: Exception) {
                 Log.w("SearchViewModel", "hotSearchWords failed", e)
+                hotWordsRequested = false
                 emptyList()
             }
+            if (words.isEmpty()) hotWordsRequested = false
             _uiState.update { it.copy(hotWords = words) }
         }
     }

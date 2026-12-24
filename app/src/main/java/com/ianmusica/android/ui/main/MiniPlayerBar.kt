@@ -379,13 +379,9 @@ fun MiniPlayerBar(
                     .drawWithContent {
                         val layer = contentLayer
                         val transitioning = isTransitioningProvider()
-                        if (layer != null) {
-                            layer.record { this@drawWithContent.drawContent() }
-                            if (!transitioning) {
-                                layer.alpha = 1f
-                                drawLayer(layer)
-                            }
-                        } else if (!transitioning) {
+                        if (transitioning) {
+                            layer?.record { this@drawWithContent.drawContent() }
+                        } else {
                             drawContent()
                         }
                     },

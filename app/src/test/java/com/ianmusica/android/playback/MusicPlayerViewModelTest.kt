@@ -19,6 +19,9 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.unmockkAll
 import io.mockk.verify
+import io.mockk.coVerify
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -31,6 +34,10 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -79,12 +86,16 @@ class MusicPlayerViewModelTest {
 
         appPreferences = mockk(relaxed = true)
         every { appPreferences.showTranslationFlow } returns flowOf(false)
+        every { appPreferences.showPhoneticFlow } returns flowOf(true)
+        every { appPreferences.phoneticPositionFlow } returns flowOf(com.ianmusica.android.domain.LyricPhoneticPosition.AUTO)
         every { appPreferences.audioQualityFlow } returns flowOf("无损")
         every { appPreferences.audioQualityStateFlow } returns MutableStateFlow("无损")
         every { appPreferences.bgDriftSpeedFlow } returns flowOf(1f)
         every { appPreferences.bgColorIntensityFlow } returns flowOf(1f)
         every { appPreferences.playerVolumeFlow } returns flowOf(1f)
         every { appPreferences.playerVolumeStateFlow } returns MutableStateFlow(1f)
+        every { appPreferences.crossfadeSecondsFlow } returns flowOf(0)
+        every { appPreferences.crossfadeSecondsStateFlow } returns MutableStateFlow(0)
         radioModeState.value = false
         every { appPreferences.radioModeStateFlow } returns radioModeState
 
@@ -592,5 +603,122 @@ class MusicPlayerViewModelTest {
         assertEquals(expectedLyrics, viewModel.uiState.value.lyrics)
         org.junit.Assert.assertFalse(viewModel.uiState.value.lyricsLoading)
         io.mockk.coVerify(exactly = 1) { lyricsLoader.loadFor("first_song") }
+    }
+
+    @Test
+    fun `暂停或缓冲时进度条和总时长仍从真实播放器同步，不因isPlaying为false被禁用`() = runTest(testDispatcher) {
+        setPlaylist(testItems(), 0)
+        every { mediaController.currentMediaItem } returns MediaItem.Builder().setMediaId("s1").build()
+        every { mediaController.duration } returns 180_000L
+        every { mediaController.currentPosition } returns 42_500L
+        every { mediaController.isPlaying } returns false
+        every { mediaController.mediaItemCount } returns 3
+        val listener = MusicPlayerViewModel::class.java.getDeclaredField("playerListener").apply { isAccessible = true }.get(viewModel) as Player.Listener
+        listener.onEvents(mediaController, io.mockk.mockk(relaxed = true))
+        assertEquals(180_000L, viewModel.uiState.value.durationMs)
+        assertEquals(42_500L, viewModel.currentPositionMs.value)
+        assertFalse(viewModel.uiState.value.isPlaying)
+    }
+
+    @Test
+    fun `AAC已校验时长在播放器暂未给出duration时作为进度条兜底`() = runTest(testDispatcher) {
+        setPlaylist(testItems(), 0)
+        every { mediaController.currentMediaItem } returns MediaItem.Builder().setMediaId("s1").build()
+        every { mediaController.duration } returns 0L
+        every { streamUrlCacheRepository.lastResultFor("s1") } returns com.ianmusica.android.network.StreamResult(
+            "https://isure6.stream.qqmusic.qq.com/C600s1.m4a?vkey=a", AudioQuality.STANDARD,
+            source = com.ianmusica.android.network.StreamSource.XUNHUI, durationMs = 192_080L,
+        )
+        val listener = MusicPlayerViewModel::class.java.getDeclaredField("playerListener").apply { isAccessible = true }.get(viewModel) as Player.Listener
+        listener.onPlaybackStateChanged(Player.STATE_READY)
+        assertEquals(192_080L, viewModel.uiState.value.durationMs)
+    }
+
+    @Test
+    fun `切音质立即用目标档严格取流并换新媒体源URI，失败不篡改当前真实档位`() = runTest(testDispatcher) {
+        setPlaylist(testItems(), 0)
+        val old = MediaItem.Builder().setMediaId("s1")
+            .setUri("ianmusic://songmid/s1?mediaMid=mid1&streamRevision=1").build()
+        every { mediaController.currentMediaItem } returns old
+        every { mediaController.currentPosition } returns 30_000L
+        every { mediaController.currentMediaItemIndex } returns 0
+        every { mediaController.playWhenReady } returns true
+        every { mediaController.isPlaying } returns true
+        coEvery { streamUrlCacheRepository.getExactQualityStreamUrl("s1", AudioQuality.LOSSLESS, null) } returns
+            "https://ws.stream.qqmusic.qq.com/F000s1.flac?vkey=flac"
+        every { streamUrlCacheRepository.getActualQuality("s1") } returns AudioQuality.LOSSLESS
+        every { streamUrlCacheRepository.getActualStreamUrl("s1") } returns "https://ws.stream.qqmusic.qq.com/F000s1.flac?vkey=flac"
+        viewModel.reloadCurrentTrack(AudioQuality.LOSSLESS)
+        advanceUntilIdle()
+        val slot = io.mockk.slot<MediaItem>()
+        coVerify(exactly = 1) { streamUrlCacheRepository.getExactQualityStreamUrl("s1", AudioQuality.LOSSLESS, null) }
+        verify(exactly = 1) { mediaController.replaceMediaItem(0, capture(slot)) }
+        assertEquals("s1", slot.captured.mediaId)
+        // JVM 的 android.net.Uri.parse 是 stub；版本/目标串本身由纯 URI 测试覆盖。
+        val rebuiltUri = MediaUriResolver.playbackUriFor(
+            queueManager.playlist.value[0], streamRevision = 2L, maxQuality = AudioQuality.LOSSLESS,
+        )
+        assertTrue(rebuiltUri.contains("streamRevision=2"))
+        assertTrue(rebuiltUri.contains("maxQuality=lossless"))
+        verify(atLeast = 1) { mediaController.prepare() }
+        verify(atLeast = 1) { mediaController.playWhenReady = true }
+        assertEquals(AudioQuality.LOSSLESS.label, viewModel.uiState.value.audioQualityLabel)
+        assertNull(viewModel.uiState.value.playbackError)
+    }
+
+    @Test
+    fun `预取尚在途时自然播完不会被吞掉，预取返回后立即切入第一首新歌并播放`() = runTest(testDispatcher) {
+        radioModeState.value = true
+        every { mediaController.repeatMode } returns Player.REPEAT_MODE_OFF
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        coEvery { playlistRepository.getSimilarSongs("s3") } coAnswers {
+            gate.await()
+            listOf(com.ianmusica.android.domain.Song(id = "sim1", title = "Similar 1", artist = "A1", albumUrl = ""))
+        }
+        setPlaylist(testItems(), 2)
+        every { mediaController.currentMediaItemIndex } returns 2
+        every { mediaController.currentMediaItem } returns MediaItem.Builder().setMediaId("s3").build()
+        val listener = MusicPlayerViewModel::class.java.getDeclaredField("playerListener").apply { isAccessible = true }.get(viewModel) as Player.Listener
+
+        viewModel.maybePrefetchRadioAhead()
+        runCurrent()
+        // 预取尚未完成，最后一首自然播完；旧实现会被 inFlight 直接 return，然后永远停住。
+        listener.onPlaybackStateChanged(Player.STATE_ENDED)
+        runCurrent()
+        assertEquals(3, queueManager.playlist.value.size)
+        verify(exactly = 0) { mediaController.seekToDefaultPosition(any()) }
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(4, queueManager.playlist.value.size)
+        assertEquals("sim1", queueManager.playlist.value.last().songmid)
+        verify(exactly = 1) { mediaController.seekToDefaultPosition(3) }
+        verify(atLeast = 1) { mediaController.playWhenReady = true }
+    }
+
+    @Test
+    fun `预取失败时自然播完仍会立即请求续播并给出明确结果而非静默暂停`() = runTest(testDispatcher) {
+        radioModeState.value = true
+        every { mediaController.repeatMode } returns Player.REPEAT_MODE_OFF
+        var calls = 0
+        coEvery { playlistRepository.getSimilarSongs("s3") } coAnswers {
+            calls++
+            if (calls == 1) emptyList() else listOf(
+                com.ianmusica.android.domain.Song(id = "sim2", title = "Similar 2", artist = "A2", albumUrl = ""),
+            )
+        }
+        setPlaylist(testItems(), 2)
+        every { mediaController.currentMediaItemIndex } returns 2
+        every { mediaController.currentMediaItem } returns MediaItem.Builder().setMediaId("s3").build()
+        val listener = MusicPlayerViewModel::class.java.getDeclaredField("playerListener").apply { isAccessible = true }.get(viewModel) as Player.Listener
+
+        viewModel.maybePrefetchRadioAhead()
+        advanceUntilIdle()
+        assertEquals(3, queueManager.playlist.value.size)
+        listener.onPlaybackStateChanged(Player.STATE_ENDED)
+        advanceUntilIdle()
+        assertEquals(4, queueManager.playlist.value.size)
+        assertEquals("sim2", queueManager.playlist.value.last().songmid)
+        verify(exactly = 1) { mediaController.seekToDefaultPosition(3) }
     }
 }

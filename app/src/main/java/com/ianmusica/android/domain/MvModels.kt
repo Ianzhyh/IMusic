@@ -101,6 +101,8 @@ object MvFilter {
 
     const val ORDER_LATEST = 0
     const val ORDER_HOT = 1
+    /** 本地 UI 模式码：当前账号云端收藏的 MV（`music.musicasset.MVFavRead.getMyFavMV_v2`）。 */
+    const val ORDER_FAVORITES = 2
 }
 
 /**
@@ -124,4 +126,11 @@ interface MvRepository {
 
     /** 播放地址（含多清晰度降级链）。 */
     suspend fun getMvStreamUrls(vid: String): MvStreamUrls?
+
+    /** 当前登录账号的云端收藏 MV 列表（`music.musicasset.MVFavRead.getMyFavMV_v2`）。 */
+    suspend fun getFavoriteMvs(
+        encryptUin: String,
+        page: Int = 1,
+        pageSize: Int = 20,
+    ): List<MvPreview> = emptyList()
 }

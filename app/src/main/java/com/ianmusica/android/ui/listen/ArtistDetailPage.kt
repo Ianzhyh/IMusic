@@ -17,6 +17,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -109,9 +112,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.AlbumPreview
+import com.ianmusica.android.domain.ArtistAlbumFilter
 import com.ianmusica.android.domain.ArtistDetail
 import com.ianmusica.android.domain.ArtistPreview
 import com.ianmusica.android.domain.ArtistWikiFact
+import com.ianmusica.android.domain.MvPreview
 import com.ianmusica.android.domain.Song
 import com.ianmusica.android.theme.color.ColorExtractionUtils
 import com.ianmusica.android.theme.color.lighten
@@ -177,13 +182,14 @@ fun ArtistDetailPage(
     onAddToPlaylist: (Song) -> Unit,
     onOpenAlbum: (AlbumPreview) -> Unit,
     onOpenArtist: (ArtistPreview) -> Unit = {},
+    onOpenMv: (MvPreview) -> Unit = {},
     bottomPadding: Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
     LaunchedEffect(singermid) { viewModel.loadArtist(singermid, artistName) }
     val state by viewModel.artistState.collectAsStateWithLifecycle()
     val similarArtists by viewModel.similarArtists.collectAsStateWithLifecycle()
-    var selectedTab by rememberSaveable(singermid) { mutableIntStateOf(0) } // 0=歌曲 1=专辑 2=百科
+    var selectedTab by rememberSaveable(singermid) { mutableIntStateOf(0) } // 0=歌曲 1=专辑 2=MV 3=百科
     var songFilterQuery by rememberSaveable(singermid) { mutableStateOf("") }
 
     val successState = state as? ArtistUiState.Success
@@ -267,6 +273,31 @@ fun ArtistDetailPage(
         val s = successState ?: return@LaunchedEffect
         if (shouldLoadMore && !s.songsExhausted && !s.songsLoading) {
             viewModel.loadArtistSongsPage(singermid, s.detail.name, nextPage = true, order = s.sortOrder)
+        }
+    }
+
+    // 歌手 MV 分页触底哨兵
+    val mvsCount = successState?.mvs?.size ?: 0
+    val shouldLoadMoreMvs by remember(selectedTab, mvsCount) {
+        derivedStateOf {
+            if (selectedTab != 2 || mvsCount == 0) return@derivedStateOf false
+            val totalRows = (mvsCount + 1) / 2
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            lastVisible >= (totalRows - 2).coerceAtLeast(0)
+        }
+    }
+    LaunchedEffect(
+        selectedTab,
+        shouldLoadMoreMvs,
+        mvsCount,
+        successState?.mvsExhausted,
+        successState?.mvsLoading,
+    ) {
+        val s = successState ?: return@LaunchedEffect
+        if (selectedTab == 2 && s.mvs.isEmpty() && !s.mvsExhausted && !s.mvsLoading) {
+            viewModel.loadArtistMvsPage(singermid, s.detail.name, nextPage = false)
+        } else if (shouldLoadMoreMvs && !s.mvsExhausted && !s.mvsLoading) {
+            viewModel.loadArtistMvsPage(singermid, s.detail.name, nextPage = true)
         }
     }
 
@@ -396,6 +427,11 @@ fun ArtistDetailPage(
                         val cnt = maxOf(detail.totalAlbums, albums.size)
                         if (cnt > 0) append(" $cnt")
                     }
+                    val mvsTabLabel = buildString {
+                        append("MV")
+                        val cnt = maxOf(s.mvsTotal, s.mvs.size)
+                        if (cnt > 0) append(" $cnt")
+                    }
                     val wikiTabLabel = stringResource(R.string.artist_tab_wiki)
                     val renderArtistTabItems: LazyListScope.() -> Unit = {
                         artistDetailTabItems(
@@ -425,7 +461,11 @@ fun ArtistDetailPage(
                             },
                             onPlaySong = { idx -> onPlayAll(filteredSongs, idx) },
                             onAddToPlaylist = onAddToPlaylist,
+                            onSelectAlbumFilter = { filterType ->
+                                viewModel.setArtistAlbumFilter(singermid, detail.name, filterType)
+                            },
                             onOpenAlbum = onOpenAlbum,
+                            onOpenMv = onOpenMv,
                             similarArtists = similarArtists,
                             onOpenArtist = onOpenArtist,
                             coverBg = coverBg,
@@ -482,7 +522,8 @@ fun ArtistDetailPage(
                                         items = listOf(
                                             0 to songsTabLabel,
                                             1 to albumsTabLabel,
-                                            2 to wikiTabLabel,
+                                            2 to mvsTabLabel,
+                                            3 to wikiTabLabel,
                                         ),
                                         selected = selectedTab,
                                         onSelected = { selectedTab = it },
@@ -542,7 +583,8 @@ fun ArtistDetailPage(
                                         items = listOf(
                                             0 to songsTabLabel,
                                             1 to albumsTabLabel,
-                                            2 to wikiTabLabel,
+                                            2 to mvsTabLabel,
+                                            3 to wikiTabLabel,
                                         ),
                                         selected = selectedTab,
                                         onSelected = { selectedTab = it },
@@ -581,7 +623,9 @@ private fun LazyListScope.artistDetailTabItems(
     onShuffleFiltered: () -> Unit,
     onPlaySong: (Int) -> Unit,
     onAddToPlaylist: (Song) -> Unit,
+    onSelectAlbumFilter: (Int) -> Unit = {},
     onOpenAlbum: (AlbumPreview) -> Unit,
+    onOpenMv: (MvPreview) -> Unit = {},
     similarArtists: List<ArtistPreview> = emptyList(),
     onOpenArtist: (ArtistPreview) -> Unit = {},
     coverBg: CoverBackground,
@@ -698,15 +742,17 @@ private fun LazyListScope.artistDetailTabItems(
                             // 不给它上限就会把 Spacer(weight(1f)) 挤没，胶囊组始终贴左。
                             val sortLabelStyle = IosTypography.footnote.copy(fontWeight = FontWeight.SemiBold)
                             val textMeasurer = rememberTextMeasurer()
-                            val sortCapsuleWidth = remember(textMeasurer) {
+                            val hotSortLabel = stringResource(R.string.artist_sort_hot)
+                            val latestSortLabel = stringResource(R.string.artist_sort_latest)
+                            val sortCapsuleWidth = remember(textMeasurer, density.density, density.fontScale, hotSortLabel, latestSortLabel) {
                                 val hotWidth = textMeasurer.measure(
-                                    AnnotatedString("热门"),
+                                    AnnotatedString(hotSortLabel),
                                     style = sortLabelStyle,
                                     maxLines = 1,
                                     softWrap = false,
                                 ).size.width
                                 val latestWidth = textMeasurer.measure(
-                                    AnnotatedString("最新"),
+                                    AnnotatedString(latestSortLabel),
                                     style = sortLabelStyle,
                                     maxLines = 1,
                                     softWrap = false,
@@ -850,9 +896,69 @@ private fun LazyListScope.artistDetailTabItems(
             }
         }
 
-        // ── Tab 1: 专辑网格 ──
+        // ── Tab 1: 专辑网格（支持按 全部 / 录音室 / 现场 / EP 筛选）──
         1 -> {
-            if (albums.isEmpty()) {
+            val activeFilter = songsState.albumFilterType
+            val displayedAlbums = if (activeFilter == ArtistAlbumFilter.ALL) {
+                albums
+            } else {
+                songsState.filteredAlbums ?: emptyList()
+            }
+            item(key = "artist-album-filter", contentType = "album_filter") {
+                val filterChips = listOf(
+                    ArtistAlbumFilter.ALL to R.string.artist_album_filter_all,
+                    ArtistAlbumFilter.STUDIO to R.string.artist_album_filter_studio,
+                    ArtistAlbumFilter.LIVE to R.string.artist_album_filter_live,
+                    ArtistAlbumFilter.EP to R.string.artist_album_filter_ep,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = IanHomeRowHorizontalPadding, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    filterChips.forEach { (filterId, labelRes) ->
+                        val selected = activeFilter == filterId
+                        val bgColor = if (selected) {
+                            colors.accent
+                        } else {
+                            colors.content.copy(alpha = if (colors.isDark) 0.10f else 0.07f)
+                        }
+                        val textColor = if (selected) Color.White else colors.content
+                        Box(
+                            modifier = Modifier
+                                .clip(Capsule())
+                                .background(bgColor)
+                                .clickable(role = Role.Tab) { onSelectAlbumFilter(filterId) }
+                                .padding(horizontal = 14.dp, vertical = 7.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = stringResource(labelRes),
+                                style = IosTypography.footnote,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = textColor,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+            }
+            if (songsState.albumsLoading) {
+                item(key = "albums-loading", contentType = "loading") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(140.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        IanProgressIndicator(color = colors.content)
+                    }
+                }
+            } else if (displayedAlbums.isEmpty()) {
                 item(key = "albums-empty", contentType = "empty") {
                     Box(
                         modifier = Modifier
@@ -868,10 +974,10 @@ private fun LazyListScope.artistDetailTabItems(
                     }
                 }
             } else {
-                val albumRows = albums.chunked(columns)
+                val albumRows = displayedAlbums.chunked(columns)
                 itemsIndexed(
                     items = albumRows,
-                    key = { rowIdx, row -> "alb_row_${row.first().id}_$rowIdx" },
+                    key = { rowIdx, row -> "alb_row_${activeFilter}_${row.first().id}_$rowIdx" },
                     contentType = { _, _ -> "album_row" },
                 ) { _, row ->
                     Row(
@@ -898,7 +1004,86 @@ private fun LazyListScope.artistDetailTabItems(
             }
         }
 
-        // ── Tab 2: 百科资料 ──
+        // ── Tab 2: 歌手 MV 网格（直连 MvService.MvInfoProServer.GetSingerMvList）──
+        2 -> {
+            val mvs = songsState.mvs
+            val mvColumns = if (columns >= 4) 3 else 2
+            when {
+                mvs.isEmpty() && songsState.mvsLoading -> {
+                    item(key = "mvs-loading", contentType = "loading") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(160.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            IanProgressIndicator(color = colors.content)
+                        }
+                    }
+                }
+                mvs.isEmpty() -> {
+                    item(key = "mvs-empty", contentType = "empty") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 48.dp, horizontal = 24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            SfIcon("film", null, tint = colors.tertiaryContent, size = 36.dp)
+                            Text(
+                                text = stringResource(R.string.artist_mvs_empty),
+                                style = IosTypography.subheadline,
+                                color = colors.secondaryContent,
+                            )
+                        }
+                    }
+                }
+                else -> {
+                    val mvRows = mvs.chunked(mvColumns)
+                    itemsIndexed(
+                        items = mvRows,
+                        key = { rowIdx, row -> "amv_row_${row.first().vid}_$rowIdx" },
+                        contentType = { _, _ -> "artist_mv_row" },
+                    ) { _, row ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(
+                                    horizontal = IanHomeRowHorizontalPadding,
+                                    vertical = 7.dp,
+                                ),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            row.forEach { mv ->
+                                ArtistMvGridCard(
+                                    mv = mv,
+                                    onClick = { onOpenMv(mv) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            repeat(mvColumns - row.size) {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
+                    if (songsState.mvsLoading) {
+                        item(key = "mvs-loading-more", contentType = "loading") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 16.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                IanProgressIndicator(color = colors.secondaryContent, size = 20.dp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── Tab 3: 百科资料 ──
         else -> {
             item(key = "artist-wiki-content", contentType = "artist_wiki") {
                 ArtistWikiSection(
@@ -1302,7 +1487,7 @@ private fun ArtistHeroForeground(
 
             Spacer(Modifier.height(6.dp))
 
-            // 纯图标液态玻璃双胶囊（静止 8dp 清爽分离，长按/按压原生膨胀触发真实水滴粘连 + Q 弹图标形变）
+            // 原生真折射彩色液态玻璃粘连（有色「播放」↔ 透明「关注」）：静止 8dp 净距，按压触发 Oklab 折射液桥
             val playAllLabel = stringResource(R.string.browse_play_all)
             val followLabel = stringResource(if (isFollowed) R.string.artist_followed else R.string.artist_follow)
             CompositionLocalProvider(
@@ -1321,7 +1506,7 @@ private fun ArtistHeroForeground(
                         emphasis = GlassEmphasis.Regular,
                         style = GlassSurfaceStyle.Navigation,
                         shape = Capsule(),
-                        navigationSurfaceColor = colors.accent.copy(alpha = 0.20f),
+                        navigationSurfaceColor = colors.accent.copy(alpha = 0.24f),
                         backdrop = heroBackdrop,
                         nativeNavigationFlex = true,
                         modifier = Modifier
@@ -1940,6 +2125,108 @@ private fun ArtistSimilarRow(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ArtistMvGridCard(
+    mv: MvPreview,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalGlassColors.current
+    val shape = remember { ContinuousRoundedRectangle(14.dp) }
+    val badgeShape = remember { Capsule() }
+    val interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scaleState = animateFloatAsState(
+        targetValue = if (pressed) 0.962f else 1f,
+        animationSpec = SpringPresets.liquidDroplet(),
+        label = "ArtistMvScale",
+    )
+
+    Column(
+        modifier = modifier
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 10f)
+                .clip(shape)
+                .background(colors.content.copy(alpha = 0.08f))
+                .homeArtworkBorder(shape),
+        ) {
+            if (mv.coverUrl.isNotBlank()) {
+                AsyncImage(
+                    model = mv.coverUrl,
+                    contentDescription = mv.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            if (mv.durationSeconds > 0) {
+                val dur = "${mv.durationSeconds / 60}:${(mv.durationSeconds % 60).toString().padStart(2, '0')}"
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(7.dp)
+                        .clip(badgeShape)
+                        .background(Color.Black.copy(alpha = 0.56f))
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = dur,
+                        style = IosTypography.caption2,
+                        fontWeight = FontWeight.Medium,
+                        color = Color.White,
+                    )
+                }
+            }
+        }
+        Text(
+            text = mv.title,
+            style = IosTypography.subheadline,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.content,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        val sub = buildString {
+            if (mv.playCount > 0L) {
+                append(
+                    when {
+                        mv.playCount >= 100_000_000L -> String.format(Locale.US, "%.1f亿次播放", mv.playCount / 100_000_000.0)
+                        mv.playCount >= 10_000L -> String.format(Locale.US, "%.1f万次播放", mv.playCount / 10_000.0)
+                        else -> "${mv.playCount}次播放"
+                    },
+                )
+            }
+            if (mv.publishDate.isNotBlank()) {
+                if (isNotEmpty()) append(" · ")
+                append(mv.publishDate)
+            }
+        }
+        if (sub.isNotBlank()) {
+            Text(
+                text = sub,
+                style = IosTypography.caption1,
+                color = colors.secondaryContent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

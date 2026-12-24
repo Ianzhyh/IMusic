@@ -155,6 +155,7 @@ fun JellyLyricsList(
     positionMs: () -> Long,
     onSeekTo: (Long) -> Unit,
     showTranslation: Boolean = true,
+    showPhonetic: Boolean = true,
     settings: LyricSettings = LyricSettings(),
     bottomPadding: androidx.compose.ui.unit.Dp = 200.dp,
     modifier: Modifier = Modifier
@@ -164,7 +165,7 @@ fun JellyLyricsList(
             Text(
                 text = lyricsError,
                 style = IanMusicTypography.Footnote,
-                color = MaterialTheme.colorScheme.error,
+                color = io.github.neoruaa.glasmio.core.LocalGlassColors.current.destructive,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(32.dp)
             )
@@ -229,6 +230,14 @@ fun JellyLyricsList(
         viewportHeight = maxHeight
     )
 
+    val effectivePhoneticAbove = remember(lyrics, settings.phoneticPosition, showTranslation) {
+        com.ianmusica.android.ui.lyrics.LyricMapping.resolveEffectivePhoneticPosition(
+            lines = lyrics,
+            preference = settings.phoneticPosition,
+            showTranslation = showTranslation,
+        ) == com.ianmusica.android.domain.LyricPhoneticPosition.ABOVE_SYLLABLE
+    }
+
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
@@ -247,7 +256,7 @@ fun JellyLyricsList(
         verticalArrangement = Arrangement.spacedBy(4.dp),
         horizontalAlignment = Alignment.Start
     ) {
-        itemsIndexed(lyrics, key = { _, line -> line.timeMs }) { index, line ->
+        itemsIndexed(lyrics, key = { index, line -> "${line.timeMs}_$index" }) { index, line ->
             LyricItem(
                 index = index,
                 line = line,
@@ -259,6 +268,8 @@ fun JellyLyricsList(
                 accentColor = accentColor,
                 normalColor = normalColor,
                 showTranslation = showTranslation,
+                showPhonetic = showPhonetic,
+                phoneticAbove = effectivePhoneticAbove,
                 settings = settings,
                 onSeekTo = onSeekTo,
                 nextLineTimeMs = lyrics.getOrNull(index + 1)?.timeMs
@@ -338,6 +349,8 @@ private fun LyricItem(
     accentColor: Color,
     normalColor: Color,
     showTranslation: Boolean,
+    showPhonetic: Boolean,
+    phoneticAbove: Boolean,
     settings: LyricSettings,
     onSeekTo: (Long) -> Unit,
     nextLineTimeMs: Long
@@ -400,6 +413,17 @@ private fun LyricItem(
             }
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (!line.roma.isNullOrBlank() && showPhonetic && phoneticAbove) {
+                Text(
+                    text = line.roma,
+                    style = IanMusicTypography.Caption1.copy(
+                        fontWeight = FontWeight.Medium,
+                        fontSize = if (isCurrentLine) 12.sp else 11.sp,
+                    ),
+                    color = Color.White.copy(alpha = if (isCurrentLine) 0.68f else 0.42f),
+                    textAlign = TextAlign.Start,
+                )
+            }
             if (isCurrentLine) {
                 CurrentLyricLine(
                     line           = line,
@@ -427,6 +451,18 @@ private fun LyricItem(
             if (line.trans != null && showTranslation) {
                 Text(
                     text  = line.trans,
+                    style = IanMusicTypography.Subheadline.copy(
+                        fontWeight = settings.translationFontWeight,
+                        fontSize   = translationFontSize
+                    ),
+                    color     = Color.White.copy(alpha = if (isCurrentLine) 0.72f else 0.38f),
+                    textAlign = TextAlign.Start
+                )
+            }
+
+            if (!line.roma.isNullOrBlank() && showPhonetic && !phoneticAbove) {
+                Text(
+                    text  = line.roma,
                     style = IanMusicTypography.Subheadline.copy(
                         fontWeight = settings.translationFontWeight,
                         fontSize   = translationFontSize

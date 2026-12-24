@@ -94,4 +94,24 @@ class AudioQualityMenuOptionsTest {
         val options = computeAudioMenuOptions(setOf(AudioQuality.MASTER, AudioQuality.HIGH, AudioQuality.LOSSLESS))
         assertTrue(options.zipWithNext().all { (a, b) -> a.level <= b.level })
     }
+
+    @Test
+    fun `立体声设备隐藏 7_1 空间音频，多声道设备保留显示`() {
+        val stereoAll = computeAudioMenuOptions(supported = null, deviceOutputChannels = 2)
+        assertFalse("2 声道设备不应展示臻品全景声 7.1", AudioQuality.ATMOS_71 in stereoAll)
+        assertTrue("2 声道设备应保留臻品全景声 5.1", AudioQuality.ATMOS in stereoAll)
+
+        val stereoWith71Supported = computeAudioMenuOptions(
+            supported = setOf(AudioQuality.HIGH, AudioQuality.ATMOS, AudioQuality.ATMOS_71, AudioQuality.MASTER),
+            deviceOutputChannels = 2,
+        )
+        assertFalse("即使曲目有 7.1，不支持的设备也不应显示 7.1", AudioQuality.ATMOS_71 in stereoWith71Supported)
+        assertTrue(AudioQuality.MASTER in stereoWith71Supported)
+
+        val multiChannel = computeAudioMenuOptions(
+            supported = setOf(AudioQuality.HIGH, AudioQuality.ATMOS_71),
+            deviceOutputChannels = 12,
+        )
+        assertTrue("12 声道外设应正常显示臻品全景声 7.1", AudioQuality.ATMOS_71 in multiChannel)
+    }
 }

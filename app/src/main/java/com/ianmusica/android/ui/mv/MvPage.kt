@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -86,6 +87,7 @@ import io.github.neoruaa.glasmio.ui.GlasmioSegmentedControl
 fun MvPage(
     onBack: () -> Unit,
     onPauseMusic: () -> Unit = {},
+    userEncryptUin: String = "",
     showBackButton: Boolean = true,
     bottomPadding: Dp = 0.dp,
     modifier: Modifier = Modifier,
@@ -132,15 +134,19 @@ fun MvPage(
         },
     ) {
         item(key = "mv-order-segmented") {
+            val segments = buildList {
+                add(MvFilter.ORDER_HOT to stringResource(R.string.mv_order_hot))
+                add(MvFilter.ORDER_LATEST to stringResource(R.string.mv_order_latest))
+                if (userEncryptUin.isNotBlank()) {
+                    add(MvFilter.ORDER_FAVORITES to stringResource(R.string.mv_order_favorites))
+                }
+            }
             GlasmioSegmentedControl(
-                items = listOf(
-                    MvFilter.ORDER_HOT to stringResource(R.string.mv_order_hot),
-                    MvFilter.ORDER_LATEST to stringResource(R.string.mv_order_latest),
-                ),
+                items = segments,
                 selected = success?.order ?: MvFilter.ORDER_HOT,
                 onSelected = { newOrder ->
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    viewModel.reload(newOrder = newOrder)
+                    viewModel.reload(newOrder = newOrder, encryptUin = userEncryptUin)
                 },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -148,20 +154,22 @@ fun MvPage(
             )
         }
 
-        item(key = "mv-filters") {
-            MvFilterRows(
-                area = success?.area ?: MvFilter.AREA_ALL,
-                version = success?.version ?: MvFilter.VERSION_ALL,
-                horizontalPadding = horizontalPadding,
-                onArea = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    viewModel.reload(newArea = it)
-                },
-                onVersion = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    viewModel.reload(newVersion = it)
-                },
-            )
+        if ((success?.order ?: MvFilter.ORDER_HOT) != MvFilter.ORDER_FAVORITES) {
+            item(key = "mv-filters") {
+                MvFilterRows(
+                    area = success?.area ?: MvFilter.AREA_ALL,
+                    version = success?.version ?: MvFilter.VERSION_ALL,
+                    horizontalPadding = horizontalPadding,
+                    onArea = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        viewModel.reload(newArea = it)
+                    },
+                    onVersion = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        viewModel.reload(newVersion = it)
+                    },
+                )
+            }
         }
 
         when (val s = state) {
@@ -214,7 +222,7 @@ fun MvPage(
 
                     val gridItems = s.items.drop(1)
                     val rows = gridItems.chunked(columns)
-                    items(rows, key = { row -> row.joinToString("|") { it.vid } }) { row ->
+                    itemsIndexed(rows, key = { rowIndex, row -> "${rowIndex}_${row.joinToString("|") { it.vid }}" }) { _, row ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -253,7 +261,7 @@ fun MvPage(
                     }
 
                     item(key = "mv-load-more-trigger") {
-                        val shouldLoad by remember(s.page, s.hasMore) {
+                        val shouldLoad by remember(s.page, s.hasMore, s.loadingMore) {
                             derivedStateOf { s.hasMore && !s.loadingMore }
                         }
                         LaunchedEffect(shouldLoad) {

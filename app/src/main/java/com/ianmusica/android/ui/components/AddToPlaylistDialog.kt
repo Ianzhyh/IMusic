@@ -73,7 +73,7 @@ fun AddToPlaylistDialog(
     isLoggedIn: Boolean = false,
     onCloudPlaylistSelected: ((CloudPlaylist) -> Unit)? = null,
 ) {
-    val sheetState = rememberGlasmioSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberGlasmioSheetState(skipPartiallyExpanded = false)
     val colors = LocalGlassColors.current
     var creating by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf(TextFieldValue("")) }
@@ -118,13 +118,12 @@ fun AddToPlaylistDialog(
     IanBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        fitContent = true,
+        skipPartiallyExpanded = false,
         title = sheetTitle,
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 520.dp)
+                .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {

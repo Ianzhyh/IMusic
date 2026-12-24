@@ -64,6 +64,7 @@ class IanMusicService : MediaSessionService() {
     @Inject lateinit var vendorCoordinator: com.ianmusica.android.playback.vendor.VendorIslandCoordinator
     @Inject lateinit var floatingLyricsManager: com.ianmusica.android.playback.floating.FloatingLyricsManager
     @Inject lateinit var nextTrackPreloader: NextTrackPreloader
+    @Inject lateinit var encryptedLocalDataSourceFactory: javax.inject.Provider<EncryptedLocalDataSource>
 
     /** 仅 vivo / iQOO 机型开启 vivo 锁屏音乐卡片元数据替换，避免其他机型切歌白跑 2 次 replaceMediaItem 与重下封面。 */
     private val isVivoMusicCardDevice: Boolean by lazy {
@@ -139,38 +140,28 @@ class IanMusicService : MediaSessionService() {
     private class SchemeRoutingDataSource(
         private val localSource: DataSource,
         private val onlineSource: DataSource,
+        private val encryptedSource: DataSource? = null,
     ) : DataSource {
         private var activeSource: DataSource? = null
-
+        private var usingEncrypted = false
         override fun addTransferListener(transferListener: TransferListener) {
             localSource.addTransferListener(transferListener)
             onlineSource.addTransferListener(transferListener)
         }
-
         override fun open(dataSpec: DataSpec): Long {
-            val target = if (MediaUriResolver.isLocalUri(dataSpec.uri.toString())) {
-                localSource
-            } else {
-                onlineSource
+            if (dataSpec.uri.scheme == "localcrypto") {
+                val crypto = encryptedSource ?: throw java.io.IOException("encrypted local source unavailable")
+                usingEncrypted = true; activeSource = crypto
+                return crypto.open(dataSpec)
             }
-            activeSource = target
-            return target.open(dataSpec)
+            usingEncrypted = false
+            val target = if (MediaUriResolver.isLocalUri(dataSpec.uri.toString())) localSource else onlineSource
+            activeSource = target; return target.open(dataSpec)
         }
-
-        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-            return activeSource?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
-        }
-
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int = activeSource?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
         override fun getUri(): Uri? = activeSource?.uri
-
-        override fun getResponseHeaders(): Map<String, List<String>> =
-            activeSource?.responseHeaders ?: emptyMap()
-
-        override fun close() {
-            val s = activeSource
-            activeSource = null
-            s?.close()
-        }
+        override fun getResponseHeaders(): Map<String, List<String>> = activeSource?.responseHeaders ?: emptyMap()
+        override fun close() { val s = activeSource; activeSource = null; usingEncrypted = false; s?.close() }
     }
 
     override fun onCreate() {
@@ -204,6 +195,7 @@ class IanMusicService : MediaSessionService() {
             SchemeRoutingDataSource(
                 localSource = localDataSourceFactory.createDataSource(),
                 onlineSource = onlineCacheFactory.createDataSource(),
+                encryptedSource = encryptedLocalDataSourceFactory.get(),
             )
         }
 
@@ -212,11 +204,12 @@ class IanMusicService : MediaSessionService() {
             if (streamResolver.isPlaceholderUri(uriStr)) {
                 val songmid = streamResolver.extractSongmid(uriStr)
                 val mediaMid = streamResolver.extractMediaMid(uriStr)
+                val maxQualityOverride = streamResolver.extractMaxQualityOverride(uriStr)
                 val resolvedUrl = runBlocking {
-                    withTimeout(10_000) {
-                        streamResolver.resolve(songmid, mediaMid)
+                    withTimeout(15_000) {
+                        streamResolver.resolve(songmid, mediaMid, maxQualityOverride = maxQualityOverride)
                     }
-                } ?: throw java.io.IOException("无法解析流地址: $songmid")
+                } ?: throw StreamResolutionUnavailableException(songmid)
                 val builder = dataSpec.buildUpon().setUri(Uri.parse(resolvedUrl))
                 if (!MediaUriResolver.isLocalUri(resolvedUrl)) {
                     builder.setKey(MediaDownloadCache.buildCacheKey(songmid, resolvedUrl))
@@ -273,6 +266,7 @@ class IanMusicService : MediaSessionService() {
                 true // 自动处理 Audio Focus
             )
             .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .setSeekBackIncrementMs(SEEK_INCREMENT_MS)
             .setSeekForwardIncrementMs(SEEK_INCREMENT_MS)
             .build()
@@ -501,8 +495,10 @@ class IanMusicService : MediaSessionService() {
         if (cover != null) {
             metadataBuilder.setArtworkData(cover, androidx.media3.common.MediaMetadata.PICTURE_TYPE_FRONT_COVER)
         }
+        val index = player.currentMediaItemIndex
+        if (index !in 0 until player.mediaItemCount) return
         player.replaceMediaItem(
-            player.currentMediaItemIndex,
+            index,
             item.buildUpon().setMediaMetadata(metadataBuilder.build()).build(),
         )
         Log.i(

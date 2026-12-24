@@ -57,12 +57,17 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.CloudPlaylist
+import com.ianmusica.android.domain.CloudRelationPage
 import com.ianmusica.android.domain.DislikeCategory
 import com.ianmusica.android.domain.DislikeOverview
+import com.ianmusica.android.domain.FriendListenRankSnapshot
 import com.ianmusica.android.domain.ListenRankEntry
+import com.ianmusica.android.domain.PrivateMessageItem
+import com.ianmusica.android.domain.PrivateMessageSessionSummary
 import com.ianmusica.android.domain.QQUserProfile
 import com.ianmusica.android.domain.Song
 import com.ianmusica.android.domain.SoundPowerProfile
+import com.ianmusica.android.domain.SoundPowerTaskItem
 import com.ianmusica.android.domain.UserMusicGeneSummary
 import com.ianmusica.android.ui.components.FullscreenMediaViewerDialog
 import com.ianmusica.android.ui.components.IanAsyncImage
@@ -101,6 +106,9 @@ private enum class AccountSubPage {
     OVERVIEW,
     LISTEN_RANK,
     DISLIKES,
+    SOCIAL,
+    FRIEND_RANK,
+    MESSAGES,
 }
 
 private val VipPillTextStyle = TextStyle(
@@ -141,6 +149,16 @@ fun AccountProfilePage(
     isLoadingInsights: Boolean = false,
     dislikeOverview: DislikeOverview = DislikeOverview(),
     isLoadingDislikes: Boolean = false,
+    followUsers: CloudRelationPage = CloudRelationPage(),
+    fansUsers: CloudRelationPage = CloudRelationPage(),
+    isLoadingSocial: Boolean = false,
+    friendListenRank: FriendListenRankSnapshot = FriendListenRankSnapshot(),
+    soundPowerTasks: List<SoundPowerTaskItem> = emptyList(),
+    isLoadingFriendRank: Boolean = false,
+    privateSessions: List<PrivateMessageSessionSummary> = emptyList(),
+    activeSessionMessages: List<PrivateMessageItem> = emptyList(),
+    isLoadingMessages: Boolean = false,
+    isSendingMessage: Boolean = false,
     onCookieIntercepted: (String) -> Unit,
     onSyncNow: () -> Unit,
     onLogout: () -> Unit,
@@ -150,9 +168,17 @@ fun AccountProfilePage(
     onRefreshDislikes: (DislikeCategory) -> Unit = {},
     onRemoveDislikeItem: (DislikeCategory, Long) -> Unit = { _, _ -> },
     onClearAllDislikedSongs: () -> Unit = {},
+    onRefreshSocial: () -> Unit = {},
+    onRefreshFriendRank: () -> Unit = {},
+    onToggleLikeFriendRank: (String) -> Unit = {},
+    onRefreshMessages: () -> Unit = {},
+    onOpenMessageSession: (PrivateMessageSessionSummary) -> Unit = {},
+    onSendMessage: (PrivateMessageSessionSummary, String, (Boolean) -> Unit) -> Unit = { _, _, cb -> cb(false) },
+    onMarkAllMessagesRead: () -> Unit = {},
     onPlaySongs: (List<Song>, Int) -> Unit = { _, _ -> },
     onOpenOnlinePlaylist: (String, String, String) -> Unit = { _, _, _ -> },
     onNavigateToSettings: () -> Unit = {},
+    onChatOpenChange: (Boolean) -> Unit = {},
     onBack: () -> Unit,
     bottomPadding: Dp = 0.dp,
     modifier: Modifier = Modifier,
@@ -234,6 +260,45 @@ fun AccountProfilePage(
                     onClearAllSongs = onClearAllDislikedSongs,
                     onBack = { activeSubPageOrdinal = AccountSubPage.OVERVIEW.ordinal },
                     bottomPadding = bottomPadding,
+                )
+            }
+
+            AccountSubPage.SOCIAL -> {
+                AccountSocialSubPage(
+                    followUsers = followUsers,
+                    fansUsers = fansUsers,
+                    isLoading = isLoadingSocial,
+                    onRefresh = onRefreshSocial,
+                    onBack = { activeSubPageOrdinal = AccountSubPage.OVERVIEW.ordinal },
+                    bottomPadding = bottomPadding,
+                )
+            }
+
+            AccountSubPage.FRIEND_RANK -> {
+                AccountFriendRankSubPage(
+                    snapshot = friendListenRank,
+                    tasks = soundPowerTasks,
+                    isLoading = isLoadingFriendRank,
+                    onRefresh = onRefreshFriendRank,
+                    onToggleLike = onToggleLikeFriendRank,
+                    onBack = { activeSubPageOrdinal = AccountSubPage.OVERVIEW.ordinal },
+                    bottomPadding = bottomPadding,
+                )
+            }
+
+            AccountSubPage.MESSAGES -> {
+                AccountPrivateMessagesSubPage(
+                    sessions = privateSessions,
+                    activeMessages = activeSessionMessages,
+                    isLoading = isLoadingMessages,
+                    isSending = isSendingMessage,
+                    onRefreshSessions = onRefreshMessages,
+                    onOpenSession = onOpenMessageSession,
+                    onSendMessage = onSendMessage,
+                    onMarkAllRead = onMarkAllMessagesRead,
+                    onBack = { activeSubPageOrdinal = AccountSubPage.OVERVIEW.ordinal },
+                    bottomPadding = bottomPadding,
+                    onChatOpenChange = onChatOpenChange,
                 )
             }
 
@@ -497,6 +562,52 @@ fun AccountProfilePage(
                                                 color = colors.secondaryContent,
                                             )
                                         },
+                                    )
+                                    GlasmioListRow(
+                                        title = stringResource(R.string.account_friend_rank_title),
+                                        systemName = "trophy",
+                                        onClick = { activeSubPageOrdinal = AccountSubPage.FRIEND_RANK.ordinal },
+                                        trailing = if (friendListenRank.myRankNo > 0) {
+                                            {
+                                                Text(
+                                                    text = "#${friendListenRank.myRankNo}",
+                                                    style = IosTypography.subheadline,
+                                                    color = colors.secondaryContent,
+                                                )
+                                            }
+                                        } else null,
+                                    )
+                                    GlasmioListRow(
+                                        title = stringResource(R.string.account_social_title),
+                                        systemName = "person.2",
+                                        onClick = { activeSubPageOrdinal = AccountSubPage.SOCIAL.ordinal },
+                                        trailing = if (userProfile.followCount > 0 || userProfile.fansCount > 0) {
+                                            {
+                                                Text(
+                                                    text = "${userProfile.followCount} / ${userProfile.fansCount}",
+                                                    style = IosTypography.subheadline,
+                                                    color = colors.secondaryContent,
+                                                )
+                                            }
+                                        } else null,
+                                    )
+                                    val unreadMsgCount = remember(privateSessions) {
+                                        privateSessions.sumOf { it.unreadCount }
+                                    }
+                                    GlasmioListRow(
+                                        title = stringResource(R.string.account_messages_title),
+                                        systemName = "envelope",
+                                        onClick = { activeSubPageOrdinal = AccountSubPage.MESSAGES.ordinal },
+                                        trailing = if (unreadMsgCount > 0) {
+                                            {
+                                                Text(
+                                                    text = unreadMsgCount.toString(),
+                                                    style = IosTypography.subheadline,
+                                                    color = colors.accent,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                            }
+                                        } else null,
                                     )
                                     GlasmioListRow(
                                         title = stringResource(R.string.account_dislike_entry_title),

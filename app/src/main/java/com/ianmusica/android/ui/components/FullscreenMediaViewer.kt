@@ -103,6 +103,7 @@ fun FullscreenMediaViewerDialog(
     var offsetX by remember { mutableFloatStateOf(0f) }
     var offsetY by remember { mutableFloatStateOf(0f) }
     val dismissDragY = remember { Animatable(0f) }
+    var isDismissing by remember { mutableStateOf(false) }
 
     LaunchedEffect(imageUrl) {
         entryAnim.snapTo(0f)
@@ -110,6 +111,8 @@ fun FullscreenMediaViewerDialog(
     }
 
     fun animateAndDismiss() {
+        if (isDismissing) return
+        isDismissing = true
         scope.launch {
             entryAnim.animateTo(0f, tween(180))
             onDismiss()
@@ -209,9 +212,10 @@ fun FullscreenMediaViewerDialog(
                                 val nextScale = (scale.value * zoom).coerceIn(1f, 4f)
                                 scope.launch { scale.snapTo(nextScale) }
                                 if (nextScale > 1.02f) {
-                                    val maxOffset = (size.width * (nextScale - 1f)) * 0.5f
-                                    offsetX = (offsetX + pan.x).coerceIn(-maxOffset, maxOffset)
-                                    offsetY = (offsetY + pan.y).coerceIn(-maxOffset, maxOffset)
+                                    val maxOffsetX = (size.width * (nextScale - 1f)) * 0.5f
+                                    val maxOffsetY = (size.height * (nextScale - 1f)) * 0.5f
+                                    offsetX = (offsetX + pan.x).coerceIn(-maxOffsetX, maxOffsetX)
+                                    offsetY = (offsetY + pan.y).coerceIn(-maxOffsetY, maxOffsetY)
                                 } else {
                                     offsetX = 0f
                                     offsetY = 0f

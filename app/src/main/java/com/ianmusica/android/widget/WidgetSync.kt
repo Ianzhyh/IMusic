@@ -51,43 +51,63 @@ class WidgetSync @Inject constructor(
         private const val COVER_SIZE = 300
     }
 
+    @Volatile
+    private var syncJob: kotlinx.coroutines.Job? = null
+    private val syncGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+
     /**
-     * 推送播放状态到 Widget。
+     * 推送播放状态到 Widget（单飞取消旧任务 + 独立临时文件，防止并发写坏缓存或旧封面覆盖新曲目）。
      * @param state 已从 player 提取的状态快照
      * @param coverUrl 封面图 URL，null 表示无封面
      */
     fun sync(state: WidgetState, coverUrl: String?) {
-        scope.launch {
-            val localCoverPath = if (coverUrl != null) downloadAndCacheCover(coverUrl) else null
+        val gen = syncGeneration.incrementAndGet()
+        syncJob?.cancel()
+        syncJob = scope.launch {
+            val localCoverPath = if (coverUrl != null) downloadAndCacheCover(coverUrl, gen) else null
+            if (gen != syncGeneration.get()) return@launch
             pushToGlance(state, localCoverPath)
         }
     }
 
-    private suspend fun downloadAndCacheCover(url: String): String? = withContext(Dispatchers.IO) {
+    private suspend fun downloadAndCacheCover(url: String, gen: Long): String? = withContext(Dispatchers.IO) {
+        val tempFile = File(context.cacheDir, "${COVER_TEMP_FILE}_$gen")
         try {
             val request = ImageRequest.Builder(context)
                 .data(url)
                 .size(COVER_SIZE)
                 .build()
             val result = context.imageLoader.execute(request)
+            if (gen != syncGeneration.get()) return@withContext null
             if (result is SuccessResult) {
                 val drawable = result.drawable
                 val bitmap = if (drawable is BitmapDrawable) drawable.bitmap else null
                 if (bitmap != null) {
                     val cacheFile = File(context.cacheDir, COVER_CACHE_FILE)
-                    val tempFile = File(context.cacheDir, COVER_TEMP_FILE)
                     FileOutputStream(tempFile).use { out ->
                         bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
                     }
-                    if (cacheFile.exists()) cacheFile.delete()
-                    tempFile.renameTo(cacheFile)
+                    if (gen != syncGeneration.get()) return@withContext null
+                    if (!tempFile.renameTo(cacheFile)) {
+                        val backup = File(context.cacheDir, "${COVER_CACHE_FILE}.bak")
+                        val moved = if (cacheFile.exists()) cacheFile.renameTo(backup) else false
+                        if (!tempFile.renameTo(cacheFile)) {
+                            if (moved) backup.renameTo(cacheFile)
+                            return@withContext null
+                        }
+                        if (moved) runCatching { backup.delete() }
+                    }
                     return@withContext cacheFile.absolutePath
                 }
             }
             null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.w("WidgetSync", "封面下载失败", e)
             null
+        } finally {
+            runCatching { if (tempFile.exists()) tempFile.delete() }
         }
     }
 

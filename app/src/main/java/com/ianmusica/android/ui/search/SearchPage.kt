@@ -632,6 +632,7 @@ fun SearchPage(
                                     SongListItem(
                                         song = song,
                                         showDivider = index < uiState.songs.lastIndex,
+                                        swipeEnabled = true,
                                         onClick = { onSongClick(song) },
                                     )
                                 }

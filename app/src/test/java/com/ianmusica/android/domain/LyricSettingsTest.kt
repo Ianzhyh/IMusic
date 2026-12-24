@@ -95,11 +95,14 @@ class LyricSettingsTest {
             autoFollowEnabled = false,
             showTranslation = false,
             showPhonetic = false,
+            phoneticPosition = LyricPhoneticPosition.ABOVE_SYLLABLE,
             offsetDp = 48f,
             readingPosition = 0.3f
         )
         val restored = LyricSettings.parse(original.toJson())
         assertEquals(original, restored)
+        assertEquals(LyricPhoneticPosition.AUTO, LyricSettings().phoneticPosition)
+        assertEquals(LyricPhoneticPosition.AUTO, LyricPhoneticPosition.fromKey("unknown"))
     }
 
     @Test

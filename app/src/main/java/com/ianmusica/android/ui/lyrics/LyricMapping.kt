@@ -1,6 +1,7 @@
 package com.ianmusica.android.ui.lyrics
 
 import com.ianmusica.android.domain.LyricLine
+import com.ianmusica.android.domain.LyricPhoneticPosition
 import com.mocharealm.accompanist.lyrics.core.model.ISyncedLine
 import com.mocharealm.accompanist.lyrics.core.model.SyncedLyrics
 import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeAlignment
@@ -24,9 +25,59 @@ object LyricMapping {
     /** 最后一行没有后继时间且未提供显式结束时间时，假定它显示 5 秒。 */
     const val LAST_LINE_FALLBACK_MS = 5_000
 
-    fun toSyncedLyrics(lines: List<LyricLine>): SyncedLyrics {
+    /**
+     * 判断整首歌词是否为日语（含至少 2 个非「の」假名，或总假名数 ≥ 4），
+     * 既精准识别日语单句/整曲，又避免中文歌里偶发装饰性「の」被误判。
+     */
+    internal fun isJapaneseLyrics(lines: List<LyricLine>): Boolean {
+        var totalKana = 0
+        var nonNoKana = 0
+        for (line in lines) {
+            for (ch in line.text) {
+                val isKana = ch in '\u3040'..'\u309F' ||
+                    ch in '\u30A0'..'\u30FF' ||
+                    ch in '\uFF66'..'\uFF9D'
+                if (isKana) {
+                    totalKana++
+                    if (ch != '\u306E') nonNoKana++
+                    if (nonNoKana >= 2 || totalKana >= 4) return true
+                }
+            }
+        }
+        return false
+    }
+
+    /**
+     * 将用户偏好（含默认 [LyricPhoneticPosition.AUTO]）解析为当前曲目实际排布位置：
+     * - [LyricPhoneticPosition.AUTO]：当前开启翻译且歌曲含译文，或歌曲为日语时，自动逐字顶标（不与底部译文拥挤）；
+     *   粤语等中文无译文歌曲（或关闭译文的其他外语歌）自动放到行下，与正常翻译位置一致。
+     */
+    internal fun resolveEffectivePhoneticPosition(
+        lines: List<LyricLine>,
+        preference: LyricPhoneticPosition,
+        showTranslation: Boolean = true,
+    ): LyricPhoneticPosition = when (preference) {
+        LyricPhoneticPosition.AUTO -> {
+            val hasVisibleTranslation = showTranslation && lines.any { !it.trans.isNullOrBlank() }
+            if (hasVisibleTranslation || isJapaneseLyrics(lines)) {
+                LyricPhoneticPosition.ABOVE_SYLLABLE
+            } else {
+                LyricPhoneticPosition.BELOW_LINE
+            }
+        }
+        LyricPhoneticPosition.BELOW_LINE -> LyricPhoneticPosition.BELOW_LINE
+        LyricPhoneticPosition.ABOVE_SYLLABLE -> LyricPhoneticPosition.ABOVE_SYLLABLE
+    }
+
+    fun toSyncedLyrics(
+        lines: List<LyricLine>,
+        phoneticPosition: LyricPhoneticPosition = LyricPhoneticPosition.AUTO,
+        showTranslation: Boolean = true,
+    ): SyncedLyrics {
         if (lines.isEmpty()) return SyncedLyrics(emptyList())
 
+        val effectivePosition = resolveEffectivePhoneticPosition(lines, phoneticPosition, showTranslation)
+        val useSyllableRuby = effectivePosition == LyricPhoneticPosition.ABOVE_SYLLABLE
         val mapped = ArrayList<ISyncedLine>(lines.size)
         for (index in lines.indices) {
             val line = lines[index]
@@ -38,9 +89,12 @@ object LyricMapping {
                 else -> (start.toLong() + LAST_LINE_FALLBACK_MS).toSafeIntMs()
             }
             val translation = line.trans?.takeIf { it.isNotBlank() }
+            val lineRoma = line.roma?.takeIf { it.isNotBlank() }
 
             val chars = line.chars
-            val validSyllables = if (!chars.isNullOrEmpty()) buildSyllables(chars) else null
+            val validSyllables = if (!chars.isNullOrEmpty()) {
+                buildSyllables(chars, includePhonetic = useSyllableRuby)
+            } else null
 
             if (validSyllables != null) {
                 val syllableStart = validSyllables.minOf { it.start }
@@ -51,12 +105,16 @@ object LyricMapping {
                     syllableEnd,
                     resolvedStart + 1,
                 )
+                // 默认 BELOW_LINE：主歌词保持原字距，整行注音与翻译一致排在行下方；
+                // ABOVE_SYLLABLE：逐字居中顶标 ruby（不重复在底行再画一遍；若无逐字对齐则回退整行注音）。
+                val hasSyllablePhonetic = useSyllableRuby && validSyllables.any { !it.phonetic.isNullOrBlank() }
                 mapped += KaraokeLine.MainKaraokeLine(
                     syllables = validSyllables,
                     translation = translation,
                     alignment = if (line.isRightAligned) KaraokeAlignment.End else KaraokeAlignment.Start,
                     start = resolvedStart,
                     end = resolvedEnd,
+                    phonetic = if (hasSyllablePhonetic) null else lineRoma,
                 )
             } else {
                 val resolvedEnd = max(explicitEnd ?: fallbackEnd, start + 1)
@@ -65,13 +123,17 @@ object LyricMapping {
                     translation = translation,
                     start = start,
                     end = resolvedEnd,
+                    phonetic = lineRoma,
                 )
             }
         }
         return SyncedLyrics(lines = mapped)
     }
 
-    private fun buildSyllables(chars: List<com.ianmusica.android.domain.LyricChar>): List<KaraokeSyllable>? {
+    private fun buildSyllables(
+        chars: List<com.ianmusica.android.domain.LyricChar>,
+        includePhonetic: Boolean,
+    ): List<KaraokeSyllable>? {
         val out = ArrayList<KaraokeSyllable>(chars.size)
         for (char in chars) {
             if (char.text.isEmpty()) continue
@@ -87,6 +149,7 @@ object LyricMapping {
                 content = char.text,
                 start = start,
                 end = max(end, start + 1),
+                phonetic = if (includePhonetic) char.phonetic?.takeIf { it.isNotBlank() } else null,
             )
         }
         if (out.isEmpty() || out.all { it.content.isBlank() }) return null

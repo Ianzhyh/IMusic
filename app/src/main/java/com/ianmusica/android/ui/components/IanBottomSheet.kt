@@ -9,6 +9,9 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import io.github.neoruaa.glasmio.core.LocalGlassColors
@@ -22,6 +25,7 @@ import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
 import io.github.neoruaa.glasmio.glass.trackBackdropPosition
 import io.github.neoruaa.glasmio.ui.GlasmioBottomSheet
 import io.github.neoruaa.glasmio.ui.GlasmioSheetState
+import io.github.neoruaa.glasmio.ui.LocalGlasmioRealtimeSheetGlass
 import io.github.neoruaa.glasmio.ui.rememberGlasmioSheetState
 
 // Nested modals retain the outer presenter backdrop instead of inheriting a sheet-local menu source.
@@ -80,7 +84,10 @@ fun IanBottomSheet(
     // - 半透明紧凑抽屉（fitContent == true，如 PlayerOptionsBottomSheet / SleepTimerDialog）：
     //   壳体保持原生半透明液态玻璃，菜单基面采样 presenter + 抽屉内容录制层，中间不垫暗幕。
     val opaqueSheetBase = rememberCanvasBackdrop(colors.groupedBackground.copy(alpha = 1f))
-    val menuBaseBackdrop = if (fitContent) presenterBackdrop else opaqueSheetBase
+    val menuAtGlass by remember(sheetState, fitContent, skipPartiallyExpanded) {
+        derivedStateOf { fitContent || (!skipPartiallyExpanded && sheetState.expansionProgress < 0.5f) }
+    }
+    val menuBaseBackdrop = if (menuAtGlass) presenterBackdrop else opaqueSheetBase
     val menuBackdrop = rememberSharedGlassBackdrop(menuBaseBackdrop, sheetContentBackdrop)
 
     CompositionLocalProvider(LocalIanSheetPresenterBackdrop provides presenterBackdrop) {

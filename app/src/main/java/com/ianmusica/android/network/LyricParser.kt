@@ -9,6 +9,8 @@ import javax.inject.Singleton
 class LyricParser @Inject constructor() {
     companion object {
         private const val TRANSLATION_TOLERANCE_MS = 2000L
+        private const val ROMA_LINE_TOLERANCE_MS = 1500L
+        private const val ROMA_SYLLABLE_TOLERANCE_MS = 45L
         private const val MAX_HEADER_OFFSET_MS = 300_000L
         private val TIME_TAG_REGEX = Regex("""^\[\d+,\d+\].*""")
         private val META_CHECK_REGEX = Regex("""^\[\w+:.+\]$""")
@@ -20,25 +22,46 @@ class LyricParser @Inject constructor() {
             """\s+(?:Lyric[A-Za-z0-9_]*|SaveTime|SongName|Singer|Type|Version)="[^"]*"\s*$"""
         )
         private val BASE64_LIKELY_REGEX = Regex("""^[A-Za-z0-9+/=\r\n]+$""")
+        private val PUNCT_ONLY_REGEX = Regex("""^[\p{P}\p{S}\s]+$""")
     }
+
+    private data class RomaSyllable(
+        val text: String,
+        val startMs: Long,
+        val durationMs: Long,
+    )
+
+    private data class ParsedRomaLine(
+        val timeMs: Long,
+        val fullText: String,
+        val syllables: List<RomaSyllable> = emptyList(),
+    )
 
     /**
      * Parse raw lyric data from QQ Music API into structured LyricLine list.
      *
-     * @param qrcRaw  raw qrc field from API (may be encrypted)
+     * @param qrcRaw   raw qrc field from API (may be encrypted)
      * @param lyricRaw raw lyric field from API (may be encrypted)
      * @param transRaw raw trans field from API (may be encrypted)
+     * @param romaRaw  raw roma field from API (Cantonese Jyutping / Japanese Romaji / Korean romanization)
      * @return parsed lyric lines, or empty list if no data
      */
-    fun parse(qrcRaw: String?, lyricRaw: String?, transRaw: String?): List<LyricLine> {
+    fun parse(
+        qrcRaw: String?,
+        lyricRaw: String?,
+        transRaw: String?,
+        romaRaw: String? = null,
+    ): List<LyricLine> {
         val transText = transRaw?.takeIf { it.isNotBlank() }?.let { decodePayloadText(it) }
+        val romaText = romaRaw?.takeIf { it.isNotBlank() }?.let { decodePayloadText(it) }
+        val romaLines = parseRomaLines(romaText)
         val qrcLines = if (!qrcRaw.isNullOrBlank()) {
-            parseAuto(decodePayloadText(qrcRaw), transText)
+            parseAuto(decodePayloadText(qrcRaw), transText, romaLines)
         } else {
             emptyList()
         }
         val lrcLines = if (!lyricRaw.isNullOrBlank()) {
-            parseAuto(decodePayloadText(lyricRaw), transText)
+            parseAuto(decodePayloadText(lyricRaw), transText, romaLines)
         } else {
             emptyList()
         }
@@ -84,10 +107,14 @@ class LyricParser @Inject constructor() {
         }.getOrNull()
     }
 
-    private fun parseAuto(content: String, transText: String?): List<LyricLine> {
+    private fun parseAuto(
+        content: String,
+        transText: String?,
+        romaLines: List<ParsedRomaLine>,
+    ): List<LyricLine> {
         if (content.isBlank()) return emptyList()
-        val qrcLines = parseQrcLyrics(content, transText)
-        val lrcLines = parseLrcLyrics(content, transText)
+        val qrcLines = parseQrcLyrics(content, transText, romaLines)
+        val lrcLines = parseLrcLyrics(content, transText, romaLines)
         return chooseRicherLyrics(qrcLines, lrcLines)
     }
 
@@ -212,7 +239,11 @@ class LyricParser @Inject constructor() {
         return prefix in setOf("合", "合唱", "all", "duet")
     }
 
-    private fun parseQrcLyrics(qrcText: String, transText: String?): List<LyricLine> {
+    private fun parseQrcLyrics(
+        qrcText: String,
+        transText: String?,
+        romaLines: List<ParsedRomaLine>,
+    ): List<LyricLine> {
         val transMap = parseTranslations(transText)
         val headerOffsetMs = extractHeaderOffsetMs(qrcText)
         val result = mutableListOf<LyricLine>()
@@ -233,8 +264,8 @@ class LyricParser @Inject constructor() {
             }
 
             val match = lineRegex.find(trimmed) ?: continue
-            var rawLineStartMs = match.groupValues[1].toLong()
-            val lineDurationMs = match.groupValues[2].toLong()
+            var rawLineStartMs = match.groupValues[1].toLongOrNull() ?: continue
+            val lineDurationMs = match.groupValues[2].toLongOrNull() ?: 0L
             val content = match.groupValues[3]
 
             // 防止时间戳回退（对齐 MeiloX QRCParser）
@@ -354,12 +385,20 @@ class LyricParser @Inject constructor() {
                 else -> effectiveStart + 1L
             }
 
+            val matchedRoma = findNearestRomaLine(effectiveStart, romaLines)
+            val alignedChars = if (chars.isNotEmpty() && matchedRoma != null && matchedRoma.syllables.isNotEmpty()) {
+                attachRomaToChars(chars, matchedRoma.syllables)
+            } else {
+                chars
+            }
+
             result.add(
                 LyricLine(
                     timeMs = effectiveStart,
                     text = text,
-                    chars = chars.ifEmpty { null },
+                    chars = alignedChars.ifEmpty { null },
                     trans = getNearestTrans(effectiveStart, transMap),
+                    roma = matchedRoma?.fullText?.takeIf { it.isNotBlank() },
                     endTimeMs = effectiveEnd,
                     isRightAligned = currentRightAligned,
                 )
@@ -382,7 +421,11 @@ class LyricParser @Inject constructor() {
         return if (kotlin.math.abs(nearest - timeMs) <= TRANSLATION_TOLERANCE_MS) transMap[nearest] else null
     }
 
-    private fun parseLrcLyrics(lyricText: String, transText: String?): List<LyricLine> {
+    private fun parseLrcLyrics(
+        lyricText: String,
+        transText: String?,
+        romaLines: List<ParsedRomaLine>,
+    ): List<LyricLine> {
         val transMap = parseTranslations(transText)
         val headerOffsetMs = extractHeaderOffsetMs(lyricText)
         data class LrcEvent(val timeMs: Long, val text: String)
@@ -399,11 +442,11 @@ class LyricParser @Inject constructor() {
             text = text.replace(QRC_TAG_REGEX, "").trim()
 
             for (match in matches) {
-                val min = match.groupValues[1].toLong()
-                val sec = match.groupValues[2].toLong()
+                val min = match.groupValues[1].toLongOrNull() ?: continue
+                val sec = match.groupValues[2].toLongOrNull() ?: continue
                 val msStr = match.groupValues[3]
                 val ms = if (msStr.isNotEmpty()) {
-                    msStr.padEnd(3, '0').substring(0, 3).toLong()
+                    msStr.padEnd(3, '0').substring(0, 3).toLongOrNull() ?: 0L
                 } else 0L
                 val timeMs = shiftByHeaderOffset(min * 60000 + sec * 1000 + ms, headerOffsetMs)
                 events.add(LrcEvent(timeMs = timeMs, text = text))
@@ -429,6 +472,7 @@ class LyricParser @Inject constructor() {
                     timeMs = ev.timeMs,
                     text = ev.text,
                     trans = getNearestTrans(ev.timeMs, transMap),
+                    roma = findNearestRomaLine(ev.timeMs, romaLines)?.fullText?.takeIf { it.isNotBlank() },
                 )
             )
         }
@@ -448,7 +492,7 @@ class LyricParser @Inject constructor() {
             // Try QRC format
             val qrcMatch = qrcLineRegex.find(trimmed)
             if (qrcMatch != null) {
-                val timeMs = qrcMatch.groupValues[1].toLong()
+                val timeMs = qrcMatch.groupValues[1].toLongOrNull() ?: continue
                 val text = qrcMatch.groupValues[3].replace(QRC_TAG_REGEX, "").trim()
                 if (text.isNotEmpty() && !isInvalidTranslation(text)) result[timeMs] = text
                 continue
@@ -461,11 +505,11 @@ class LyricParser @Inject constructor() {
                 text = text.replace(QRC_TAG_REGEX, "").trim() // Remove QRC tags
                 if (text.isNotEmpty() && !isInvalidTranslation(text)) {
                     for (match in matches) {
-                        val min = match.groupValues[1].toLong()
-                        val sec = match.groupValues[2].toLong()
+                        val min = match.groupValues[1].toLongOrNull() ?: continue
+                        val sec = match.groupValues[2].toLongOrNull() ?: continue
                         val msStr = match.groupValues[3]
                         val ms = if (msStr.isNotEmpty()) {
-                            msStr.padEnd(3, '0').substring(0, 3).toLong()
+                            msStr.padEnd(3, '0').substring(0, 3).toLongOrNull() ?: 0L
                         } else 0L
                         val timeMs = min * 60000 + sec * 1000 + ms
                         result[timeMs] = text
@@ -486,5 +530,192 @@ class LyricParser @Inject constructor() {
         // Pure punctuation or symbols
         if (trimmed.all { it in setOf('/', '-', ' ', '.', ',', '!', '?', '…') }) return true
         return false
+    }
+
+    /** 过滤 QQ 音乐音译/注音通道中的 AI 免责声明头与空白占位行。 */
+    private fun isInvalidRoma(text: String): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || isInvalidTranslation(trimmed)) return true
+        val compact = trimmed.replace(" ", "").lowercase()
+        if (compact.contains("音译标注由") || compact.contains("由ai工具生产") || compact.contains("音译歌词由")) {
+            return true
+        }
+        return false
+    }
+
+    /**
+     * 解析 QQ 音乐 `roma` 音译/粤语注音通道（同时兼容 QRC 逐字音译与 LRC 逐行音译）。
+     */
+    private fun parseRomaLines(romaText: String?): List<ParsedRomaLine> {
+        if (romaText.isNullOrBlank()) return emptyList()
+        val headerOffsetMs = extractHeaderOffsetMs(romaText)
+        val qrcLineRegex = Regex("""^\[(\d+),(\d+)\](.*)$""")
+        val out = mutableListOf<ParsedRomaLine>()
+
+        for (rawLine in romaText.lines()) {
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty()) continue
+            if (trimmed.startsWith("[") && !trimmed.matches(TIME_TAG_REGEX) && META_CHECK_REGEX.matches(trimmed)) {
+                continue
+            }
+
+            val qrcMatch = qrcLineRegex.find(trimmed)
+            if (qrcMatch != null) {
+                val rawLineStartMs = qrcMatch.groupValues[1].toLongOrNull() ?: continue
+                val content = qrcMatch.groupValues[3]
+                val tagMatches = QRC_TAG_REGEX.findAll(content).toList()
+                val rawTokens = mutableListOf<RomaSyllable>()
+                if (tagMatches.isEmpty()) {
+                    val plain = content.replace(QRC_TAG_REGEX, "").trim()
+                    if (!isInvalidRoma(plain)) {
+                        out.add(ParsedRomaLine(shiftByHeaderOffset(rawLineStartMs, headerOffsetMs), plain))
+                    }
+                    continue
+                }
+                var cursor = 0
+                for (tag in tagMatches) {
+                    val seg = content.substring(cursor, tag.range.first).trim()
+                    val tStart = tag.groupValues[1].toLongOrNull() ?: rawLineStartMs
+                    val tDur = tag.groupValues[2].toLongOrNull() ?: 0L
+                    cursor = tag.range.last + 1
+                    if (seg.isNotEmpty()) {
+                        rawTokens.add(RomaSyllable(seg, tStart, tDur.coerceAtLeast(0L)))
+                    }
+                }
+                if (rawTokens.isEmpty()) continue
+                val useAbsoluteTime = rawLineStartMs == 0L ||
+                    rawTokens.first().startMs >= rawLineStartMs ||
+                    (rawTokens.last().startMs >= rawLineStartMs && rawTokens.first().startMs > rawLineStartMs / 2L)
+                val syllables = rawTokens.map { tok ->
+                    val absStart = if (useAbsoluteTime) tok.startMs else rawLineStartMs + tok.startMs
+                    RomaSyllable(
+                        text = tok.text,
+                        startMs = shiftByHeaderOffset(absStart, headerOffsetMs),
+                        durationMs = tok.durationMs,
+                    )
+                }
+                val fullText = syllables.joinToString(" ") { it.text }.trim()
+                if (isInvalidRoma(fullText)) continue
+                val lineStart = minOf(
+                    shiftByHeaderOffset(rawLineStartMs, headerOffsetMs),
+                    syllables.first().startMs,
+                )
+                out.add(ParsedRomaLine(lineStart, fullText, syllables))
+                continue
+            }
+
+            val lrcMatches = LRC_TIME_REGEX.findAll(trimmed).toList()
+            if (lrcMatches.isNotEmpty()) {
+                val text = trimmed.replace(LRC_TIME_REGEX, "").replace(QRC_TAG_REGEX, "").trim()
+                if (isInvalidRoma(text)) continue
+                for (m in lrcMatches) {
+                    val min = m.groupValues[1].toLongOrNull() ?: continue
+                    val sec = m.groupValues[2].toLongOrNull() ?: continue
+                    val msStr = m.groupValues[3]
+                    val ms = if (msStr.isNotEmpty()) {
+                        msStr.padEnd(3, '0').substring(0, 3).toLongOrNull() ?: 0L
+                    } else 0L
+                    val timeMs = shiftByHeaderOffset(min * 60_000L + sec * 1_000L + ms, headerOffsetMs)
+                    out.add(ParsedRomaLine(timeMs, text))
+                }
+            }
+        }
+        return out.sortedBy { it.timeMs }
+    }
+
+    private fun findNearestRomaLine(timeMs: Long, romaLines: List<ParsedRomaLine>): ParsedRomaLine? {
+        if (romaLines.isEmpty()) return null
+        val idx = romaLines.binarySearch { it.timeMs.compareTo(timeMs) }
+            .let { if (it < 0) -(it + 1) else it }
+        val candidates = ArrayList<ParsedRomaLine>(2)
+        if (idx > 0) candidates.add(romaLines[idx - 1])
+        if (idx < romaLines.size) candidates.add(romaLines[idx])
+        val nearest = candidates.minByOrNull { kotlin.math.abs(it.timeMs - timeMs) } ?: return null
+        return if (kotlin.math.abs(nearest.timeMs - timeMs) <= ROMA_LINE_TOLERANCE_MS) nearest else null
+    }
+
+    /**
+     * 将逐字音译（如粤语 `zong(28833,193)` 或日语 `yu(1547,223) me(1771,152)`）精确归属到
+     * 对应的主歌词音节：每个音译 token 仅归属唯一最佳主音节，杜绝边界重复；
+     * 若主歌词汉字对应多音拍（如日语 `夢` ← `yu` + `me`），自动按顺序拼合为 `yume`。
+     */
+    private fun attachRomaToChars(
+        chars: List<LyricChar>,
+        romaSyllables: List<RomaSyllable>,
+    ): List<LyricChar> {
+        if (chars.isEmpty() || romaSyllables.isEmpty()) return chars
+        val eligibleIndices = chars.indices.filter { idx ->
+            val t = chars[idx].text.trim()
+            t.isNotEmpty() && !PUNCT_ONLY_REGEX.matches(t)
+        }
+        if (eligibleIndices.isEmpty()) return chars
+
+        val buckets = HashMap<Int, MutableList<String>>(eligibleIndices.size)
+        for (roma in romaSyllables) {
+            val token = roma.text.trim()
+            if (token.isEmpty()) continue
+            val romaMid = roma.startMs + (roma.durationMs / 2L)
+            var bestIdx = -1
+            var bestScore = Long.MAX_VALUE
+
+            for (charIdx in eligibleIndices) {
+                val c = chars[charIdx]
+                val cStart = c.startMs
+                val cEnd = cStart + c.durationMs.coerceAtLeast(1L)
+                // 1) 精确起始命中优先级最高
+                if (kotlin.math.abs(roma.startMs - cStart) <= 12L) {
+                    bestIdx = charIdx
+                    bestScore = 0L
+                    break
+                }
+                // 2) 音译中心落入主音节区间（兼容日语单汉字多音拍如 夢 = yu + me）
+                if (romaMid in cStart..cEnd || (roma.startMs >= cStart && roma.startMs < cEnd)) {
+                    val dist = kotlin.math.abs(roma.startMs - cStart)
+                    if (dist < bestScore) {
+                        bestScore = dist
+                        bestIdx = charIdx
+                    }
+                    continue
+                }
+                // 3) 极小边界容差回退
+                val edgeDist = minOf(
+                    kotlin.math.abs(roma.startMs - cStart),
+                    kotlin.math.abs(romaMid - (cStart + cEnd) / 2L),
+                )
+                if (edgeDist <= ROMA_SYLLABLE_TOLERANCE_MS && edgeDist + 10_000L < bestScore) {
+                    bestScore = edgeDist + 10_000L
+                    bestIdx = charIdx
+                }
+            }
+            if (bestIdx >= 0) {
+                buckets.getOrPut(bestIdx) { mutableListOf() }.add(token)
+            }
+        }
+
+        // 若时间戳整体存在偏移导致未对齐，但有效字数与音译音节数精确相等，按序 1:1 兜底对齐
+        if (buckets.isEmpty() && eligibleIndices.size == romaSyllables.size) {
+            eligibleIndices.forEachIndexed { pos, charIdx ->
+                val token = romaSyllables[pos].text.trim()
+                if (token.isNotEmpty()) {
+                    buckets[charIdx] = mutableListOf(token)
+                }
+            }
+        }
+
+        if (buckets.isEmpty()) return chars
+        return chars.mapIndexed { idx, c ->
+            val tokens = buckets[idx]
+            if (tokens.isNullOrEmpty()) {
+                c
+            } else {
+                val merged = if (tokens.size == 1) tokens[0] else tokens.joinToString("")
+                val cleanChar = c.text.trim()
+                if (merged.equals(cleanChar, ignoreCase = true)) {
+                    c
+                } else {
+                    c.copy(phonetic = merged)
+                }
+            }
+        }
     }
 }

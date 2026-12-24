@@ -170,3 +170,97 @@ data class DiscoverCategory(
     val id: Int,
     val name: String,
 )
+
+/** 关注用户 / 粉丝列表单条（`music.concern.RelationList.GetFollowUserList` / `GetFansList`）。 */
+@Immutable
+data class CloudRelationUser(
+    val mid: String,
+    val encUin: String,
+    val name: String,
+    val desc: String = "",
+    val avatarUrl: String = "",
+    val fanCount: Int = 0,
+    val isFollow: Boolean = false,
+)
+
+/** 关注 / 粉丝列表分页结果。 */
+@Immutable
+data class CloudRelationPage(
+    val users: List<CloudRelationUser> = emptyList(),
+    val total: Int = 0,
+    val hasMore: Boolean = false,
+)
+
+/** 好友听歌日榜单条（`music.activeCenter.FriendRankSvr.GetRank`）。 */
+@Immutable
+data class FriendListenRankEntry(
+    val uin: String,
+    val nickname: String,
+    val avatarUrl: String = "",
+    val playSeconds: Int = 0,
+    val likeCount: Int = 0,
+    val isLiked: Boolean = false,
+    val rankNo: Int = 0,
+    val levelName: String = "",
+)
+
+/** 好友听歌日榜快照。 */
+@Immutable
+data class FriendListenRankSnapshot(
+    val entries: List<FriendListenRankEntry> = emptyList(),
+    val myRankNo: Int = 0,
+    val myPlaySeconds: Int = 0,
+    val myLikeCount: Int = 0,
+    val hasMore: Boolean = false,
+    val rankBatchNo: Int = 0,
+)
+
+/** 音响力成长任务单条（`music.activeCenter.ActTaskNewSvr.GetTaskModules`）。 */
+@Immutable
+data class SoundPowerTaskItem(
+    val id: String,
+    val title: String,
+    val subtitle: String = "",
+    val rewardText: String = "",
+    val currentCount: Int = 0,
+    val targetCount: Int = 0,
+    val completed: Boolean = false,
+)
+
+/** QQ 音乐私信 / 音乐人消息会话摘要（`music.privateMsg.PrivateMsgRead.GetSessionList`）。 */
+@Immutable
+data class PrivateMessageSessionSummary(
+    val sessionId: String,
+    val userId: String,
+    val encryptUin: String = "",
+    val nickname: String,
+    val avatarUrl: String = "",
+    val previewText: String = "",
+    val unreadCount: Int = 0,
+    val timestampSec: Long = 0L,
+    val isMusician: Boolean = false,
+)
+
+/** QQ 音乐单条私信 / 音乐人新歌卡片消息（`music.privateMsg.PrivateMsgRead.GetMessage`）。 */
+@Immutable
+data class PrivateMessageItem(
+    val id: String,
+    val senderName: String,
+    val senderAvatar: String = "",
+    val isSelf: Boolean = false,
+    val title: String = "",
+    val content: String = "",
+    val coverUrl: String = "",
+    val timestampSec: Long = 0L,
+    val msgType: Int = 0,
+    val showType: Int = 0,
+    val sequence: Long = 0L,
+)
+
+/** QQ 音乐私信发送结果（`music.privateMsg.PrivateMsgWrite.SendMessageAsync`）。 */
+@Immutable
+data class PrivateMessageSendResult(
+    val success: Boolean,
+    val sentMessage: PrivateMessageItem? = null,
+    val tip: String = "",
+)

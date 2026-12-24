@@ -9,14 +9,19 @@ import com.ianmusica.android.data.repository.QQAccountRepository
 import com.ianmusica.android.domain.CloudAlbum
 import com.ianmusica.android.domain.CloudArtist
 import com.ianmusica.android.domain.CloudPlaylist
+import com.ianmusica.android.domain.CloudRelationPage
 import com.ianmusica.android.domain.DislikeCategory
 import com.ianmusica.android.domain.DislikeOverview
+import com.ianmusica.android.domain.FriendListenRankSnapshot
 import com.ianmusica.android.domain.ListenRankEntry
 import com.ianmusica.android.domain.PlaylistCard
 import com.ianmusica.android.domain.PlaylistItem
 import com.ianmusica.android.domain.PlaylistRepository
+import com.ianmusica.android.domain.PrivateMessageItem
+import com.ianmusica.android.domain.PrivateMessageSessionSummary
 import com.ianmusica.android.domain.QQUserProfile
 import com.ianmusica.android.domain.SoundPowerProfile
+import com.ianmusica.android.domain.SoundPowerTaskItem
 import com.ianmusica.android.domain.UserMusicGeneSummary
 import com.ianmusica.android.domain.toPlaylistItem
 import com.ianmusica.android.ui.components.AppToastManager
@@ -61,6 +66,16 @@ class LibraryViewModel @Inject constructor(
     val isLoadingInsights: StateFlow<Boolean> = accountRepository.isLoadingInsights
     val dislikeOverview: StateFlow<DislikeOverview> = accountRepository.dislikeOverview
     val isLoadingDislikes: StateFlow<Boolean> = accountRepository.isLoadingDislikes
+    val followUsers: StateFlow<CloudRelationPage> = accountRepository.followUsers
+    val fansUsers: StateFlow<CloudRelationPage> = accountRepository.fansUsers
+    val isLoadingSocial: StateFlow<Boolean> = accountRepository.isLoadingSocial
+    val friendListenRank: StateFlow<FriendListenRankSnapshot> = accountRepository.friendListenRank
+    val soundPowerTasks: StateFlow<List<SoundPowerTaskItem>> = accountRepository.soundPowerTasks
+    val isLoadingFriendRank: StateFlow<Boolean> = accountRepository.isLoadingFriendRank
+    val privateSessions: StateFlow<List<PrivateMessageSessionSummary>> = accountRepository.privateSessions
+    val activeSessionMessages: StateFlow<List<PrivateMessageItem>> = accountRepository.activeSessionMessages
+    val isLoadingMessages: StateFlow<Boolean> = accountRepository.isLoadingMessages
+    val isSendingMessage: StateFlow<Boolean> = accountRepository.isSendingMessage
     val isDislikeFeatureReady: Boolean
         get() = QQAccountRepository.DISLIKE_BACKEND_READY
 
@@ -177,6 +192,58 @@ class LibraryViewModel @Inject constructor(
         accountRepository.refreshDislikeList(category)
     }
 
+    /** 刷新关注的人与粉丝列表。 */
+    fun refreshSocialRelations() {
+        accountRepository.refreshSocialRelations()
+    }
+
+    /** 刷新好友听歌日榜与音响力成长任务。 */
+    fun refreshFriendRankAndTasks() {
+        accountRepository.refreshFriendRankAndTasks()
+    }
+
+    /** 为好友听歌榜好友点赞 / 取消点赞。 */
+    fun toggleLikeFriendRank(uin: String) {
+        accountRepository.toggleLikeFriendRank(uin) { ok ->
+            if (!ok) AppToastManager.show("点赞失败，请稍后重试")
+        }
+    }
+
+    /** 刷新 QQ 音乐私信与音乐人消息会话列表。 */
+    fun refreshPrivateSessions() {
+        accountRepository.refreshPrivateSessions()
+    }
+
+    /** 加载单个私信会话的消息记录。 */
+    fun loadPrivateMessages(sessionId: String, userId: String) {
+        accountRepository.loadPrivateMessages(sessionId, userId)
+    }
+
+    /** 在私信会话中发送文本消息，并在发送失败/受限时把服务端提示反馈给用户。 */
+    fun sendPrivateMessage(
+        session: PrivateMessageSessionSummary,
+        content: String,
+        onComplete: (Boolean) -> Unit = {},
+    ) {
+        accountRepository.sendPrivateMessage(session, content) { result ->
+            if (!result.success) {
+                AppToastManager.show(
+                    result.tip.ifBlank { "发送失败，对方可能暂不支持接收私信" },
+                )
+            } else if (result.tip.isNotBlank()) {
+                AppToastManager.show(result.tip)
+            }
+            onComplete(result.success)
+        }
+    }
+
+    /** 一键将全部私信设为已读。 */
+    fun markAllPrivateMessagesRead() {
+        accountRepository.markAllPrivateMessagesRead { ok ->
+            AppToastManager.show(if (ok) "已全部标为已读" else "操作失败，请稍后重试")
+        }
+    }
+
     /** 从不喜欢列表中移除条目（恢复推荐）。 */
     fun removeDislikeItem(category: DislikeCategory, id: Long) {
         accountRepository.setDislike(category, id, dislike = false) { ok ->
@@ -237,7 +304,7 @@ class LibraryViewModel @Inject constructor(
             if (playlistId > 0) {
                 musicRepository.addSongsToPlaylist(playlistId, songs)
                 if (accountRepository.isLoggedIn) {
-                    val onlineIds = songs.map { it.songmid }.filter { !it.startsWith("local_") }
+                    val onlineIds = songs.map { it.songmid }.filter { !com.ianmusica.android.domain.LocalTrackIds.isLocalTrackId(it) }
                     accountRepository.createCloudPlaylistAndBind(playlistId, name) { ok ->
                         if (ok) accountRepository.pushPlaylistTracksToCloud(playlistId, onlineIds, add = true)
                     }
@@ -263,10 +330,15 @@ class LibraryViewModel @Inject constructor(
                     onResult(null, 0)
                     return@launch
                 }
-                val playlistId = musicRepository.createCustomPlaylist(name).takeIf { it > 0 } ?: return@launch
+                val playlistId = musicRepository.createCustomPlaylist(name).takeIf { it > 0 } ?: run {
+                    onResult(null, 0)
+                    return@launch
+                }
                 val items = songs.map { it.toPlaylistItem() }
                 musicRepository.addSongsToPlaylist(playlistId, items)
                 onResult(name, items.size)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e("LibraryViewModel", "获取歌单失败", e)
                 onResult(null, 0)
@@ -303,12 +375,53 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
+    /** 写回本人云端自建歌单曲目顺序（`SeqSonglist`）。 */
+    fun reorderCloudPlaylist(
+        dirId: Int,
+        tid: Long,
+        songs: List<com.ianmusica.android.domain.Song>,
+        onResult: (Boolean) -> Unit = {},
+    ) {
+        if (dirId <= 0 || songs.isEmpty()) {
+            onResult(false)
+            return
+        }
+        accountRepository.reorderCloudPlaylistByMids(
+            dirId = dirId,
+            tid = tid,
+            songmids = songs.map { it.id },
+            onResult = { ok ->
+                AppToastManager.show(if (ok) "歌单排序已同步到云端" else "保存排序失败，请稍后重试")
+                onResult(ok)
+            },
+        )
+    }
+
+    /** 保存本地自建歌单拖拽排序（若已绑定云端歌单，同步写回 QQ 音乐云端）。 */
+    fun reorderLocalPlaylist(playlistId: Long, songs: List<com.ianmusica.android.domain.Song>) {
+        if (playlistId <= 0L || songs.isEmpty()) return
+        viewModelScope.launch {
+            val mids = songs.map { it.id }
+            musicRepository.reorderPlaylistSongs(playlistId, mids)
+            val entity = musicRepository.getPlaylistEntity(playlistId)
+            val cloudDirId = entity?.cloudDirId ?: 0
+            val cloudTid = entity?.cloudDissId?.toLongOrNull() ?: 0L
+            if (accountRepository.isLoggedIn && cloudDirId > 0) {
+                accountRepository.reorderCloudPlaylistByMids(cloudDirId, cloudTid, mids) { ok ->
+                    AppToastManager.show(if (ok) "歌单排序已保存并同步" else "本地排序已保存")
+                }
+            } else {
+                AppToastManager.show("歌单排序已保存")
+            }
+        }
+    }
+
     /** 批量取消收藏并同步写回 QQ 音乐云端「我喜欢」（未登录/失败自动入队待补推）。 */
     fun removeFavorites(songmids: List<String>) {
         if (songmids.isEmpty()) return
         viewModelScope.launch {
             val n = musicRepository.removeFavorites(songmids)
-            val onlineIds = songmids.filter { it.isNotBlank() && !it.startsWith("local_") }
+            val onlineIds = songmids.filter { it.isNotBlank() && !com.ianmusica.android.domain.LocalTrackIds.isLocalTrackId(it) }
             if (onlineIds.isEmpty()) {
                 AppToastManager.show("已取消收藏 $n 首")
                 return@launch

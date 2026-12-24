@@ -50,8 +50,9 @@ class HomeViewModelTest {
         appPreferences = mockk(relaxed = true)
         // init 会收集 homeLayoutFlow，stub 为默认布局避免未打桩调用
         io.mockk.every { appPreferences.homeLayoutFlow } returns kotlinx.coroutines.flow.flowOf(com.ianmusica.android.domain.HomeLayout())
-        // Cookie 变化会触发首页刷新，这里给一个真实的 StateFlow（默认空 Cookie）
+        // Cookie 变化会触发首页刷新，这里给一个真实的 StateFlow（默认空 Cookie 且已完成水合）
         io.mockk.every { appPreferences.cookieStateFlow } returns kotlinx.coroutines.flow.MutableStateFlow("")
+        io.mockk.every { appPreferences.cookieHydratedFlow } returns kotlinx.coroutines.flow.MutableStateFlow(true)
         // 「根据你常听」会读本地画像，必须是真实 Flow（会 first()）
         musicRepository = mockk(relaxed = true)
         io.mockk.every { musicRepository.recentSongsFlow } returns recentSongsFlow
@@ -299,6 +300,105 @@ class HomeViewModelTest {
         advanceUntilIdle()
 
         coVerify(exactly = 2) { playlistProtocol.getRecommendPlaylists() }
+    }
+
+    @Test
+    fun `同账号 Cookie token 轮换不触发首页刷新`() = runTest(testDispatcher) {
+        val cookieFlow = kotlinx.coroutines.flow.MutableStateFlow("uin=123456; qm_keyst=old_key")
+        io.mockk.every { appPreferences.cookieStateFlow } returns cookieFlow
+
+        stubRepoSuccess()
+        viewModel = newViewModel()
+        advanceUntilIdle()
+        coVerify(exactly = 1) { playlistProtocol.getRecommendPlaylists() }
+
+        cookieFlow.value = "uin=o0123456; qm_keyst=new_key; qqmusic_key=new_key; refresh_token=r2"
+        advanceUntilIdle()
+
+        coVerify(exactly = 1) { playlistProtocol.getRecommendPlaylists() }
+    }
+
+    @Test
+    fun `账号切换与退出登录触发首页刷新`() = runTest(testDispatcher) {
+        val cookieFlow = kotlinx.coroutines.flow.MutableStateFlow("uin=123456; qm_keyst=key_a")
+        io.mockk.every { appPreferences.cookieStateFlow } returns cookieFlow
+
+        stubRepoSuccess()
+        viewModel = newViewModel()
+        advanceUntilIdle()
+        coVerify(exactly = 1) { playlistProtocol.getRecommendPlaylists() }
+
+        cookieFlow.value = "uin=654321; qm_keyst=key_b"
+        advanceUntilIdle()
+        coVerify(exactly = 2) { playlistProtocol.getRecommendPlaylists() }
+
+        cookieFlow.value = ""
+        advanceUntilIdle()
+        coVerify(exactly = 3) { playlistProtocol.getRecommendPlaylists() }
+    }
+
+    @Test
+    fun `冷启动等待 Cookie 水合后只拉取一次首页`() = runTest(testDispatcher) {
+        val cookieFlow = kotlinx.coroutines.flow.MutableStateFlow("")
+        val hydratedFlow = kotlinx.coroutines.flow.MutableStateFlow(false)
+        io.mockk.every { appPreferences.cookieStateFlow } returns cookieFlow
+        io.mockk.every { appPreferences.cookieHydratedFlow } returns hydratedFlow
+
+        stubRepoSuccess()
+        viewModel = newViewModel()
+        testScheduler.runCurrent()
+        coVerify(exactly = 0) { playlistProtocol.getRecommendPlaylists() }
+
+        // 模拟 AppPreferences 先写入解密后的 Cookie 再标记 hydrated = true
+        cookieFlow.value = "uin=123456; qm_keyst=persisted"
+        hydratedFlow.value = true
+        advanceUntilIdle()
+
+        coVerify(exactly = 1) { playlistProtocol.getRecommendPlaylists() }
+    }
+
+    @Test
+    fun `Main immediate 调度器下 init 同步触发首屏拉取不空指针`() {
+        val immediate = kotlinx.coroutines.test.UnconfinedTestDispatcher()
+        Dispatchers.setMain(immediate)
+        try {
+            stubRepoSuccess()
+            val vm = newViewModel()
+            assertTrue(vm.isRefreshing.value.not())
+        } finally {
+            Dispatchers.setMain(testDispatcher)
+        }
+    }
+
+    @Test
+    fun `并发刷新时旧请求不会覆盖新请求结果`() = runTest(testDispatcher) {
+        val cookieFlow = kotlinx.coroutines.flow.MutableStateFlow("")
+        io.mockk.every { appPreferences.cookieStateFlow } returns cookieFlow
+        val oldGate = kotlinx.coroutines.CompletableDeferred<List<PlaylistPreview>>()
+        var callCount = 0
+        stubRepoSuccess()
+        coEvery { playlistProtocol.getRecommendPlaylists() } coAnswers {
+            callCount++
+            if (callCount == 1) {
+                oldGate.await()
+            } else {
+                listOf(PlaylistPreview("new_pl", "新账号歌单", "https://img/new.jpg"))
+            }
+        }
+
+        viewModel = newViewModel()
+        testScheduler.runCurrent()
+
+        // 在首次游客请求未返回时发生登录，新请求应取消旧请求并独占状态更新
+        cookieFlow.value = "uin=123456; qm_keyst=fresh"
+        testScheduler.runCurrent()
+
+        // 即使旧请求晚到返回，也不能覆盖新账号结果
+        oldGate.complete(listOf(PlaylistPreview("old_pl", "旧游客歌单", "https://img/old.jpg")))
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value as HomeUiState.Success
+        assertEquals(listOf("new_pl"), state.playlists.map { it.id })
     }
 
     /**

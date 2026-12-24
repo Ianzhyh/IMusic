@@ -239,4 +239,31 @@ class MvProtocolParseTest {
         assertEquals(0, MvFilter.ORDER_LATEST)
         assertEquals(1, MvFilter.ORDER_HOT)
     }
+
+    @Test
+    fun `SongInsightProtocol parseRelatedMvs 解析关联 MV 并去重与升级 HTTPS`() {
+        val insightProtocol = SongInsightProtocol(
+            transport = io.mockk.mockk(relaxed = true),
+            jsonParser = io.mockk.mockk(relaxed = true),
+        )
+        val data = JSONObject(
+            """
+            {"list":[
+              {"vid":"v100","title":"晴天 MV","picurl":"http://y.gtimg.cn/mv100.jpg","duration":269,"playcnt":9999,"pubdate":"2003-07-31","singers":[{"name":"周杰伦"}]},
+              {"vid":"v100","title":"重复条目"},
+              {"vid":"","title":"无效条目"}
+            ]}
+            """.trimIndent(),
+        )
+        val list = insightProtocol.parseRelatedMvs(data)
+        assertEquals(1, list.size)
+        val mv = list[0]
+        assertEquals("v100", mv.vid)
+        assertEquals("晴天 MV", mv.title)
+        assertEquals("周杰伦", mv.artist)
+        assertEquals("https://y.gtimg.cn/mv100.jpg", mv.coverUrl)
+        assertEquals(269, mv.durationSeconds)
+        assertEquals(9999L, mv.playCount)
+        assertEquals("2003-07-31", mv.publishDate)
+    }
 }

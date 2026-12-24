@@ -76,17 +76,17 @@ internal object QQMusicQrAuthorization {
                 val visited = mutableSetOf<String>()
                 var node: String? = null
                 var finalOutcome: AuthResult? = null
-                repeat(MAX_REDIRECTS + 1) {
+                for (redirectStep in 0..MAX_REDIRECTS) {
                     when (val outcome = authorizeOnBroker(clientId, qrcodeId, topic, node, onReady, onScanned)) {
                         is BrokerOutcome.Done -> {
                             finalOutcome = outcome.result
-                            return@repeat
+                            break
                         }
                         is BrokerOutcome.Redirect -> {
                             node = outcome.node
                             if (!visited.add(outcome.node)) {
                                 finalOutcome = AuthResult.Failed("授权服务重定向循环")
-                                return@repeat
+                                break
                             }
                         }
                     }

@@ -3,6 +3,12 @@ package com.ianmusica.android.domain
 import androidx.compose.runtime.Immutable
 
 @Immutable
+data class ArtistRef(
+    val id: String,
+    val name: String,
+)
+
+@Immutable
 data class Song(
     val id: String,
     val title: String,
@@ -13,6 +19,8 @@ data class Song(
     val albumUrlLarge: String = "",
     /** 歌手 mid（singermid），用于跳转歌手页。空表示该来源未提供。 */
     val artistId: String = "",
+    /** 完整多歌手列表（保留每位合作歌手的 singermid 与姓名，用于多歌手分流选择）。 */
+    val artists: List<ArtistRef> = emptyList(),
     /** 专辑 mid（albummid），用于跳转专辑页。空表示该来源未提供。 */
     val albumId: String = "",
     /** 专辑名。首页「新碟上架」与歌手页副标题展示使用。 */
@@ -106,6 +114,8 @@ data class LyricLine(
     val text: String,
     val chars: List<LyricChar>? = null,
     val trans: String? = null,
+    /** 音译/注音整行文本（粤语注音、日语罗马音、韩语音译等；无逐字对齐或纯 LRC 时用于整行显示）。 */
+    val roma: String? = null,
     /** 真实唱段结束时间（毫秒）。QRC 取末音节结束时间或行时长；0 表示来源未提供显式结束时间。 */
     val endTimeMs: Long = 0L,
     /** 对唱角色右对齐标记（男/女对唱行切换）。 */
@@ -116,7 +126,9 @@ data class LyricLine(
 data class LyricChar(
     val text: String,
     val startMs: Long,
-    val durationMs: Long
+    val durationMs: Long,
+    /** 单字/单音节顶标注音（如粤语 `zong`、`hoeng`，日语假名/罗马音 `yume`）。 */
+    val phonetic: String? = null,
 )
 
 @Immutable
@@ -138,6 +150,12 @@ data class ToplistPreview(
 )
 
 @Immutable
+data class ToplistGroup(
+    val groupName: String,
+    val toplists: List<ToplistPreview>,
+)
+
+@Immutable
 data class PlaylistCard(
     val id: Long,
     val name: String,
@@ -156,6 +174,8 @@ data class PlaylistItem(
     val streamUrl: String = "",
     val mediaMid: String? = null,
     val playCount: Int = 0,
+    /** 曲库给出的秒数；0 表示未知。本地播放 / 预加载不靠它，仅用于检测异常短的预览流。 */
+    val durationSec: Int = 0,
     /** 歌手 mid（singermid）。用于相似歌曲电台及从播放页直接跳转歌手详情。 */
     val artistId: String = "",
     /** 专辑 mid（albummid），用于动态封面解析与跳转专辑详情。 */

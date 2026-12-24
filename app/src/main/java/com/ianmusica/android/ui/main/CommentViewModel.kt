@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.ianmusica.android.domain.Comment
+import com.ianmusica.android.domain.CommentBizType
 import com.ianmusica.android.domain.CommentRepository
 import com.ianmusica.android.domain.CommentSortType
 import com.ianmusica.android.domain.CommentVerifyRequiredException
@@ -100,6 +101,7 @@ class CommentViewModel @Inject constructor(
     private var loadJob: Job? = null
     private var avatarHydrationJob: Job? = null
     private var activeSongmid: String = ""
+    private var activeBizType: CommentBizType = CommentBizType.SONG
     private var page = 1
     private var nextCursor = ""
     private val replyPages = mutableMapOf<String, Int>()
@@ -113,10 +115,15 @@ class CommentViewModel @Inject constructor(
     /** 已补拉过预览回复头像的评论 id，避免重复请求。 */
     private val hydratedPreviewIds = mutableSetOf<String>()
 
-    fun load(songmid: String, sort: CommentSortType = _sortType.value) {
+    fun load(
+        songmid: String,
+        sort: CommentSortType = _sortType.value,
+        bizType: CommentBizType = CommentBizType.SONG,
+    ) {
         loadJob?.cancel()
         avatarHydrationJob?.cancel()
         activeSongmid = songmid
+        activeBizType = bizType
         page = 1
         nextCursor = ""
         replyPages.clear()
@@ -124,7 +131,12 @@ class CommentViewModel @Inject constructor(
         // 换歌 / 换排序要重新补拉预览头像，否则去重集合会让新评论永远拿不到头像
         hydratedPreviewIds.clear()
         pendingAction = null
-        _sortType.value = sort
+        val effectiveSort = if (bizType != CommentBizType.SONG && sort == CommentSortType.MOMENTS) {
+            CommentSortType.RECOMMEND
+        } else {
+            sort
+        }
+        _sortType.value = effectiveSort
         if (songmid.isEmpty()) {
             _uiState.value = CommentUiState.Error("")
             return
@@ -135,8 +147,9 @@ class CommentViewModel @Inject constructor(
                 songmid = songmid,
                 page = 1,
                 num = PAGE_SIZE,
-                sortType = sort,
+                sortType = effectiveSort,
                 cursor = "",
+                bizType = bizType,
             )
             nextCursor = result.nextCursor
             val baseComments = result.comments
@@ -146,7 +159,7 @@ class CommentViewModel @Inject constructor(
                         previewReplies = parent.previewReplies.filterNot { it.id.isNotEmpty() && it.id in deletedCommentIds },
                     )
                 }
-            val mergedComments = if (sort == CommentSortType.LATEST) {
+            val mergedComments = if (effectiveSort == CommentSortType.LATEST) {
                 val recent = recentlyPostedBySong[songmid].orEmpty()
                     .filterNot { it.id.isNotEmpty() && it.id in deletedCommentIds }
                 (recent + baseComments).distinctBy {
@@ -165,11 +178,7 @@ class CommentViewModel @Inject constructor(
                     total = resolvedTotal,
                 ),
             )
-            // 主评论随包下发的预览回复（SubCmListV1）服务端不带任何图片字段——
-            // Avatar / IdentityPic / PdStaticPic / VipIcon 实测全空，只有展开后走
-            // GetReplyCommentList 才有真头像。这里对有预览回复的评论自动补拉一次，
-            // 把真头像填进 previewReplies，避免折叠态只显示首字母圆圈。
-            hydratePreviewReplyAvatars(songmid, sort, mergedComments)
+            hydratePreviewReplyAvatars(songmid, effectiveSort, mergedComments)
         }
     }
 
@@ -209,6 +218,7 @@ class CommentViewModel @Inject constructor(
                         page = 1,
                         num = PAGE_SIZE,
                         cursor = "",
+                        bizType = activeBizType,
                     )
                 } catch (e: CancellationException) {
                     throw e
@@ -247,7 +257,7 @@ class CommentViewModel @Inject constructor(
 
     fun setSortType(songmid: String, next: CommentSortType) {
         if (_sortType.value == next && _uiState.value is CommentUiState.Success) return
-        load(songmid, sort = next)
+        load(songmid, sort = next, bizType = activeBizType)
     }
 
     fun loadMore(songmid: String) {
@@ -255,6 +265,7 @@ class CommentViewModel @Inject constructor(
         if (current.loadingMore || current.exhausted) return
         val activeSort = _sortType.value
         val requestCursor = nextCursor
+        val bizType = activeBizType
         loadJob = viewModelScope.launch {
             _uiState.value = current.copy(loadingMore = true)
             val nextPage = page + 1
@@ -264,6 +275,7 @@ class CommentViewModel @Inject constructor(
                 num = PAGE_SIZE,
                 sortType = activeSort,
                 cursor = requestCursor,
+                bizType = bizType,
             )
             val latest = _uiState.value as? CommentUiState.Success ?: return@launch
             if (_sortType.value != activeSort) return@launch
@@ -386,7 +398,7 @@ class CommentViewModel @Inject constructor(
 
         viewModelScope.launch {
             _uiState.value = current.copy(isPosting = true, pendingVerifyUrl = null)
-            val result = repository.postComment(songmid, trimmed)
+            val result = repository.postComment(songmid, trimmed, bizType = activeBizType)
             val latest = _uiState.value as? CommentUiState.Success ?: current
             result.onSuccess { created ->
                 val enriched = created.copy(
@@ -466,6 +478,7 @@ class CommentViewModel @Inject constructor(
                 page = 1,
                 num = PAGE_SIZE,
                 cursor = "",
+                bizType = activeBizType,
             )
             val latest = _uiState.value as? CommentUiState.Success ?: return@launch
             val pendingLocalReplies = recentlyRepliedByParent[parent.id].orEmpty()
@@ -510,6 +523,7 @@ class CommentViewModel @Inject constructor(
                 page = nextPage,
                 num = PAGE_SIZE,
                 cursor = cursor,
+                bizType = activeBizType,
             )
             val latest = _uiState.value as? CommentUiState.Success ?: return@launch
             val existing = latest.replies[parent.id].orEmpty()
@@ -558,6 +572,7 @@ class CommentViewModel @Inject constructor(
                 parentCommentId = repliedCmId,
                 content = trimmed,
                 replyToNickname = target.targetNickname,
+                bizType = activeBizType,
             )
             val latest = _uiState.value as? CommentUiState.Success ?: current
             result.onSuccess { created ->
@@ -649,7 +664,7 @@ class CommentViewModel @Inject constructor(
         }
 
         viewModelScope.launch {
-            repository.deleteComment(songmid, target.id).onSuccess {
+            repository.deleteComment(songmid, target.id, bizType = activeBizType).onSuccess {
                 AppToastManager.show("评论已删除")
             }.onFailure { err ->
                 deletedCommentIds -= target.id

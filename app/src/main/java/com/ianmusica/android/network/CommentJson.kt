@@ -280,6 +280,84 @@ internal object CommentJson {
         )
     }
 
+    /**
+     * 解析精彩时刻时间轴评论（`music.globalComment.SongTsComment.GetSongTsCmList`）：
+     * - 评论正文与时间点在 `CmList[]`（`SongTsElems[0].Ts` 单位为毫秒或秒，自动归一化为秒）；
+     * - 作者昵称、头像、真实点赞数在 `MapCmExt[CmId]`，精准拼接后完整保留头像与高赞数。
+     */
+    fun parseMomentComments(json: JSONObject, reqKey: String = "moment"): CommentPage {
+        val data = json.optJSONObject(reqKey)?.optJSONObject("data")
+            ?: json.optJSONObject("data")
+            ?: return CommentPage(emptyList(), 0)
+        val arr = data.optJSONArray("CmList") ?: return CommentPage(emptyList(), 0)
+        val extMap = data.optJSONObject("MapCmExt")
+        val out = ArrayList<Comment>(arr.length())
+        for (i in 0 until arr.length()) {
+            val c = arr.optJSONObject(i) ?: continue
+            val cmId = c.optString("CmId", "").trim()
+            val content = normalizeCommentText(c.optString("Content"))
+            val emoPicUrl = normalizeMediaUrl(c.optString("EmoPic", ""))
+            val imageUrl = extractPicUrl(c)
+            if (content.isEmpty() && emoPicUrl.isEmpty() && imageUrl.isEmpty()) continue
+            val ext = if (cmId.isNotEmpty()) extMap?.optJSONObject(cmId) else null
+            val nick = ext?.optString("Nick", "").orEmpty()
+                .ifBlank { c.optString("Nick", "") }
+                .ifBlank { "乐迷" }
+            val avatar = ext?.let { extractAvatarUrl(it) }.orEmpty().ifBlank { extractAvatarUrl(c) }
+            val praised = (ext?.optInt("IsPraised", 0) ?: c.optInt("IsPraised", 0)) == 1
+            val praiseNum = maxOf(ext?.optInt("PraiseNum", 0) ?: 0, c.optInt("PraiseNum", 0))
+            val tsElems = c.optJSONArray("SongTsElems")
+            var momentSec = -1
+            if (tsElems != null && tsElems.length() > 0) {
+                val rawTs = tsElems.optJSONObject(0)?.optLong("Ts", -1L) ?: -1L
+                if (rawTs >= 0L) {
+                    // QQ 部分接口 Ts 为毫秒（> 7200 视为毫秒），部分为秒
+                    momentSec = if (rawTs > 7200L) (rawTs / 1000L).toInt() else rawTs.toInt()
+                }
+            }
+            out += Comment(
+                id = cmId,
+                nickname = nick,
+                avatarUrl = avatar,
+                content = content,
+                timeSeconds = c.optLong("PubTime", 0L),
+                likedCount = praiseNum,
+                isLiked = praised,
+                location = c.optString("Location", ""),
+                replyCount = c.optInt("ReplyCnt", 0),
+                emojiPicUrl = emoPicUrl,
+                imageUrl = imageUrl,
+                isSelf = c.optInt("IsSelf", 0) == 1,
+                momentSeconds = momentSec,
+            )
+        }
+        val nextPos = data.optString("NextPos", "").trim()
+        val hasMore = (data.optInt("HasMore", 0) == 1 || data.optBoolean("HasMore", false)) &&
+            nextPos.isNotEmpty() && out.isNotEmpty()
+        return CommentPage(
+            comments = out,
+            total = out.size,
+            nextCursor = nextPos,
+            hasMore = hasMore,
+        )
+    }
+
+    /** 解析评论数接口（`music.globalComment.CommentCountSrv.GetCmCount`），优先返回服务端 `count_view`（如 `"40w+"`）。 */
+    fun parseCommentCount(json: JSONObject, reqKey: String = "cmCount"): String {
+        val resp = json.optJSONObject(reqKey)?.optJSONObject("data")?.optJSONObject("response")
+            ?: json.optJSONObject("data")?.optJSONObject("response")
+            ?: return ""
+        val view = resp.optString("count_view", "").trim()
+        if (view.isNotEmpty()) return view
+        val count = resp.optLong("count", 0L)
+        return when {
+            count <= 0L -> ""
+            count >= 100_000_000L -> String.format(java.util.Locale.US, "%.1f亿", count / 100_000_000.0)
+            count >= 10_000L -> String.format(java.util.Locale.US, "%.1fw", count / 10_000.0)
+            else -> count.toString()
+        }
+    }
+
     /** 从 `fcg_play_single_song` 报文里取数字歌曲 ID（评论接口的 topid）。 */
     fun parseNumericSongId(json: JSONObject): String? {
         val data = json.optJSONArray("data") ?: return null

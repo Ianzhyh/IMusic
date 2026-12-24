@@ -5,8 +5,12 @@ import androidx.lifecycle.viewModelScope
 import com.ianmusica.android.data.AppPreferences
 import com.ianmusica.android.domain.AlbumArtistRepository
 import com.ianmusica.android.domain.AlbumDetail
+import com.ianmusica.android.domain.AlbumPreview
+import com.ianmusica.android.domain.ArtistAlbumFilter
 import com.ianmusica.android.domain.ArtistDetail
 import com.ianmusica.android.domain.ArtistPreview
+import com.ianmusica.android.domain.MvPreview
+import com.ianmusica.android.domain.SingerPlazaFilter
 import com.ianmusica.android.domain.Song
 import com.ianmusica.android.network.DynamicCoverProtocol
 import com.ianmusica.android.network.ResolvedDynamicCover
@@ -34,6 +38,13 @@ sealed interface ArtistUiState {
         val songsLoading: Boolean = false,
         val songsExhausted: Boolean = false,
         val sortOrder: Int = 1,
+        val mvs: List<MvPreview> = emptyList(),
+        val mvsTotal: Int = 0,
+        val mvsLoading: Boolean = false,
+        val mvsExhausted: Boolean = false,
+        val albumFilterType: Int = ArtistAlbumFilter.ALL,
+        val filteredAlbums: List<AlbumPreview>? = null,
+        val albumsLoading: Boolean = false,
     ) : ArtistUiState
 
     data class Error(val message: String) : ArtistUiState
@@ -71,10 +82,30 @@ class AlbumArtistViewModel @Inject constructor(
     val similarArtists: StateFlow<List<ArtistPreview>> = _similarArtists.asStateFlow()
     private var similarJob: Job? = null
 
+    /** 歌手广场状态（发现页「热门歌手」横栏 + 分类筛选抽屉共用）。 */
+    data class SingerPlazaUiState(
+        val items: List<ArtistPreview> = emptyList(),
+        val total: Int = 0,
+        val area: Int = SingerPlazaFilter.AREA_ALL,
+        val sex: Int = SingerPlazaFilter.SEX_ALL,
+        val genre: Int = SingerPlazaFilter.GENRE_ALL,
+        val page: Int = 1,
+        val loading: Boolean = false,
+        val loadingMore: Boolean = false,
+        val hasMore: Boolean = true,
+    )
+
+    private val _singerPlazaState = MutableStateFlow(SingerPlazaUiState())
+    val singerPlazaState: StateFlow<SingerPlazaUiState> = _singerPlazaState.asStateFlow()
+    private var singerPlazaJob: Job? = null
+
     private var albumJob: Job? = null
     private var artistJob: Job? = null
     private var artistSongsJob: Job? = null
+    private var artistMvsJob: Job? = null
+    private var artistAlbumsJob: Job? = null
     private var artistPage = 1
+    private var artistMvPage = 0
 
     fun loadAlbum(albummid: String) {
         if (albummid.isEmpty()) {
@@ -126,7 +157,10 @@ class AlbumArtistViewModel @Inject constructor(
         }
         artistJob?.cancel()
         artistSongsJob?.cancel()
+        artistMvsJob?.cancel()
+        artistAlbumsJob?.cancel()
         artistPage = 1
+        artistMvPage = 0
         artistJob = viewModelScope.launch {
             _artistState.value = ArtistUiState.Loading
             val detail = repository.getArtistDetail(singermid, name)
@@ -136,7 +170,119 @@ class AlbumArtistViewModel @Inject constructor(
             }
             _artistState.value = ArtistUiState.Success(detail, sortOrder = SORT_HOT)
             loadArtistSongsPage(singermid, detail.name, nextPage = false, order = SORT_HOT)
+            loadArtistMvsPage(singermid, detail.name, nextPage = false)
             loadSimilarArtists(singermid)
+        }
+    }
+
+    /** 懒加载歌手真实 MV 列表（`MvService.MvInfoProServer.GetSingerMvList`）。 */
+    fun loadArtistMvsPage(singermid: String, artistName: String, nextPage: Boolean = false) {
+        val current = _artistState.value as? ArtistUiState.Success ?: return
+        if (current.mvsLoading || (nextPage && current.mvsExhausted)) return
+        val targetPage = if (nextPage) artistMvPage + 1 else 1
+        artistMvsJob?.cancel()
+        artistMvsJob = viewModelScope.launch {
+            _artistState.value = current.copy(mvsLoading = true)
+            val result = try {
+                repository.getArtistMvs(
+                    singermid = singermid,
+                    artistName = artistName,
+                    page = targetPage,
+                    limit = 20,
+                    order = SORT_HOT,
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                com.ianmusica.android.domain.ArtistMvPage(emptyList())
+            }
+            val latest = _artistState.value as? ArtistUiState.Success ?: return@launch
+            if (latest.detail.id != singermid) return@launch
+            artistMvPage = targetPage
+            val merged = if (nextPage) {
+                (latest.mvs + result.items).distinctBy { it.vid }
+            } else {
+                result.items
+            }
+            _artistState.value = latest.copy(
+                mvs = merged,
+                mvsTotal = maxOf(latest.mvsTotal, result.total, merged.size),
+                mvsLoading = false,
+                mvsExhausted = !result.hasMore || result.items.isEmpty(),
+            )
+        }
+    }
+
+    /** 加载/筛选发现页歌手广场（`music.musichallSinger.SingerList.GetSingerListIndex`）。 */
+    fun loadSingerPlaza(
+        area: Int = _singerPlazaState.value.area,
+        sex: Int = _singerPlazaState.value.sex,
+        genre: Int = _singerPlazaState.value.genre,
+        force: Boolean = false,
+    ) {
+        val cur = _singerPlazaState.value
+        if (!force && cur.items.isNotEmpty() && cur.area == area && cur.sex == sex && cur.genre == genre) return
+        singerPlazaJob?.cancel()
+        _singerPlazaState.value = cur.copy(
+            area = area,
+            sex = sex,
+            genre = genre,
+            page = 1,
+            loading = true,
+            loadingMore = false,
+            items = if (cur.area == area && cur.sex == sex && cur.genre == genre) cur.items else emptyList(),
+        )
+        singerPlazaJob = viewModelScope.launch {
+            val result = try {
+                repository.getSingerPlazaList(area = area, sex = sex, genre = genre, page = 1, limit = 40)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                com.ianmusica.android.domain.SingerPlazaPage(emptyList())
+            }
+            _singerPlazaState.value = SingerPlazaUiState(
+                items = result.items,
+                total = result.total,
+                area = area,
+                sex = sex,
+                genre = genre,
+                page = 1,
+                loading = false,
+                loadingMore = false,
+                hasMore = result.hasMore,
+            )
+        }
+    }
+
+    fun loadMoreSingerPlaza() {
+        val cur = _singerPlazaState.value
+        if (cur.loading || cur.loadingMore || !cur.hasMore) return
+        val nextPage = cur.page + 1
+        _singerPlazaState.value = cur.copy(loadingMore = true)
+        singerPlazaJob = viewModelScope.launch {
+            val result = try {
+                repository.getSingerPlazaList(
+                    area = cur.area,
+                    sex = cur.sex,
+                    genre = cur.genre,
+                    page = nextPage,
+                    limit = 40,
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                com.ianmusica.android.domain.SingerPlazaPage(emptyList())
+            }
+            val latest = _singerPlazaState.value
+            if (latest.area != cur.area || latest.sex != cur.sex || latest.genre != cur.genre) return@launch
+            val merged = (latest.items + result.items).distinctBy { it.id }
+            _singerPlazaState.value = latest.copy(
+                items = merged,
+                total = maxOf(latest.total, result.total),
+                page = nextPage,
+                loadingMore = false,
+                hasMore = result.hasMore && result.items.isNotEmpty(),
+            )
         }
     }
 
@@ -153,6 +299,47 @@ class AlbumArtistViewModel @Inject constructor(
             } catch (e: Exception) {
                 emptyList()
             }
+        }
+    }
+
+    /** 切换歌手专辑类型筛选（全部 / 录音室 / 现场 / EP），真实调用 `GetAlbumList(types=[...])`。 */
+    fun setArtistAlbumFilter(singermid: String, artistName: String, filterType: Int) {
+        val current = _artistState.value as? ArtistUiState.Success ?: return
+        if (current.albumFilterType == filterType && !current.albumsLoading) return
+        artistAlbumsJob?.cancel()
+        if (filterType == ArtistAlbumFilter.ALL) {
+            _artistState.value = current.copy(
+                albumFilterType = ArtistAlbumFilter.ALL,
+                filteredAlbums = null,
+                albumsLoading = false,
+            )
+            return
+        }
+        _artistState.value = current.copy(
+            albumFilterType = filterType,
+            filteredAlbums = null,
+            albumsLoading = true,
+        )
+        artistAlbumsJob = viewModelScope.launch {
+            val loaded = try {
+                repository.getArtistAlbums(
+                    singermid = singermid,
+                    artistName = artistName,
+                    filterType = filterType,
+                    page = 1,
+                    limit = 60,
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+            val latest = _artistState.value as? ArtistUiState.Success ?: return@launch
+            if (latest.detail.id != singermid || latest.albumFilterType != filterType) return@launch
+            _artistState.value = latest.copy(
+                filteredAlbums = loaded,
+                albumsLoading = false,
+            )
         }
     }
 

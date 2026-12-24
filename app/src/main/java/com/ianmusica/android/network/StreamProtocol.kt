@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import javax.inject.Inject
@@ -22,12 +23,18 @@ import javax.inject.Singleton
  * @param availableQualities 这首歌**实际支持**的音质（由上游 `file.size_*` 推导）；
  *   信息缺失时为全部可选档位。UI 用它过滤音质菜单。
  * @param exhaustedFallback 是否已经完成全档位自动瀑布降级且仍无地址（供播放错误恢复跳过无意义的 9× 逐档重发）。
+ * @param trialRejected 多渠道竞争时命中了试听或仅限试听，不能当成可播放地址返回。
+ * @param source 实际出链的源，只保留枚举名，日志 / 缓存不落用户信息或票据。
  */
 data class StreamResult(
     val url: String?,
     val quality: AudioQuality,
     val availableQualities: List<AudioQuality> = AudioQuality.SELECTABLE_TIERS,
     val exhaustedFallback: Boolean = false,
+    val trialRejected: Boolean = false,
+    val source: StreamSource = if (url != null) StreamSource.OFFICIAL else StreamSource.NONE,
+    /** 已校验媒体容器返回的真实时长（毫秒）；0 表示上游未提供，不猜固定时长。 */
+    val durationMs: Long = 0L,
 )
 
 /**
@@ -52,7 +59,12 @@ class StreamProtocol @Inject constructor(
         private const val MAX_META_CACHE_ENTRIES = 256
         private const val MAX_VKEY_CACHE_ENTRIES = 256
         private const val META_CACHE_TTL_MS = 30 * 60 * 1000L
+        /** 官方已确认只出试听时，给在途后备源一个短暂机会，避免权益异常时整首误跳过。 */
+        internal const val TRIAL_FALLBACK_GRACE_MS = 150L
     }
+
+    /** 返回当前音频输出设备最大声道数（用于隐藏设备不支持的空间音频 7.1 等档位）。 */
+    fun currentOutputChannels(): Int = outputChannelProbe.currentOutputChannels()
 
     private data class TrackStreamMeta(
         val mediaMid: String,
@@ -61,6 +73,7 @@ class StreamProtocol @Inject constructor(
         val payPlay: Boolean,
         val availableQualities: List<AudioQuality>,
         val cachedAtMs: Long,
+        val catalogDurationMs: Long = 0L,
     )
 
     private val trackMetaCache = object : LinkedHashMap<String, TrackStreamMeta>(64, 0.75f, true) {
@@ -86,57 +99,148 @@ class StreamProtocol @Inject constructor(
         songmid: String,
         mediaMid: String? = null,
         maxQualityOverride: AudioQuality? = null,
+        strictTarget: Boolean = false,
     ): StreamResult = withContext(Dispatchers.IO) {
-        val targetQuality = maxQualityOverride ?: AudioQuality.fromPrefKey(appPreferences.audioQualityStateFlow.value)
+        // 用户刚换档时 DataStore 的异步回显可能晚于点击；优先使用同步选择快照，防止仍按旧档取流。
+        val rawPreference = runCatching { appPreferences.activeAudioQualityFlow.value }.getOrNull()
+            ?: appPreferences.audioQualityStateFlow.value
+        val autoMode = maxQualityOverride == null && AudioQuality.isAutoPreference(rawPreference)
+        val targetQuality = maxQualityOverride ?: if (autoMode) AudioQuality.LOSSLESS else AudioQuality.fromPrefKey(rawPreference)
+        // 手动选无损/高品质/标准 AAC 时绝不拿低一档或自动 AAC 冒充切换成功。
+        // 目标档不可得就明确返回无流，由播放器保留当前音频与旧铭牌。
+        // 手动覆盖目标档位时默认严格核验，杜绝低档位/AAC 冒充所选无损；显式传 strictTarget 同样严格校验。
+        val strictManualTarget = strictTarget || maxQualityOverride != null
+        fun manualMismatchOrFallback(result: StreamResult): StreamResult {
+            if (!strictManualTarget) return result
+            val actual = AudioQuality.fromStreamUrl(result.url)
+            val accepted = result.url != null && actual == targetQuality && result.source != StreamSource.NONE &&
+                !result.trialRejected && result.quality == targetQuality
+            return if (accepted) result else StreamResult(
+                url = null,
+                quality = targetQuality,
+                availableQualities = result.availableQualities,
+                exhaustedFallback = true,
+                trialRejected = result.trialRejected,
+                source = StreamSource.NONE,
+            )
+        }
         try {
             val loggedIn = jsonParser.isLoggedIn()
             val confirmedNonVip = loggedIn && isAccountVipHint == false
             val preferThirdPartyFirst = !loggedIn || confirmedNonVip
+            var resolverTrialRejected = false
             // 未登录或已确认非 VIP：官方 vkey 对付费曲目/高音质必然无权或仅返 30s 试听，
             // 直接优先走第三方并发竞速（~450ms 直出完整高音质），失败再回落官方 vkey 保障免费/已购曲目。
-            if (preferThirdPartyFirst) {
-                val cachedHints = synchronized(trackMetaCache) { trackMetaCache[songmid]?.availableQualities }
-                val fastResolved = if (!cachedHints.isNullOrEmpty() && cachedHints.size < AudioQuality.SELECTABLE_TIERS.size) {
-                    linkResolver.resolveWithHints(songmid, targetQuality, cachedHints)
+            // 自动模式对游客、非会员和登录用户都一致：先走 AAC 首选，成功就立即返回；
+            // AAC 不可用时 resolveAuto 会回退一轮主源，仍无完整流才继续下面的官方链。
+            if (autoMode || preferThirdPartyFirst) {
+                val cached = synchronized(trackMetaCache) { trackMetaCache[songmid] }
+                val cachedHints = cached?.availableQualities
+                val fastResolved = if (autoMode) {
+                    // 自动模式 AAC 优先：先取完整 AAC，命中立即播放；AAC 不可用时 resolver 才回退主源高音质。
+                    linkResolver.resolveAuto(
+                        songmid,
+                        cachedHints,
+                        resolvedMediaMid = mediaMid,
+                        expectedDurationMs = cached?.catalogDurationMs ?: jsonParser.expectedDurationMsFor(songmid),
+                    )
+                } else if (!cachedHints.isNullOrEmpty() && cachedHints.size < AudioQuality.SELECTABLE_TIERS.size) {
+                    linkResolver.resolveWithHints(
+                        songmid, targetQuality, cachedHints, resolvedMediaMid = mediaMid,
+                        expectedDurationMs = cached?.catalogDurationMs ?: jsonParser.expectedDurationMsFor(songmid),
+                        strictTarget = strictManualTarget,
+                    )
                 } else {
-                    linkResolver.resolve(songmid, targetQuality)
+                    linkResolver.resolveWithHints(
+                        songmid, targetQuality, null, resolvedMediaMid = mediaMid,
+                        expectedDurationMs = cached?.catalogDurationMs ?: jsonParser.expectedDurationMsFor(songmid),
+                        strictTarget = strictManualTarget,
+                    )
                 }
-                if (!fastResolved?.url.isNullOrBlank()) {
-                    return@withContext if (!cachedHints.isNullOrEmpty()) {
-                        fastResolved.copy(availableQualities = cachedHints)
+                if (!fastResolved?.url.isNullOrBlank() && (!strictManualTarget ||
+                        (fastResolved.quality == targetQuality && AudioQuality.fromStreamUrl(fastResolved.url) == targetQuality))
+                ) {
+                    return@withContext manualMismatchOrFallback(if (!cachedHints.isNullOrEmpty()) {
+                        fastResolved.copy(availableQualities = cachedHints, trialRejected = false)
                     } else {
                         fastResolved
-                    }
+                    })
                 }
+                resolverTrialRejected = fastResolved?.trialRejected == true
             }
 
             val official = try {
-                officialStreamUrl(songmid, mediaMid, targetQuality, allowNonVipParallel = loggedIn && !confirmedNonVip)
+                officialStreamUrl(
+                    songmid,
+                    mediaMid,
+                    targetQuality,
+                    allowNonVipParallel = loggedIn && !autoMode,
+                    preferCompleteFallback = autoMode,
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "official stream url failed", e)
                 null
             }
-            if (official?.url != null) return@withContext official
-            if (preferThirdPartyFirst) {
-                return@withContext (official ?: StreamResult(null, targetQuality)).copy(exhaustedFallback = true)
-            }
-
-            // 已登录但官方仍拿不到（例如非会员 VIP 歌或官方接口异常）：若已知本曲精确可用档位则携带提示走并发竞速
-            val hints = official?.availableQualities?.takeIf { it.isNotEmpty() }
-            val hasSpecificHints = hints != null && hints.size < AudioQuality.SELECTABLE_TIERS.size
-            val fallback = if (hasSpecificHints) {
-                linkResolver.resolveWithHints(songmid, targetQuality, hints)
-            } else {
-                linkResolver.resolve(songmid, targetQuality)
-            }
-            if (!fallback?.url.isNullOrBlank()) {
-                return@withContext fallback.copy(
-                    availableQualities = hints ?: fallback.availableQualities,
+            if (strictManualTarget) {
+                // 官方 vkey 可能按请求列表返回较低档，不能直接当成用户指定的档位。
+                // 已登录用户的官方优先路径没拿到同档位时，再用第三方严格同档兜底一次。
+                val exactOfficial = official?.takeIf {
+                    it.url != null && !it.trialRejected && it.source == StreamSource.OFFICIAL &&
+                        AudioQuality.fromStreamUrl(it.url) == targetQuality
+                }
+                if (exactOfficial != null) return@withContext manualMismatchOrFallback(exactOfficial)
+                if (!preferThirdPartyFirst) {
+                    val hints = official?.availableQualities?.takeIf { it.isNotEmpty() }
+                    val strictFallback = linkResolver.resolveWithHints(
+                        songmid, targetQuality, hints, resolvedMediaMid = mediaMid,
+                        expectedDurationMs = jsonParser.expectedDurationMsFor(songmid),
+                        strictTarget = true,
+                    )
+                    if (!strictFallback?.url.isNullOrBlank()) {
+                        return@withContext manualMismatchOrFallback(strictFallback.copy(
+                            availableQualities = hints ?: strictFallback.availableQualities,
+                            trialRejected = false,
+                        ))
+                    }
+                }
+                return@withContext manualMismatchOrFallback(
+                    StreamResult(
+                        url = null, quality = targetQuality, exhaustedFallback = true,
+                        trialRejected = resolverTrialRejected || official?.trialRejected == true,
+                        source = StreamSource.NONE,
+                    ),
                 )
             }
-            (official ?: StreamResult(null, targetQuality)).copy(exhaustedFallback = true)
+            if (official?.trialRejected == true) {
+                return@withContext official.copy(exhaustedFallback = true, trialRejected = resolverTrialRejected || official.trialRejected)
+            }
+            if (official?.url != null) return@withContext manualMismatchOrFallback(official)
+            if (preferThirdPartyFirst || autoMode) {
+                return@withContext (official ?: StreamResult(null, targetQuality)).copy(
+                    exhaustedFallback = true,
+                    trialRejected = resolverTrialRejected,
+                )
+            }
+
+            // 已登录但官方仍拿不到（例如非会员 VIP 歌或官方接口异常）：携带官方目录提示走一轮有界主源竞速。
+            val hints = official?.availableQualities?.takeIf { it.isNotEmpty() }
+            val fallback = linkResolver.resolveWithHints(
+                songmid, targetQuality, hints, resolvedMediaMid = mediaMid,
+                expectedDurationMs = jsonParser.expectedDurationMsFor(songmid),
+                strictTarget = strictManualTarget,
+            )
+            if (!fallback?.url.isNullOrBlank()) {
+                return@withContext manualMismatchOrFallback(fallback.copy(
+                    availableQualities = hints ?: fallback.availableQualities,
+                    trialRejected = false,
+                ))
+            }
+            (official ?: StreamResult(null, targetQuality)).copy(
+                exhaustedFallback = true,
+                trialRejected = official?.trialRejected == true || fallback?.trialRejected == true,
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -175,6 +279,9 @@ class StreamProtocol @Inject constructor(
             val songId = track.optInt("id", 0)
             val songType = track.optInt("type", cachedSongType)
             val payPlay = track.optJSONObject("pay")?.optInt("pay_play", 0) == 1
+            val catalogDurationMs = track.optLong("interval", 0L).takeIf { it > 0L }?.also { durationSec ->
+                jsonParser.cacheSongDurationSec(songmid, durationSec)
+            }?.times(1000L) ?: 0L
             val newArr = file.optJSONArray("size_new")
             val sizes = SongQualityAvailability.FileSizes(
                 size24aac = file.optInt("size_24aac", 0),
@@ -195,6 +302,7 @@ class StreamProtocol @Inject constructor(
                 payPlay = payPlay,
                 availableQualities = SongQualityAvailability.availableQualities(sizes),
                 cachedAtMs = System.currentTimeMillis(),
+                catalogDurationMs = catalogDurationMs,
             )
         } catch (e: CancellationException) {
             throw e
@@ -250,6 +358,7 @@ class StreamProtocol @Inject constructor(
         mediaMid: String?,
         targetQuality: AudioQuality,
         allowNonVipParallel: Boolean,
+        preferCompleteFallback: Boolean = false,
     ): StreamResult {
         val uin = jsonParser.extractUin()
         val authst = jsonParser.extractAuthst()
@@ -260,6 +369,7 @@ class StreamProtocol @Inject constructor(
         val resolvedMediaMid = meta.mediaMid
         val songType = meta.songType
         val availableQualities = meta.availableQualities
+        val catalogExpectedDurationMs = jsonParser.expectedDurationMsFor(songmid)
 
         val deviceChannels = outputChannelProbe.currentOutputChannels()
         val deviceCapable = AudioQuality.clampToDeviceCapability(targetQuality, deviceChannels)
@@ -271,9 +381,20 @@ class StreamProtocol @Inject constructor(
             )
         }
         val effectiveQuality = SongQualityAvailability.clampToAvailable(deviceCapable, availableQualities)
+        val effectiveAllowNonVipParallel = allowNonVipParallel && !preferCompleteFallback
 
         val allQualities = AudioQuality.ALL_QUALITIES_DESC
-        val qualityList = allQualities.filter { it.playable && !it.encrypted && it.level <= effectiveQuality.level }
+        val qualityList = allQualities.filter {
+            it.playable && !it.encrypted && it.level <= effectiveQuality.level
+        }.let { requested ->
+            if (!preferCompleteFallback) requested
+            else {
+                // 自动模式：优先请求无损 / 320k / 标准完整档，不使用只请求某一档的错误假设；
+                // 若官方只给试听，先换下一完整档，仍无则外层由后备出链。
+                val ordered = listOf(AudioQuality.LOSSLESS, AudioQuality.VERY_HIGH, AudioQuality.HIGH, AudioQuality.STANDARD)
+                ordered.filter { q -> requested.any { it.level == q.level } }.ifEmpty { requested }
+            }
+        }
 
         val songmidArr = JSONArray()
         val filenameArr = JSONArray()
@@ -290,7 +411,7 @@ class StreamProtocol @Inject constructor(
 
         // 已登录但尚未确认拥有 VIP（冷启动资料加载前或非会员）且本曲为付费曲目：
         // 并发启动第三方竞速，避免官方 vkey 落空后再白等一轮 RTT
-        if (allowNonVipParallel && meta.payPlay && isAccountVipHint != true) {
+        if (effectiveAllowNonVipParallel && meta.payPlay && isAccountVipHint != true) {
             return coroutineScope {
                 val officialJob = async {
                     try {
@@ -301,16 +422,22 @@ class StreamProtocol @Inject constructor(
                         )
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
                         StreamResult(null, effectiveQuality, availableQualities)
                     }
                 }
                 val thirdPartyJob = async {
                     try {
-                        linkResolver.resolveWithHints(songmid, effectiveQuality, availableQualities)
+                        linkResolver.resolveWithHints(
+                            songmid,
+                            effectiveQuality,
+                            availableQualities,
+                            resolvedMediaMid = resolvedMediaMid,
+                            expectedDurationMs = catalogExpectedDurationMs,
+                        )
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
                         null
                     }
                 }
@@ -319,11 +446,30 @@ class StreamProtocol @Inject constructor(
                     thirdPartyJob.cancel()
                     return@coroutineScope officialRes
                 }
+                if (officialRes.trialRejected) {
+                    // 官方只给试听时给在途后备一个短宽限；命中完整流就切，否则保留试听拒绝。
+                    val thirdRes = try {
+                        withTimeoutOrNull(TRIAL_FALLBACK_GRACE_MS) { thirdPartyJob.await() }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        null
+                    }
+                    if (thirdRes?.url != null) {
+                        return@coroutineScope thirdRes.copy(availableQualities = availableQualities, trialRejected = false)
+                    }
+                    if (!thirdPartyJob.isCompleted) thirdPartyJob.cancel()
+                    return@coroutineScope officialRes.copy(trialRejected = true)
+                }
                 val thirdRes = thirdPartyJob.await()
                 if (thirdRes?.url != null) {
-                    return@coroutineScope thirdRes.copy(availableQualities = availableQualities)
+                    return@coroutineScope thirdRes.copy(availableQualities = availableQualities, trialRejected = false)
                 }
-                officialRes
+                if (thirdRes?.trialRejected == true) {
+                    officialRes.copy(trialRejected = true)
+                } else {
+                    officialRes
+                }
             }
         }
 
@@ -420,9 +566,16 @@ class StreamProtocol @Inject constructor(
         val sip = vkeyData?.sip?.firstOrNull() ?: return StreamResult(null, targetQuality, availableQualities)
         val midurlinfoList = vkeyData.midurlinfo ?: return StreamResult(null, targetQuality, availableQualities)
 
+        var sawTrial = false
         for (info in midurlinfoList) {
             val purl = info.purl
             if (!purl.isNullOrEmpty()) {
+                if (purl.startsWith("http", ignoreCase = true)) continue
+                if (info.isTrial || info.isTry || AudioStreamCandidate.isTrialFile(purl)) {
+                    sawTrial = true
+                    continue
+                }
+                if (!AudioStreamCandidate.acceptsCandidate("$sip$purl", requireOfficialHost = true).accepted) continue
                 val resolvedQuality = AudioQuality.fromStreamUrl(purl)
                     ?: allQualities.find { purl.startsWith(it.prefix) }
                     ?: AudioQuality.STANDARD
@@ -432,10 +585,11 @@ class StreamProtocol @Inject constructor(
                 return StreamResult("$sip$purl", resolvedQuality, availableQualities)
             }
         }
-        return StreamResult(null, targetQuality, availableQualities)
+        return StreamResult(null, targetQuality, availableQualities, trialRejected = sawTrial)
     }
 
     /** 取某首歌最近一次成功取流时缓存的 vkey。 */
     fun cachedVkey(songmid: String): String =
         synchronized(lastVkeyBySongmid) { lastVkeyBySongmid[songmid].orEmpty() }
+
 }

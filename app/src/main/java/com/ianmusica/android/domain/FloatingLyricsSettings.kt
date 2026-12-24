@@ -35,9 +35,9 @@ data class FloatingLyricsSettings(
     val customColorArgb: Long = DEFAULT_CUSTOM_COLOR_ARGB,
 ) {
     fun sanitized(): FloatingLyricsSettings = copy(
-        fontSizeSp = fontSizeSp.coerceIn(MIN_FONT_SP, MAX_FONT_SP),
-        yFraction = yFraction.coerceIn(MIN_Y_FRACTION, MAX_Y_FRACTION),
-        backgroundAlpha = backgroundAlpha.coerceIn(MIN_BG_ALPHA, MAX_BG_ALPHA),
+        fontSizeSp = if (fontSizeSp.isFinite()) fontSizeSp.coerceIn(MIN_FONT_SP, MAX_FONT_SP) else DEFAULT_FONT_SP,
+        yFraction = if (yFraction.isFinite()) yFraction.coerceIn(MIN_Y_FRACTION, MAX_Y_FRACTION) else DEFAULT_Y_FRACTION,
+        backgroundAlpha = if (backgroundAlpha.isFinite()) backgroundAlpha.coerceIn(MIN_BG_ALPHA, MAX_BG_ALPHA) else DEFAULT_BG_ALPHA,
         customColorArgb = sanitizeOpaqueArgb(customColorArgb),
     )
 

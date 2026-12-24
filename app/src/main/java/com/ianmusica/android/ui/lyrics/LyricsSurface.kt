@@ -9,7 +9,9 @@ import androidx.compose.ui.unit.dp
 import com.ianmusica.android.domain.LyricLine
 import com.ianmusica.android.domain.LyricSettings
 import com.ianmusica.android.domain.LyricStyle
+import com.ianmusica.android.playback.AlbumPalette
 import com.ianmusica.android.ui.components.JellyLyricsList
+import io.github.neoruaa.glasmio.glass.render.Backdrop
 
 /**
  * 歌词区的唯一入口。按 [LyricSettings.style] 在两条渲染链之间切换：
@@ -33,6 +35,12 @@ fun LyricsSurface(
     bottomPadding: Dp = 40.dp,
     entryAlphaProvider: () -> Float = { 1f },
     onControlsVisibilityChange: ((Boolean) -> Unit)? = null,
+    songTitle: String = "",
+    songArtist: String = "",
+    coverUrl: String = "",
+    albumPalette: AlbumPalette? = null,
+    barBackdrop: Backdrop? = null,
+    onOpenLyricPoster: ((List<LyricPosterLine>) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val positionProvider = { positionState.value }
@@ -48,6 +56,12 @@ fun LyricsSurface(
             bottomPadding = bottomPadding,
             entryAlphaProvider = entryAlphaProvider,
             onControlsVisibilityChange = onControlsVisibilityChange,
+            songTitle = songTitle,
+            songArtist = songArtist,
+            coverUrl = coverUrl,
+            albumPalette = albumPalette,
+            barBackdrop = barBackdrop,
+            onOpenLyricPoster = onOpenLyricPoster,
             modifier = modifier,
         )
 
@@ -57,6 +71,7 @@ fun LyricsSurface(
             positionMs = positionProvider,
             onSeekTo = onSeekTo,
             showTranslation = settings.showTranslation,
+            showPhonetic = settings.showPhonetic,
             settings = settings,
             bottomPadding = bottomPadding,
             modifier = modifier.graphicsLayer { alpha = entryAlphaProvider().coerceIn(0f, 1f) },

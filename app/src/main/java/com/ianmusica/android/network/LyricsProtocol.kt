@@ -125,7 +125,8 @@ class LyricsProtocol @Inject constructor(
         return lyricParser.parse(
             qrcRaw = lyricData.qrcString,
             lyricRaw = lyricData.lyric,
-            transRaw = lyricData.trans
+            transRaw = lyricData.trans,
+            romaRaw = lyricData.roma,
         )
     }
 

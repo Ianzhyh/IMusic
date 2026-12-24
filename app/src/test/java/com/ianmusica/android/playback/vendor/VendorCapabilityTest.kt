@@ -73,4 +73,72 @@ class VendorCapabilityTest {
         assertEquals(emptySet<VendorId>(), VendorCapability.detect("Samsung", "samsung", 35))
         assertEquals(emptySet<VendorId>(), VendorCapability.detect("", "", 35))
     }
+
+    @Test
+    fun `小米始终抑制 4101 与原生 Live Update，vivo 与魅族启用原生岛时抑制 Live Update`() {
+        val xiaomi = setOf(VendorId.XIAOMI, VendorId.AOSP_LIVE_UPDATE)
+        assertEquals(
+            setOf(VendorId.XIAOMI, VendorId.AOSP_LIVE_UPDATE),
+            VendorIslandCoordinator.resolveSuppressedVendors(xiaomi, xiaomi),
+        )
+        assertEquals(
+            setOf(VendorId.XIAOMI, VendorId.AOSP_LIVE_UPDATE),
+            VendorIslandCoordinator.resolveSuppressedVendors(xiaomi, setOf(VendorId.AOSP_LIVE_UPDATE)),
+        )
+        assertEquals(
+            setOf(VendorId.XIAOMI, VendorId.AOSP_LIVE_UPDATE),
+            VendorIslandCoordinator.resolveSuppressedVendors(
+                availableVendors = xiaomi,
+                enabledVendors = xiaomi,
+                disabledForSession = setOf(VendorId.XIAOMI),
+            ),
+        )
+
+        val vivo = setOf(VendorId.VIVO_SUPERX, VendorId.VIVO_MUSIC_CARD, VendorId.AOSP_LIVE_UPDATE)
+        assertEquals(
+            setOf(VendorId.AOSP_LIVE_UPDATE),
+            VendorIslandCoordinator.resolveSuppressedVendors(vivo, vivo),
+        )
+
+        val meizu = setOf(VendorId.MEIZU, VendorId.AOSP_LIVE_UPDATE)
+        assertEquals(
+            setOf(VendorId.AOSP_LIVE_UPDATE),
+            VendorIslandCoordinator.resolveSuppressedVendors(meizu, meizu),
+        )
+    }
+
+    @Test
+    fun `仅支持 Xiaomi 时也抑制小米焦点通道防止通知反复闪烁`() {
+        assertEquals(
+            setOf(VendorId.XIAOMI),
+            VendorIslandCoordinator.resolveSuppressedVendors(
+                availableVendors = setOf(VendorId.XIAOMI),
+                enabledVendors = setOf(VendorId.XIAOMI),
+            ),
+        )
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    @Test
+    fun `小米焦点通道无白名单权限时判定不可用以回退到 Live Update`() {
+        assertFalse(XiaomiFocusAdapter.isFocusAvailable(protocolVersion = 3, hasFocusPermission = false))
+        assertFalse(XiaomiFocusAdapter.isFocusAvailable(protocolVersion = 2, hasFocusPermission = false))
+        assertFalse(XiaomiFocusAdapter.isFocusAvailable(protocolVersion = 1, hasFocusPermission = true))
+        assertTrue(XiaomiFocusAdapter.isFocusAvailable(protocolVersion = 2, hasFocusPermission = true))
+        assertTrue(XiaomiFocusAdapter.isFocusAvailable(protocolVersion = 3, hasFocusPermission = true))
+    }
+
+    @Test
+    fun `ColorOS 锁屏歌词与原生 Android 16 不抑制 Live Update`() {
+        val oplus = setOf(VendorId.OPLUS_LOCK_SCREEN_LYRICS, VendorId.AOSP_LIVE_UPDATE)
+        assertEquals(
+            emptySet<VendorId>(),
+            VendorIslandCoordinator.resolveSuppressedVendors(oplus, oplus),
+        )
+        val stock = setOf(VendorId.AOSP_LIVE_UPDATE)
+        assertEquals(
+            emptySet<VendorId>(),
+            VendorIslandCoordinator.resolveSuppressedVendors(stock, stock),
+        )
+    }
 }

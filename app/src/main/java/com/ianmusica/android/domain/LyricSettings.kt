@@ -19,6 +19,23 @@ enum class LyricStyle(val key: String) {
     }
 }
 
+/**
+ * 注音 / 音译排布位置：
+ * - [AUTO]（默认）：智能适配 —— 日语歌词自动逐字顶标（Ruby），粤语/韩语等与翻译一致行下显示；
+ * - [BELOW_LINE]：统一与翻译一致放在主歌词下方，保持主歌词原字距与清爽节奏；
+ * - [ABOVE_SYLLABLE]：统一逐字居中顶标（Ruby）在对应汉字/假名上方。
+ */
+enum class LyricPhoneticPosition(val key: String) {
+    AUTO("auto"),
+    BELOW_LINE("below_line"),
+    ABOVE_SYLLABLE("above_syllable");
+
+    companion object {
+        fun fromKey(key: String?): LyricPhoneticPosition =
+            entries.firstOrNull { it.key == key } ?: AUTO
+    }
+}
+
 /** 播放器背景样式（对齐 MeiloX 多样式体系）。 */
 enum class PlayerBackgroundStyle(val key: String) {
     /** MeiloX 同款 AGSL 流光网格（AMLL 色彩预处理 + 三轨道流光 + 歌词态柔化）。 */
@@ -115,8 +132,11 @@ data class LyricSettings(
     /** 显示翻译。 */
     val showTranslation: Boolean = true,
 
-    /** 显示罗马音。 */
+    /** 显示注音 / 音译（粤语注音、日语罗马音、韩语音译等）。 */
     val showPhonetic: Boolean = true,
+
+    /** 注音 / 音译排布位置：默认智能适配（日语逐字顶标、粤语等与翻译一致行下显示）。 */
+    val phoneticPosition: LyricPhoneticPosition = LyricPhoneticPosition.AUTO,
 
     /** 列表顶部阅读锚点偏移（dp，默认 48dp，当前句紧贴封面顶栏下方，上方留 1 句、下方完整展示 7~8 句）。 */
     val offsetDp: Float = 48f,
@@ -204,6 +224,7 @@ data class LyricSettings(
         put("autoFollowEnabled", autoFollowEnabled)
         put("showTranslation", showTranslation)
         put("showPhonetic", showPhonetic)
+        put("phoneticPosition", phoneticPosition.key)
         put("offsetDp", offsetDp.toDouble())
         put("readingPosition", readingPosition.toDouble())
     }.toString()
@@ -323,6 +344,7 @@ data class LyricSettings(
                     autoFollowEnabled = o.optBoolean("autoFollowEnabled", true),
                     showTranslation = o.optBoolean("showTranslation", true),
                     showPhonetic = o.optBoolean("showPhonetic", true),
+                    phoneticPosition = LyricPhoneticPosition.fromKey(o.optString("phoneticPosition", null)),
                     offsetDp = offsetDp,
                     readingPosition = readingPosition,
                 ).sanitized()

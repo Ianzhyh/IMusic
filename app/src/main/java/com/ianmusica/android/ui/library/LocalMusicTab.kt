@@ -49,7 +49,7 @@ internal fun LazyListScope.localMusicItems(
     }
 
     when {
-        !permissionGranted -> {
+        !permissionGranted && songs.isEmpty() -> {
             item(key = "local-permission") {
                 PermissionPrompt(
                     onGrant = onGrantPermission,

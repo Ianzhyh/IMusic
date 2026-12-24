@@ -6,16 +6,21 @@ import com.ianmusica.android.di.ApplicationScope
 import com.ianmusica.android.domain.CloudAlbum
 import com.ianmusica.android.domain.CloudArtist
 import com.ianmusica.android.domain.CloudPlaylist
+import com.ianmusica.android.domain.CloudRelationPage
 import com.ianmusica.android.domain.DislikeCategory
 import com.ianmusica.android.domain.DislikeEntry
 import com.ianmusica.android.domain.DislikeOverview
+import com.ianmusica.android.domain.FriendListenRankSnapshot
 import com.ianmusica.android.domain.ListenRankEntry
 import com.ianmusica.android.domain.LocalTrackIds
 import com.ianmusica.android.domain.PendingOpType
 import com.ianmusica.android.domain.PlaylistItem
+import com.ianmusica.android.domain.PrivateMessageItem
+import com.ianmusica.android.domain.PrivateMessageSessionSummary
 import com.ianmusica.android.domain.QQUserProfile
 import com.ianmusica.android.domain.Song
 import com.ianmusica.android.domain.SoundPowerProfile
+import com.ianmusica.android.domain.SoundPowerTaskItem
 import com.ianmusica.android.domain.UserMusicGeneSummary
 import com.ianmusica.android.domain.toPlaylistItem
 import com.ianmusica.android.network.QQMusicJsonParser
@@ -31,6 +36,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -54,6 +60,7 @@ class QQAccountRepository private constructor(
     private val pendingOpDispatcher: PendingCloudOpDispatcher,
     private val streamUrlCacheRepository: StreamUrlCacheRepository?,
     private val streamProtocol: StreamProtocol?,
+    private val cacheStore: CloudLibraryCacheStore?,
     @Suppress("UNUSED_PARAMETER") marker: Unit,
 ) {
     @Inject
@@ -66,6 +73,7 @@ class QQAccountRepository private constructor(
         pendingOpDispatcher: PendingCloudOpDispatcher,
         streamUrlCacheRepository: StreamUrlCacheRepository,
         streamProtocol: StreamProtocol,
+        cacheStore: CloudLibraryCacheStore,
     ) : this(
         appPreferences = appPreferences,
         cloudProtocol = cloudProtocol,
@@ -75,6 +83,7 @@ class QQAccountRepository private constructor(
         pendingOpDispatcher = pendingOpDispatcher,
         streamUrlCacheRepository = streamUrlCacheRepository,
         streamProtocol = streamProtocol,
+        cacheStore = cacheStore,
         marker = Unit,
     )
 
@@ -94,6 +103,7 @@ class QQAccountRepository private constructor(
         pendingOpDispatcher = pendingOpDispatcher,
         streamUrlCacheRepository = null,
         streamProtocol = null,
+        cacheStore = null,
         marker = Unit,
     )
     private val _profile = MutableStateFlow<QQUserProfile?>(null)
@@ -141,6 +151,40 @@ class QQAccountRepository private constructor(
     private val _isLoadingDislikes = MutableStateFlow(false)
     val isLoadingDislikes: StateFlow<Boolean> = _isLoadingDislikes.asStateFlow()
 
+    private val _followUsers = MutableStateFlow(CloudRelationPage())
+    val followUsers: StateFlow<CloudRelationPage> = _followUsers.asStateFlow()
+
+    private val _fansUsers = MutableStateFlow(CloudRelationPage())
+    val fansUsers: StateFlow<CloudRelationPage> = _fansUsers.asStateFlow()
+
+    private val _isLoadingSocial = MutableStateFlow(false)
+    val isLoadingSocial: StateFlow<Boolean> = _isLoadingSocial.asStateFlow()
+
+    private val _friendListenRank = MutableStateFlow(FriendListenRankSnapshot())
+    val friendListenRank: StateFlow<FriendListenRankSnapshot> = _friendListenRank.asStateFlow()
+
+    private val _soundPowerTasks = MutableStateFlow<List<SoundPowerTaskItem>>(emptyList())
+    val soundPowerTasks: StateFlow<List<SoundPowerTaskItem>> = _soundPowerTasks.asStateFlow()
+
+    private val _isLoadingFriendRank = MutableStateFlow(false)
+    val isLoadingFriendRank: StateFlow<Boolean> = _isLoadingFriendRank.asStateFlow()
+
+    private val _privateSessions = MutableStateFlow<List<PrivateMessageSessionSummary>>(emptyList())
+    val privateSessions: StateFlow<List<PrivateMessageSessionSummary>> = _privateSessions.asStateFlow()
+
+    private val _activeSessionMessages = MutableStateFlow<List<PrivateMessageItem>>(emptyList())
+    val activeSessionMessages: StateFlow<List<PrivateMessageItem>> = _activeSessionMessages.asStateFlow()
+
+    private val _isLoadingMessages = MutableStateFlow(false)
+    val isLoadingMessages: StateFlow<Boolean> = _isLoadingMessages.asStateFlow()
+
+    private val _isSendingMessage = MutableStateFlow(false)
+    val isSendingMessage: StateFlow<Boolean> = _isSendingMessage.asStateFlow()
+
+    private val socialMutex = Mutex()
+    private val friendRankMutex = Mutex()
+    private val messagesMutex = Mutex()
+
     companion object {
         private const val TAG = "QQAccountRepository"
 
@@ -180,20 +224,36 @@ class QQAccountRepository private constructor(
     @Volatile
     private var lastSelfRefreshedCookie: String = ""
 
+    /** 认证会话代际号：登出或账号切换时递增，拦截在途同步写回旧账号状态/刷新凭据。 */
+    private val authEpoch = java.util.concurrent.atomic.AtomicLong(0L)
+
     val isLoggedIn: Boolean
         get() = jsonParser.isLoggedIn()
 
     init {
+        cloudProtocol.onCredentialRefreshed = { refreshed ->
+            lastSelfRefreshedCookie = refreshed
+        }
         scope.launch {
             var hasTriggeredBootSync = false
+            var lastObservedUin = ""
             appPreferences.cookieStateFlow
                 .collectLatest { cookie ->
                     if (cookie.isNotBlank() && cookie == lastSelfRefreshedCookie) {
                         return@collectLatest
                     }
                     if (cookie.isBlank() || !jsonParser.isLoggedIn()) {
+                        if (lastObservedUin.isNotEmpty()) authEpoch.incrementAndGet()
+                        lastObservedUin = ""
                         clearCloudState()
                     } else {
+                        val uin = jsonParser.extractUin()
+                        if (uin != lastObservedUin) {
+                            authEpoch.incrementAndGet()
+                            // 冷启动/切换账号时 <5ms 立即从本地原子缓存恢复自建与收藏歌单，绝不等 1.8s 同步后才出现
+                            hydrateCloudCache(uin)
+                        }
+                        lastObservedUin = uin
                         val isFirstLoggedInEmission = !hasTriggeredBootSync
                         hasTriggeredBootSync = true
                         syncAllFromCloud(
@@ -215,6 +275,7 @@ class QQAccountRepository private constructor(
             return false
         }
         if (!syncMutex.tryLock()) return false
+        val sessionEpoch = authEpoch.get()
         _isSyncing.value = true
         return try {
             val currentUin = jsonParser.extractUin()
@@ -238,12 +299,13 @@ class QQAccountRepository private constructor(
             var loadedProfile = cloudProtocol.fetchUserProfile()
             if (loadedProfile == null && attemptRefresh) {
                 val refreshedCookie = cloudProtocol.refreshCredentialIfPossible()
-                if (!refreshedCookie.isNullOrBlank()) {
+                if (!refreshedCookie.isNullOrBlank() && sessionEpoch == authEpoch.get() && jsonParser.isLoggedIn()) {
                     lastSelfRefreshedCookie = refreshedCookie
                     appPreferences.saveCookie(refreshedCookie)
                     loadedProfile = cloudProtocol.fetchUserProfile()
                 }
             }
+            if (sessionEpoch != authEpoch.get() || !jsonParser.isLoggedIn()) return false
             _profile.value = loadedProfile
             if (loadedProfile != null) {
                 val previousVip = streamProtocol?.isAccountVipHint
@@ -259,18 +321,21 @@ class QQAccountRepository private constructor(
                 delay(deferHeavySyncMs)
             }
 
-            // 确认当前账号归属并先将离线待写回队列补推上云
+            // 跨账号切换立即落盘归属 UIN（防止下次同步误再清空新队列）；
+            // 游客首登则延后至红心拉取完整且本地独有红心完成回推/入队后再落盘，杜绝中途崩溃误删游客红心。
             if (currentUin.isNotEmpty()) {
                 lastSyncedUin = currentUin
-                if (currentUin != prevPersistedUin) {
+                if (switchedFromOtherAccount && currentUin != prevPersistedUin) {
                     runCatching { appPreferences.saveLastSyncedAccountUin(currentUin) }
                 }
             }
-            flushPendingLikesQuietly()
+            if (!isGuestFirstLogin) {
+                flushPendingLikesQuietly()
+            }
 
             coroutineScope {
                 val likedDef = async { cloudProtocol.fetchCloudLikedSongsResult(encryptUin = euin, limit = CloudLimits.LIKED) }
-                val createdDef = async { cloudProtocol.fetchCloudCreatedPlaylists() }
+                val createdDef = async { cloudProtocol.fetchCloudCreatedPlaylistsResult() }
                 val collectedDef = async { cloudProtocol.fetchCloudCollectedPlaylists() }
                 val albumsDef = async { cloudProtocol.fetchCloudCollectedAlbums() }
                 val artistsDef = async { cloudProtocol.fetchCloudFollowedArtists() }
@@ -279,7 +344,8 @@ class QQAccountRepository private constructor(
 
                 val likedResult = likedDef.await()
                 val likedSongs = likedResult.songs
-                val createdPlaylists = createdDef.await()
+                val createdResult = createdDef.await()
+                val createdPlaylists = createdResult.playlists
                 val collectedPlaylists = collectedDef.await()
                 val albums = albumsDef.await()
                 val artists = artistsDef.await()
@@ -289,24 +355,36 @@ class QQAccountRepository private constructor(
                 val listenStats = listenStatsDef.await()
                 val rankPlayCounts = listenStats.playCounts
 
-                _cloudCreatedPlaylists.value = createdPlaylists
-                _cloudCollectedPlaylists.value = collectedPlaylists
-                _cloudAlbums.value = albums
-                _cloudArtists.value = artists
-                _weekListenRank.value = listenStats.weekRank
-                _monthListenRank.value = listenStats.monthRank
+                if (sessionEpoch != authEpoch.get() || !jsonParser.isLoggedIn()) return@coroutineScope
+
+                if (createdResult.complete || createdPlaylists.isNotEmpty()) {
+                    _cloudCreatedPlaylists.value = createdPlaylists
+                }
+                if (collectedPlaylists.isNotEmpty() || _cloudCollectedPlaylists.value.isEmpty()) {
+                    _cloudCollectedPlaylists.value = collectedPlaylists
+                }
+                if (albums.isNotEmpty() || _cloudAlbums.value.isEmpty()) {
+                    _cloudAlbums.value = albums
+                }
+                if (artists.isNotEmpty() || _cloudArtists.value.isEmpty()) {
+                    _cloudArtists.value = artists
+                }
+                if (listenStats.weekRank.isNotEmpty() || _weekListenRank.value.isEmpty()) {
+                    _weekListenRank.value = listenStats.weekRank
+                }
+                if (listenStats.monthRank.isNotEmpty() || _monthListenRank.value.isEmpty()) {
+                    _monthListenRank.value = listenStats.monthRank
+                }
 
                 // 按登录场景执行「我喜欢」合并/对齐：
                 // - 切换账号：绝不把旧账号红心回推到新账号；完整拉取时以新账号云端对齐（保留本地曲目）；
-                // - 游客首次登录：合并游客红心并回推本地独有在线红心至云端；
+                // - 游客首次登录：合并游客红心；仅在云端完整返回时回推本地独有在线红心并落盘归属 UIN；
                 // - 同账号再次同步：完整拉取时以云端最新列表对齐（尊重他端取消喜欢），不完整时仅增量合并。
                 val cloudLikedItems = likedSongs.map { it.toPlaylistItem() }
                 when {
                     switchedFromOtherAccount -> {
                         if (likedResult.complete) {
                             musicRepository.reconcileFavoriteSongs(cloudLikedItems, preservePendingLikes = false)
-                        } else if (cloudLikedItems.isNotEmpty()) {
-                            musicRepository.mergeFavoriteSongs(cloudLikedItems)
                         }
                     }
                     isGuestFirstLogin -> {
@@ -314,7 +392,13 @@ class QQAccountRepository private constructor(
                         if (cloudLikedItems.isNotEmpty()) {
                             musicRepository.mergeFavoriteSongs(cloudLikedItems)
                         }
-                        backfillLocalOnlyFavoritesToCloud(cloudLikedIds)
+                        if (likedResult.complete) {
+                            backfillLocalOnlyFavoritesToCloud(cloudLikedIds)
+                            if (currentUin.isNotEmpty() && currentUin != prevPersistedUin) {
+                                runCatching { appPreferences.saveLastSyncedAccountUin(currentUin) }
+                            }
+                            flushPendingLikesQuietly()
+                        }
                     }
                     else -> {
                         if (likedResult.complete) {
@@ -333,8 +417,8 @@ class QQAccountRepository private constructor(
                     )
                 }
 
-                // 仅在非跨账号切换时合并本地未绑定自建歌单到云端（防止把旧账号本地歌单误推到新账号）
-                if (!switchedFromOtherAccount) {
+                // 仅在非跨账号切换且云端自建歌单完整返回时合并本地未绑定自建歌单（防止网络故障误建同名重复歌单）
+                if (!switchedFromOtherAccount && createdResult.complete) {
                     val cloudPlaylistsUpdated = repairLocalPlaylistCloudBindings(createdPlaylists)
                     if (cloudPlaylistsUpdated) {
                         val refreshedCreated = try {
@@ -361,6 +445,7 @@ class QQAccountRepository private constructor(
                 }
             }
             _lastSyncTimeMs.value = System.currentTimeMillis()
+            persistCloudCache(currentUin)
             // 同步完成后预热音响力、勋章墙与音乐基因
             refreshAccountInsights()
             true
@@ -424,11 +509,20 @@ class QQAccountRepository private constructor(
                 .map { it.songmid }
                 .filter { it.isNotBlank() && !LocalTrackIds.isLocalTrackId(it) }
                 .distinct()
-            // 首次绑定时把本地曲目合并进云端歌单（AddSonglist 对已存在曲目天然幂等）
+            // 首次绑定时把本地曲目合并进云端歌单（AddSonglist 对已存在曲目天然幂等）；
+            // 失败分块入队 pending_cloud_op，避免绑上 cloudDirId 后这些曲目永远不再补推。
             if (localSongs.isNotEmpty()) {
                 localSongs.chunked(50).forEach { chunk ->
                     if (cloudProtocol.syncPlaylistTracks(dirId = bound.dirId, songmids = chunk, add = true)) {
                         anyCloudMutated = true
+                    } else {
+                        chunk.forEach { mid ->
+                            musicRepository.enqueuePendingCloudOp(
+                                type = PendingOpType.PLAYLIST_ADD,
+                                targetId = "${bound.dirId}:$mid",
+                                enabled = true,
+                            )
+                        }
                     }
                 }
             }
@@ -516,8 +610,10 @@ class QQAccountRepository private constructor(
         return flushMutex.withLock {
             guardPendingQueuesForCurrentAccount()
             var synced = 0
+            // 单次 flush 每条记录最多尝试一次，防止一条坏数据在同一次循环中瞬间耗尽 5 次重试被永久丢弃。
+            val attempted = HashSet<String>()
             while (true) {
-                val batch = musicRepository.takePendingLikeSync()
+                val batch = musicRepository.takePendingLikeSync().filter { attempted.add(it.songmid) }
                 if (batch.isEmpty()) break
                 var progressed = false
                 for (entry in batch) {
@@ -530,7 +626,6 @@ class QQAccountRepository private constructor(
                         musicRepository.bumpPendingLikeSyncAttempt(entry.songmid)
                     }
                 }
-                // 整批都没推成功说明云端仍不可用，直接退出等待下次触发，避免空转
                 if (!progressed) break
             }
             if (synced > 0) {
@@ -550,8 +645,9 @@ class QQAccountRepository private constructor(
             guardPendingQueuesForCurrentAccount()
 
             var synced = 0
+            val attempted = HashSet<String>()
             while (true) {
-                val batch = musicRepository.takePendingCloudOps()
+                val batch = musicRepository.takePendingCloudOps().filter { attempted.add(it.opKey) }
                 if (batch.isEmpty()) break
                 var progressed = false
                 for (entry in batch) {
@@ -710,6 +806,7 @@ class QQAccountRepository private constructor(
                     dissId = created.first,
                 )
                 _cloudCreatedPlaylists.value = cloudProtocol.fetchCloudCreatedPlaylists()
+                persistCloudCache(jsonParser.extractUin())
                 onDone(true)
             } else {
                 onDone(false)
@@ -792,6 +889,7 @@ class QQAccountRepository private constructor(
             if (ok) {
                 musicRepository.removePendingCloudOpFor(PendingOpType.PLAYLIST_FAV, dissId)
                 _cloudCollectedPlaylists.value = cloudProtocol.fetchCloudCollectedPlaylists()
+                persistCloudCache(jsonParser.extractUin())
             } else {
                 musicRepository.enqueuePendingCloudOp(PendingOpType.PLAYLIST_FAV, dissId, save)
             }
@@ -809,6 +907,7 @@ class QQAccountRepository private constructor(
             val created = cloudProtocol.createCloudPlaylist(name)
             if (created != null) {
                 _cloudCreatedPlaylists.value = cloudProtocol.fetchCloudCreatedPlaylists()
+                persistCloudCache(jsonParser.extractUin())
                 onDone(true)
             } else {
                 onDone(false)
@@ -831,6 +930,7 @@ class QQAccountRepository private constructor(
                     runCatching { musicRepository.deleteCustomPlaylist(boundLocal.id) }
                 }
                 _cloudCreatedPlaylists.value = cloudProtocol.fetchCloudCreatedPlaylists()
+                persistCloudCache(jsonParser.extractUin())
             }
             onDone(ok)
         }
@@ -869,6 +969,7 @@ class QQAccountRepository private constructor(
                 val refreshed = runCatching { cloudProtocol.fetchCloudCreatedPlaylists() }.getOrDefault(emptyList())
                 if (refreshed.isNotEmpty()) {
                     _cloudCreatedPlaylists.value = refreshed
+                    persistCloudCache(jsonParser.extractUin())
                 }
             } else {
                 musicRepository.enqueuePendingCloudOp(
@@ -899,6 +1000,7 @@ class QQAccountRepository private constructor(
             if (ok) {
                 musicRepository.removePendingCloudOpFor(PendingOpType.ARTIST_FOLLOW, singerMid)
                 _cloudArtists.value = cloudProtocol.fetchCloudFollowedArtists()
+                persistCloudCache(jsonParser.extractUin())
             } else {
                 musicRepository.enqueuePendingCloudOp(PendingOpType.ARTIST_FOLLOW, singerMid, follow)
             }
@@ -1027,19 +1129,22 @@ class QQAccountRepository private constructor(
             val ok = cloudProtocol.setDislike(category, listOf(id), dislike)
             if (ok) {
                 musicRepository.removePendingCloudOpFor(PendingOpType.DISLIKE, id.toString(), category.name)
-                val cur = _dislikeOverview.value
                 if (!dislike) {
-                    _dislikeOverview.value = when (category) {
-                        DislikeCategory.SONGS -> cur.copy(songs = cur.songs.filterNot { it.id == id })
-                        DislikeCategory.ARTISTS -> cur.copy(artists = cur.artists.filterNot { it.id == id })
-                        DislikeCategory.STYLES -> cur.copy(styles = cur.styles.filterNot { it.id == id })
+                    _dislikeOverview.update { cur ->
+                        when (category) {
+                            DislikeCategory.SONGS -> cur.copy(songs = cur.songs.filterNot { it.id == id })
+                            DislikeCategory.ARTISTS -> cur.copy(artists = cur.artists.filterNot { it.id == id })
+                            DislikeCategory.STYLES -> cur.copy(styles = cur.styles.filterNot { it.id == id })
+                        }
                     }
                 } else {
                     val refreshed = cloudProtocol.fetchDislikeList(category)
-                    _dislikeOverview.value = when (category) {
-                        DislikeCategory.SONGS -> cur.copy(songs = refreshed)
-                        DislikeCategory.ARTISTS -> cur.copy(artists = refreshed)
-                        DislikeCategory.STYLES -> cur.copy(styles = refreshed)
+                    _dislikeOverview.update { cur ->
+                        when (category) {
+                            DislikeCategory.SONGS -> cur.copy(songs = refreshed)
+                            DislikeCategory.ARTISTS -> cur.copy(artists = refreshed)
+                            DislikeCategory.STYLES -> cur.copy(styles = refreshed)
+                        }
                     }
                 }
             } else {
@@ -1102,13 +1207,244 @@ class QQAccountRepository private constructor(
         }
     }
 
-    /** 退出登录：先通知服务端吊销登录态（失败不阻塞），再清除本地 Cookie、流缓存并重置云端状态（保留 lastSyncedAccountUin 以识别换号）。 */
+    /** 按完整有序 `songmid` 列表写回云端自建歌单曲目顺序（自动批量解析 songId/songType）。 */
+    fun reorderCloudPlaylistByMids(
+        dirId: Int,
+        tid: Long,
+        songmids: List<String>,
+        onResult: (Boolean) -> Unit = {},
+    ) {
+        if (!jsonParser.isLoggedIn() || dirId <= 0 || songmids.isEmpty()) {
+            onResult(false)
+            return
+        }
+        scope.launch {
+            val ok = cloudProtocol.reorderCloudPlaylistByMids(dirId, tid, songmids)
+            onResult(ok)
+        }
+    }
+
+    /** 刷新关注的人与粉丝列表（`GetFollowUserList` + `GetFansList`）。 */
+    fun refreshSocialRelations() {
+        if (!jsonParser.isLoggedIn()) return
+        val encUin = _profile.value?.encryptUin.orEmpty()
+            .ifBlank { jsonParser.extractEncryptUin() }
+        if (encUin.isBlank()) return
+        scope.launch {
+            if (!socialMutex.tryLock()) return@launch
+            _isLoadingSocial.value = true
+            try {
+                coroutineScope {
+                    val followDef = async { cloudProtocol.fetchFollowUsers(encUin, page = 1, size = 40) }
+                    val fansDef = async { cloudProtocol.fetchFans(encUin, page = 1, size = 40) }
+                    _followUsers.value = followDef.await()
+                    _fansUsers.value = fansDef.await()
+                }
+            } finally {
+                _isLoadingSocial.value = false
+                socialMutex.unlock()
+            }
+        }
+    }
+
+    /** 刷新好友听歌日榜与音响力成长任务（`FriendRankSvr.GetRank` + `ActTaskNewSvr.GetTaskModules`）。 */
+    fun refreshFriendRankAndTasks() {
+        if (!jsonParser.isLoggedIn()) return
+        scope.launch {
+            if (!friendRankMutex.tryLock()) return@launch
+            _isLoadingFriendRank.value = true
+            try {
+                coroutineScope {
+                    val rankDef = async { cloudProtocol.fetchFriendListenRank(offset = 0, limit = 30) }
+                    val tasksDef = async { cloudProtocol.fetchSoundPowerTasks() }
+                    _friendListenRank.value = rankDef.await()
+                    _soundPowerTasks.value = tasksDef.await()
+                }
+            } finally {
+                _isLoadingFriendRank.value = false
+                friendRankMutex.unlock()
+            }
+        }
+    }
+
+    /** 为好友听歌日榜条目点赞或取消点赞（乐观更新，失败自动回滚）。 */
+    fun toggleLikeFriendRank(uin: String, onResult: (Boolean) -> Unit = {}) {
+        if (!jsonParser.isLoggedIn() || uin.isBlank()) {
+            onResult(false)
+            return
+        }
+        val snapshot = _friendListenRank.value
+        val target = snapshot.entries.firstOrNull { it.uin == uin } ?: run {
+            onResult(false)
+            return
+        }
+        val cancel = target.isLiked
+        val delta = if (cancel) -1 else 1
+        _friendListenRank.value = snapshot.copy(
+            entries = snapshot.entries.map { item ->
+                if (item.uin == uin) {
+                    item.copy(
+                        isLiked = !cancel,
+                        likeCount = (item.likeCount + delta).coerceAtLeast(0),
+                    )
+                } else item
+            },
+        )
+        scope.launch {
+            val ok = cloudProtocol.likeFriendRank(uin = uin, cancel = cancel)
+            if (!ok) {
+                // 回滚该条状态
+                _friendListenRank.value = _friendListenRank.value.copy(
+                    entries = _friendListenRank.value.entries.map { item ->
+                        if (item.uin == uin) target else item
+                    },
+                )
+            }
+            onResult(ok)
+        }
+    }
+
+    /** 刷新 QQ 音乐私信与音乐人消息会话列表。 */
+    fun refreshPrivateSessions() {
+        if (!jsonParser.isLoggedIn()) return
+        scope.launch {
+            if (!messagesMutex.tryLock()) return@launch
+            _isLoadingMessages.value = true
+            try {
+                _privateSessions.value = cloudProtocol.fetchPrivateMessageSessions(size = 30)
+            } finally {
+                _isLoadingMessages.value = false
+                messagesMutex.unlock()
+            }
+        }
+    }
+
+    /** 拉取单个私信会话内的消息列表。 */
+    fun loadPrivateMessages(sessionId: String, userId: String) {
+        if (!jsonParser.isLoggedIn()) return
+        scope.launch {
+            _isLoadingMessages.value = true
+            _activeSessionMessages.value = emptyList()
+            try {
+                _activeSessionMessages.value = cloudProtocol.fetchPrivateMessages(sessionId, userId, size = 40)
+            } finally {
+                _isLoadingMessages.value = false
+            }
+        }
+    }
+
+    /** 在指定私信会话中发送一条文本消息，并在成功后即时写入本地消息列表与会话预览。 */
+    fun sendPrivateMessage(
+        session: PrivateMessageSessionSummary,
+        content: String,
+        onResult: (com.ianmusica.android.domain.PrivateMessageSendResult) -> Unit = {},
+    ) {
+        val trimmed = content.trim()
+        if (!jsonParser.isLoggedIn() || trimmed.isEmpty()) {
+            onResult(com.ianmusica.android.domain.PrivateMessageSendResult(success = false))
+            return
+        }
+        scope.launch {
+            if (_isSendingMessage.value) return@launch
+            _isSendingMessage.value = true
+            try {
+                val existing = _activeSessionMessages.value
+                val lastItem = existing.lastOrNull()
+                val res = cloudProtocol.sendPrivateMessage(
+                    sessionId = session.sessionId,
+                    userId = session.userId,
+                    content = trimmed,
+                    lastId = lastItem?.id.orEmpty(),
+                    lastMsgSeq = lastItem?.sequence ?: 0L,
+                )
+                if (res.success) {
+                    res.sentMessage?.let { sent ->
+                        val nextList = if (existing.any { it.id == sent.id }) existing else existing + sent
+                        _activeSessionMessages.value = nextList
+                    }
+                    val nowSec = res.sentMessage?.timestampSec?.takeIf { it > 0L }
+                        ?: (System.currentTimeMillis() / 1000L)
+                    _privateSessions.value = _privateSessions.value.map { s ->
+                        if (s.sessionId == session.sessionId && s.userId == session.userId) {
+                            s.copy(previewText = trimmed, timestampSec = nowSec, unreadCount = 0)
+                        } else s
+                    }
+                }
+                onResult(res)
+            } finally {
+                _isSendingMessage.value = false
+            }
+        }
+    }
+
+    /** 标记全部私信已读，并本地清零未读角标。 */
+    fun markAllPrivateMessagesRead(onResult: (Boolean) -> Unit = {}) {
+        if (!jsonParser.isLoggedIn()) {
+            onResult(false)
+            return
+        }
+        val encUin = _profile.value?.encryptUin.orEmpty().ifBlank { jsonParser.extractEncryptUin() }
+        scope.launch {
+            val ok = cloudProtocol.markAllPrivateMessagesRead(encUin)
+            if (ok) {
+                _privateSessions.value = _privateSessions.value.map { it.copy(unreadCount = 0) }
+            }
+            onResult(ok)
+        }
+    }
+
+    /** 退出登录：先通知服务端吊销登录态（失败不阻塞），再清除本地 Cookie、流缓存与磁盘曲库缓存（保留 lastSyncedAccountUin 以识别换号）。 */
     suspend fun logout() {
+        val prevUin = lastSyncedUin.ifBlank { jsonParser.extractUin() }
+        authEpoch.incrementAndGet()
+        favoritesMergedForUin = ""
         runCatching { cloudProtocol.logoutOnServer() }
         lastSelfRefreshedCookie = ""
         appPreferences.saveCookie("")
         streamUrlCacheRepository?.clearAllUrlCache()
+        if (prevUin.isNotEmpty()) {
+            cacheStore?.delete(prevUin)
+        }
         clearCloudState()
+    }
+
+    private fun hydrateCloudCache(uin: String) {
+        if (uin.isBlank()) return
+        val cached = cacheStore?.readSync(uin) ?: return
+        if (_profile.value == null && cached.profile != null) {
+            _profile.value = cached.profile
+            streamProtocol?.isAccountVipHint = cached.profile.isVip
+        }
+        if (_cloudCreatedPlaylists.value.isEmpty() && cached.createdPlaylists.isNotEmpty()) {
+            _cloudCreatedPlaylists.value = cached.createdPlaylists
+        }
+        if (_cloudCollectedPlaylists.value.isEmpty() && cached.collectedPlaylists.isNotEmpty()) {
+            _cloudCollectedPlaylists.value = cached.collectedPlaylists
+        }
+        if (_cloudAlbums.value.isEmpty() && cached.albums.isNotEmpty()) {
+            _cloudAlbums.value = cached.albums
+        }
+        if (_cloudArtists.value.isEmpty() && cached.artists.isNotEmpty()) {
+            _cloudArtists.value = cached.artists
+        }
+        if (_lastSyncTimeMs.value == 0L && cached.savedAtMs > 0L) {
+            _lastSyncTimeMs.value = cached.savedAtMs
+        }
+    }
+
+    private fun persistCloudCache(uin: String) {
+        if (uin.isBlank() || cacheStore == null) return
+        val snapshot = CloudLibrarySnapshot(
+            profile = _profile.value,
+            createdPlaylists = _cloudCreatedPlaylists.value,
+            collectedPlaylists = _cloudCollectedPlaylists.value,
+            albums = _cloudAlbums.value,
+            artists = _cloudArtists.value,
+            savedAtMs = System.currentTimeMillis(),
+        )
+        scope.launch {
+            cacheStore.write(uin, snapshot)
+        }
     }
 
     private fun clearCloudState() {
@@ -1126,6 +1462,15 @@ class QQAccountRepository private constructor(
         _isLoadingInsights.value = false
         _dislikeOverview.value = DislikeOverview()
         _isLoadingDislikes.value = false
+        _followUsers.value = CloudRelationPage()
+        _fansUsers.value = CloudRelationPage()
+        _isLoadingSocial.value = false
+        _friendListenRank.value = FriendListenRankSnapshot()
+        _soundPowerTasks.value = emptyList()
+        _isLoadingFriendRank.value = false
+        _privateSessions.value = emptyList()
+        _activeSessionMessages.value = emptyList()
+        _isLoadingMessages.value = false
         streamProtocol?.isAccountVipHint = null
         musicRepository.setActiveAccountUin("")
         // 故意保留持久化 `lastSyncedAccountUin`（不擦除），以便退出 A 后登录 B 时仍能准确识别跨账号切换并隔离本地数据。

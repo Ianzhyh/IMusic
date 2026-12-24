@@ -2,6 +2,8 @@ package com.ianmusica.android.ui.settings
 
 import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
@@ -22,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,7 +34,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -73,11 +79,13 @@ import com.ianmusica.android.BuildConfig
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.AudioQuality
 import com.ianmusica.android.domain.GlassEffectMode
+import com.ianmusica.android.domain.SheetGlassQuality
 import com.ianmusica.android.domain.LyricSettings
 import com.ianmusica.android.domain.LyricStyle
 import com.ianmusica.android.domain.PlayerBackgroundStyle
 import com.ianmusica.android.domain.QQUserProfile
 import com.ianmusica.android.ui.components.AppToastManager
+import com.ianmusica.android.ui.components.ChristmasSantaHat
 import com.ianmusica.android.ui.components.IanAsyncImage
 import com.ianmusica.android.ui.components.IanPinnedListPage
 import com.ianmusica.android.ui.components.IanProgressIndicator
@@ -88,6 +96,7 @@ import com.ianmusica.android.ui.components.SpringPresets
 import com.ianmusica.android.ui.components.homeArtworkBorder
 import com.ianmusica.android.ui.components.ianRouteTransform
 import com.ianmusica.android.ui.components.iosSwipeBack
+import com.ianmusica.android.ui.components.rememberChristmasEasterEggActive
 import com.ianmusica.android.ui.components.shouldUseDualPaneDetail
 import com.ianmusica.android.update.AppUpdateViewModel
 import com.ianmusica.android.util.CrashLogger
@@ -95,7 +104,13 @@ import com.kyant.capsule.ContinuousRoundedRectangle
 import com.kyant.shapes.Capsule
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassColors
+import io.github.neoruaa.glasmio.glass.BottomNavigationContact
 import io.github.neoruaa.glasmio.glass.GlassEmphasis
+import io.github.neoruaa.glasmio.glass.GlassSurface
+import io.github.neoruaa.glasmio.glass.GlassSurfaceStyle
+import io.github.neoruaa.glasmio.glass.LocalGlassSurfaceStyle
+import io.github.neoruaa.glasmio.glass.LocalIosToolbarActionGroup
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.scaffold.GlasmioNavigationLayout
 import io.github.neoruaa.glasmio.scaffold.GlasmioPinnedPage
@@ -231,7 +246,39 @@ fun SettingsPage(
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle(initialValue = "system")
     val audioQuality by viewModel.audioQuality.collectAsStateWithLifecycle(initialValue = "high")
     val gaplessPlayback by viewModel.gaplessPlayback.collectAsStateWithLifecycle(initialValue = true)
+    val crossfadeSeconds by viewModel.crossfadeSeconds.collectAsStateWithLifecycle(initialValue = 0)
     val radioMode by viewModel.radioMode.collectAsStateWithLifecycle(initialValue = true)
+    val backupExportOkToast = stringResource(R.string.settings_backup_export_ok)
+    val backupExportFailToast = stringResource(R.string.settings_backup_export_fail)
+    val backupImportFailToast = stringResource(R.string.settings_backup_import_fail)
+    val backupExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportBackupToUri(uri) { ok ->
+                AppToastManager.show(if (ok) backupExportOkToast else backupExportFailToast)
+            }
+        }
+    }
+    val backupImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importBackupFromUri(uri) { summary ->
+                if (summary != null) {
+                    AppToastManager.show(
+                        context.getString(
+                            R.string.settings_backup_import_ok,
+                            summary.playlistsRestored,
+                            summary.tracksRestored,
+                        ),
+                    )
+                } else {
+                    AppToastManager.show(backupImportFailToast)
+                }
+            }
+        }
+    }
     val showTranslation by viewModel.showTranslation.collectAsStateWithLifecycle(initialValue = true)
     val bgDriftSpeed by viewModel.bgDriftSpeed.collectAsStateWithLifecycle(initialValue = 1f)
     val bgColorIntensity by viewModel.bgColorIntensity.collectAsStateWithLifecycle(initialValue = 1f)
@@ -252,6 +299,8 @@ fun SettingsPage(
     val glassEffectMode by viewModel.glassEffectMode.collectAsStateWithLifecycle(
         initialValue = GlassEffectMode.DEFAULT,
     )
+    val sheetGlassQuality by viewModel.sheetGlassQuality.collectAsStateWithLifecycle()
+    val clipboardLinkAutoDetect by viewModel.clipboardLinkAutoDetect.collectAsStateWithLifecycle()
     val audioEffectSettings by viewModel.audioEffects.collectAsStateWithLifecycle()
     val effectBands by viewModel.effectBands.collectAsStateWithLifecycle(initialValue = emptyList())
     val effectsAvailable by viewModel.effectsAvailable.collectAsStateWithLifecycle(initialValue = true)
@@ -297,10 +346,12 @@ fun SettingsPage(
     }
     BackHandler(enabled = !updateDialogShowing && showBackButton && openedSectionIndex == null, onBack = onBack)
 
+    var lastSyncedCookie by remember { mutableStateOf("") }
     LaunchedEffect(savedCookie) {
-        if (cookieInput.isEmpty() && savedCookie.isNotEmpty()) {
+        if (cookieInput.isEmpty() || cookieInput == lastSyncedCookie) {
             cookieInput = savedCookie
         }
+        lastSyncedCookie = savedCookie
     }
     LaunchedEffect(Unit) {
         hasCrashLogs = CrashLogger.hasCrashLogs(context)
@@ -320,7 +371,15 @@ fun SettingsPage(
         return
     }
 
-    val currentQuality = AudioQuality.fromPrefKey(audioQuality)
+    val deviceOutputChannels = viewModel.currentOutputChannels()
+    val effectiveSavedQuality = AudioQuality.clampToDeviceCapability(
+        AudioQuality.fromPrefKey(audioQuality),
+        deviceOutputChannels,
+    )
+    val autoQualityLabel = stringResource(R.string.audio_quality_auto)
+    val currentQualityLabel = if (AudioQuality.isAutoPreference(audioQuality)) {
+        autoQualityLabel
+    } else effectiveSavedQuality.label
     val themeModeSummary = when (themeMode) {
         "light" -> themeLight
         "dark" -> themeDark
@@ -348,16 +407,17 @@ fun SettingsPage(
 
     // ── 各二级分节内容 ──
     val playbackQualitySection: @Composable () -> Unit = {
-        val qualityOptions = remember {
-            AudioQuality.SELECTABLE_TIERS.map { it.prefKey to it.label }
+        val qualityOptions = remember(autoQualityLabel, deviceOutputChannels) {
+            listOf(AudioQuality.PREF_AUTO to autoQualityLabel) +
+                AudioQuality.selectableTiersForDevice(deviceOutputChannels).map { it.prefKey to it.label }
         }
         Column(modifier = Modifier.fillMaxWidth()) {
             GlasmioGroupedList {
                 SettingsChoiceRow(
                     title = qualitySelection,
-                    valueLabel = currentQuality.label,
+                    valueLabel = currentQualityLabel,
                     options = qualityOptions,
-                    current = currentQuality.prefKey,
+                    current = if (AudioQuality.isAutoPreference(audioQuality)) AudioQuality.PREF_AUTO else effectiveSavedQuality.prefKey,
                     onSelect = { viewModel.saveAudioQuality(it) },
                     sfSymbol = "waveform",
                     showTopSeparator = false,
@@ -371,6 +431,22 @@ fun SettingsPage(
                             checked = gaplessPlayback,
                             onCheckedChange = { viewModel.saveGaplessPlayback(it) },
                         )
+                    },
+                )
+                val crossfadeOffText = stringResource(R.string.settings_crossfade_off)
+                val crossfadeSecTemplate = stringResource(R.string.settings_crossfade_seconds, 1)
+                GlasmioSettingsSliderRow(
+                    title = stringResource(R.string.settings_crossfade_title),
+                    description = stringResource(R.string.settings_crossfade_desc),
+                    systemName = "waveform.path.ecg",
+                    value = crossfadeSeconds.toFloat(),
+                    valueRange = 0f..8f,
+                    valueLabel = { raw ->
+                        val sec = kotlin.math.round(raw).toInt().coerceIn(0, 8)
+                        if (sec == 0) crossfadeOffText else crossfadeSecTemplate.replace("1", sec.toString())
+                    },
+                    onValueChange = { raw ->
+                        viewModel.saveCrossfadeSeconds(kotlin.math.round(raw).toInt().coerceIn(0, 8))
                     },
                 )
                 GlasmioListRow(
@@ -439,6 +515,7 @@ fun SettingsPage(
                 )
                 GlasmioListRow(
                     title = stringResource(R.string.settings_island_xiaomi),
+                    subtitle = stringResource(R.string.settings_island_xiaomi_desc),
                     systemName = "circle.hexagongrid.fill",
                     trailing = {
                         GlasmioSwitch(
@@ -537,6 +614,19 @@ fun SettingsPage(
             GlassEffectMode.DEFAULT -> glassDefaultLabel
             GlassEffectMode.GAUSSIAN_BLUR -> glassGaussianLabel
             GlassEffectMode.SOLID -> glassSolidLabel
+        }
+        val sheetGlassAutoLabel = stringResource(R.string.settings_sheet_glass_auto)
+        val sheetGlassLiveLabel = stringResource(R.string.settings_sheet_glass_realtime)
+        val sheetGlassSmoothLabel = stringResource(R.string.settings_sheet_glass_performance)
+        val sheetGlassOptions = listOf(
+            SheetGlassQuality.AUTO to sheetGlassAutoLabel,
+            SheetGlassQuality.REALTIME to sheetGlassLiveLabel,
+            SheetGlassQuality.PERFORMANCE to sheetGlassSmoothLabel,
+        )
+        val currentSheetGlassLabel = when (sheetGlassQuality) {
+            SheetGlassQuality.AUTO -> sheetGlassAutoLabel
+            SheetGlassQuality.REALTIME -> sheetGlassLiveLabel
+            SheetGlassQuality.PERFORMANCE -> sheetGlassSmoothLabel
         }
         val showFluidTuning = backgroundStyle != PlayerBackgroundStyle.CLASSIC
 
@@ -643,6 +733,16 @@ fun SettingsPage(
                     sfSymbol = "sparkles.rectangle.stack",
                     showTopSeparator = false,
                     onSelect = { viewModel.saveGlassEffectMode(it) },
+                )
+                SettingsChoiceRow(
+                    title = stringResource(R.string.settings_sheet_glass_title),
+                    description = stringResource(R.string.settings_sheet_glass_desc),
+                    valueLabel = currentSheetGlassLabel,
+                    options = sheetGlassOptions,
+                    current = sheetGlassQuality,
+                    sfSymbol = "rectangle.stack",
+                    showTopSeparator = true,
+                    onSelect = { viewModel.saveSheetGlassQuality(it) },
                 )
                 GlasmioListRow(
                     title = showSettingsTabTitle,
@@ -765,6 +865,34 @@ fun SettingsPage(
                 )
             }
 
+            // ── 2.5 本地歌单与设置 JSON 一键备份 / 恢复（SAF 零存储权限）──
+            Spacer(Modifier.height(16.dp))
+            IanSettingsSectionTitle(stringResource(R.string.settings_backup_section_title))
+            GlasmioGroupedList {
+                GlasmioListRow(
+                    title = stringResource(R.string.settings_backup_export_title),
+                    subtitle = stringResource(R.string.settings_backup_export_desc),
+                    systemName = "square.and.arrow.up",
+                    showTopSeparator = false,
+                    showDisclosure = true,
+                    onClick = {
+                        val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmm", java.util.Locale.US)
+                            .format(java.util.Date())
+                        backupExportLauncher.launch("imusic_backup_$stamp.json")
+                    },
+                )
+                GlasmioListRow(
+                    title = stringResource(R.string.settings_backup_import_title),
+                    subtitle = stringResource(R.string.settings_backup_import_desc),
+                    systemName = "square.and.arrow.down",
+                    showTopSeparator = true,
+                    showDisclosure = true,
+                    onClick = {
+                        backupImportLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                    },
+                )
+            }
+
             // ── 3. 一键清理全部可释放缓存（安全保留离线下载歌曲）──
             Spacer(Modifier.height(16.dp))
             GlasmioGroupedList {
@@ -795,6 +923,47 @@ fun SettingsPage(
 
     val credentialsSection: @Composable () -> Unit = {
         Column(modifier = Modifier.fillMaxWidth()) {
+            IanSettingsSectionTitle(stringResource(R.string.settings_link_section_title))
+            GlasmioGroupedList {
+                GlasmioListRow(
+                    title = stringResource(R.string.settings_clipboard_link_title),
+                    subtitle = stringResource(R.string.settings_clipboard_link_desc),
+                    systemName = "doc.on.clipboard",
+                    showTopSeparator = false,
+                    showDisclosure = false,
+                    trailing = {
+                        GlasmioSwitch(
+                            checked = clipboardLinkAutoDetect,
+                            onCheckedChange = { viewModel.saveClipboardLinkAutoDetect(it) },
+                        )
+                    },
+                )
+                GlasmioListRow(
+                    title = stringResource(R.string.settings_default_links_title),
+                    subtitle = stringResource(R.string.settings_default_links_desc),
+                    systemName = "link",
+                    showTopSeparator = true,
+                    showDisclosure = true,
+                    onClick = {
+                        val pkgUri = android.net.Uri.parse("package:${context.packageName}")
+                        val openDefaultIntent = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                            Intent(android.provider.Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS, pkgUri)
+                        } else {
+                            Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
+                        }
+                        val launched = runCatching { context.startActivity(openDefaultIntent); true }.getOrDefault(false)
+                        if (!launched) {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri),
+                                )
+                            }
+                        }
+                    },
+                )
+            }
+            GlasmioGroupedTableFooter(stringResource(R.string.settings_link_section_footer))
+            Spacer(Modifier.height(16.dp))
             GlasmioSectionTitle(qqCookieTitle)
             GlasmioGroupedList {
                 GlasmioTextField(
@@ -805,25 +974,61 @@ fun SettingsPage(
             }
             GlasmioGroupedTableFooter(qqCookieHint)
             Spacer(Modifier.height(12.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            val pageBg = if (colors.isDark) colors.groupedBackground else Color.White
+            val credBackdrop = rememberCanvasBackdrop { drawRect(pageBg) }
+            CompositionLocalProvider(
+                LocalIosToolbarActionGroup provides null,
+                LocalGlassSurfaceStyle provides GlassSurfaceStyle.Navigation,
             ) {
-                GlasmioButton(
-                    onClick = { showQQLogin = true },
-                    modifier = Modifier.weight(1f),
+                BottomNavigationContact(
+                    backdrop = credBackdrop,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp),
                 ) {
-                    Text(qqLoginButton)
-                }
-                GlasmioButton(
-                    onClick = {
-                        viewModel.saveCookie(cookieInput)
-                        AppToastManager.show(cookieSavedToast)
-                    },
-                    emphasis = GlassEmphasis.Prominent,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(saveButton)
+                    GlassSurface(
+                        onClick = { showQQLogin = true },
+                        emphasis = GlassEmphasis.Regular,
+                        style = GlassSurfaceStyle.Navigation,
+                        shape = Capsule(),
+                        backdrop = credBackdrop,
+                        nativeNavigationFlex = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp),
+                    ) {
+                        Text(
+                            text = qqLoginButton,
+                            style = IosTypography.subheadline,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.content,
+                            maxLines = 1,
+                        )
+                    }
+                    Spacer(Modifier.width(SpringPresets.LiquidContactRestingGap))
+                    GlassSurface(
+                        onClick = {
+                            viewModel.saveCookie(cookieInput)
+                            AppToastManager.show(cookieSavedToast)
+                        },
+                        emphasis = GlassEmphasis.Regular,
+                        style = GlassSurfaceStyle.Navigation,
+                        shape = Capsule(),
+                        navigationSurfaceColor = colors.accent.copy(alpha = 0.22f),
+                        backdrop = credBackdrop,
+                        nativeNavigationFlex = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp),
+                    ) {
+                        Text(
+                            text = saveButton,
+                            style = IosTypography.subheadline,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.accent,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }
@@ -831,6 +1036,30 @@ fun SettingsPage(
 
     val aboutSection: @Composable () -> Unit = {
         val iconShape = remember { ContinuousRoundedRectangle(18.dp) }
+        val christmasActive by rememberChristmasEasterEggActive()
+        val christmasQuotes = listOf(
+            stringResource(R.string.christmas_egg_quote_1),
+            stringResource(R.string.christmas_egg_quote_2),
+            stringResource(R.string.christmas_egg_quote_3),
+        )
+        val eeQuotes = listOf(
+            stringResource(R.string.ee_quote_1),
+            stringResource(R.string.ee_quote_2),
+            stringResource(R.string.ee_quote_3),
+            stringResource(R.string.ee_quote_4),
+            stringResource(R.string.ee_quote_5),
+        )
+        val eeNight = stringResource(R.string.ee_version_night)
+        val eeMorning = stringResource(R.string.ee_version_morning)
+        val eeDay = stringResource(R.string.ee_version_day)
+        var iconTapCount by remember { mutableIntStateOf(0) }
+        var lastIconTapAt by remember { mutableStateOf(0L) }
+        var verTapCount by remember { mutableIntStateOf(0) }
+        var lastVerTapAt by remember { mutableStateOf(0L) }
+        val iconSpin = remember { androidx.compose.animation.core.Animatable(0f) }
+        val iconPulse = remember { androidx.compose.animation.core.Animatable(1f) }
+        val eeScope = rememberCoroutineScope()
+        val eeHaptic = androidx.compose.ui.platform.LocalHapticFeedback.current
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -838,19 +1067,60 @@ fun SettingsPage(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Box(
-                modifier = Modifier
-                    .size(74.dp)
-                    .clip(iconShape)
-                    .background(colors.secondaryContent.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
-                    .homeArtworkBorder(iconShape),
+                modifier = Modifier.size(74.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.app_icon),
-                    contentDescription = "App Icon",
-                    modifier = Modifier.size(58.dp),
-                    contentScale = ContentScale.Fit,
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            rotationZ = iconSpin.value
+                            val s = iconPulse.value
+                            scaleX = s
+                            scaleY = s
+                        }
+                        .clip(iconShape)
+                        .background(colors.secondaryContent.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
+                        .homeArtworkBorder(iconShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) {
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        iconTapCount = if (now - lastIconTapAt <= 2_500L) iconTapCount + 1 else 1
+                        lastIconTapAt = now
+                        eeHaptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                        eeScope.launch {
+                            iconPulse.snapTo(0.88f)
+                            iconPulse.animateTo(1f, SpringPresets.liquidDroplet())
+                        }
+                        if (iconTapCount >= 5) {
+                            iconTapCount = 0
+                            eeHaptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                            eeScope.launch {
+                                iconSpin.animateTo(iconSpin.value + 720f, SpringPresets.liquidSheet())
+                            }
+                            AppToastManager.show(if (christmasActive) christmasQuotes.random() else eeQuotes.random())
+                        }
+                    },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.app_icon),
+                        contentDescription = "App Icon",
+                        modifier = Modifier.size(58.dp),
+                        contentScale = ContentScale.Fit,
+                    )
+                }
+                // 圣诞限定：仅本地 12/24–12/25 窗口给应用图标戴圣诞帽，到期自动消失（不写偏好）。
+                if (christmasActive) {
+                    ChristmasSantaHat(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = 6.dp, y = (-8).dp)
+                            .size(44.dp),
+                    )
+                }
             }
             Spacer(Modifier.height(12.dp))
             Text(
@@ -864,7 +1134,61 @@ fun SettingsPage(
                 text = stringResource(R.string.about_version_format, BuildConfig.VERSION_NAME),
                 style = IosTypography.subheadline,
                 color = colors.secondaryContent,
+                modifier = Modifier.clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) {
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    verTapCount = if (now - lastVerTapAt <= 2_500L) verTapCount + 1 else 1
+                    lastVerTapAt = now
+                    if (verTapCount >= 5) {
+                        verTapCount = 0
+                        eeHaptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                        val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+                        AppToastManager.show(
+                            when (hour) {
+                                in 0..5, 23 -> eeNight
+                                in 6..10 -> eeMorning
+                                else -> eeDay
+                            },
+                        )
+                    }
+                },
             )
+            if (christmasActive) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .clip(Capsule())
+                        .background(colors.accent.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    SfIcon(
+                        systemName = "snowflake",
+                        contentDescription = null,
+                        tint = colors.accent,
+                        size = 12.dp,
+                    )
+                    Text(
+                        text = stringResource(R.string.christmas_egg_greeting),
+                        style = IosTypography.footnote.copy(
+                            platformStyle = PlatformTextStyle(includeFontPadding = false),
+                            lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.Both),
+                        ),
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.accent,
+                        maxLines = 1,
+                    )
+                    SfIcon(
+                        systemName = "snowflake",
+                        contentDescription = null,
+                        tint = colors.accent,
+                        size = 12.dp,
+                    )
+                }
+            }
         }
 
         IanSettingsSectionTitle(stringResource(R.string.about_section_develop))
@@ -967,7 +1291,7 @@ fun SettingsPage(
     }
 
     val sections: List<SettingsNavEntry> = listOf(
-        SettingsNavEntry("playback", sectionPlaybackQuality, "waveform", currentQuality.label, playbackQualitySection),
+        SettingsNavEntry("playback", sectionPlaybackQuality, "waveform", currentQualityLabel, playbackQualitySection),
         SettingsNavEntry("effects", sectionEffects, "slider.horizontal.3", effectsSummary, effectsSection),
         SettingsNavEntry("lyrics", lyricsSettingsTitle, "quote.bubble", lyricsSummary, lyricsSection),
         SettingsNavEntry("appearance", sectionAppearance, "paintbrush", themeModeSummary, appearanceSection),
@@ -1195,15 +1519,20 @@ fun SettingsPage(
 
     if (showUpdateEasterEgg) {
         Dialog(onDismissRequest = { showUpdateEasterEgg = false }) {
-            val imageLoader = ImageLoader.Builder(context)
-                .components {
-                    if (android.os.Build.VERSION.SDK_INT >= 28) {
-                        add(ImageDecoderDecoder.Factory())
-                    } else {
-                        add(GifDecoder.Factory())
+            val imageLoader = remember(context) {
+                ImageLoader.Builder(context)
+                    .components {
+                        if (android.os.Build.VERSION.SDK_INT >= 28) {
+                            add(ImageDecoderDecoder.Factory())
+                        } else {
+                            add(GifDecoder.Factory())
+                        }
                     }
-                }
-                .build()
+                    .build()
+            }
+            androidx.compose.runtime.DisposableEffect(imageLoader) {
+                onDispose { imageLoader.shutdown() }
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()

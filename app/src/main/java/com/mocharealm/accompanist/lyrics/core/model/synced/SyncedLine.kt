@@ -8,6 +8,7 @@ data class SyncedLine(
     val translation: String?,
     override val start: Int,
     override val end: Int,
+    val phonetic: String? = null,
 ) : ISyncedLine {
     override val duration = end - start
     init {

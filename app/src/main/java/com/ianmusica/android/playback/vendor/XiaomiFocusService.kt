@@ -7,10 +7,12 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.media3.common.util.UnstableApi
+import com.ianmusica.android.R
 
 /**
  * 承载小米焦点通知的独立前台服务。
@@ -31,14 +33,30 @@ class XiaomiFocusService : Service() {
             current = pending
             pending
         }
-        if (notification == null) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
         } else {
             0
+        }
+        if (notification == null) {
+            // startForegroundService() 已下发，必须先调 startForeground 再立即移除停止，
+            // 否则 Android 8–15 会抛出 ForegroundServiceDidNotStartInTimeException。
+            val placeholder = NotificationCompat.Builder(this, VendorNotificationChannels.XIAOMI_FOCUS)
+                .setSmallIcon(android.R.drawable.stat_notify_sync)
+                .setOnlyAlertOnce(true)
+                .setPriority(NotificationCompat.PRIORITY_MIN)
+                .build()
+            runCatching {
+                ServiceCompat.startForeground(
+                    this,
+                    VendorNotificationChannels.XIAOMI_FOCUS_SERVICE_NOTIFICATION_ID,
+                    placeholder,
+                    type,
+                )
+            }
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            stopSelf(startId)
+            return START_NOT_STICKY
         }
         val started = runCatching {
             ServiceCompat.startForeground(
@@ -55,7 +73,7 @@ class XiaomiFocusService : Service() {
             }
         }.isSuccess
         running = started
-        if (!started) stopSelf()
+        if (!started) stopSelf(startId)
         return START_NOT_STICKY
     }
 
@@ -73,10 +91,17 @@ class XiaomiFocusService : Service() {
         private var running = false
 
         fun publish(context: Context, notification: Notification) {
-            synchronized(lock) { pending = notification }
-            if (running && current != null) {
+            val alreadyRunning = synchronized(lock) {
+                pending = notification
+                if (running && current != null) {
+                    current = notification
+                    true
+                } else {
+                    false
+                }
+            }
+            if (alreadyRunning) {
                 // 已在前台，同 id 更新即可（更新的是前台通知，焦点负载仍生效）
-                synchronized(lock) { current = notification }
                 runCatching {
                     NotificationManagerCompat.from(context)
                         .notify(VendorNotificationChannels.XIAOMI_FOCUS_SERVICE_NOTIFICATION_ID, notification)
@@ -89,7 +114,11 @@ class XiaomiFocusService : Service() {
                     Intent(context, XiaomiFocusService::class.java),
                 )
             }.onFailure { error ->
-                VendorLog.w(VendorId.XIAOMI, "无法启动焦点通知服务", error)
+                VendorLog.w(VendorId.XIAOMI, "无法启动焦点通知服务，降级为普通通知", error)
+                runCatching {
+                    NotificationManagerCompat.from(context)
+                        .notify(VendorNotificationChannels.XIAOMI_FOCUS_SERVICE_NOTIFICATION_ID, notification)
+                }
             }
         }
 

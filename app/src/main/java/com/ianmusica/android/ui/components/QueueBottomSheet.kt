@@ -1,5 +1,6 @@
 package com.ianmusica.android.ui.components
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -99,6 +100,9 @@ fun QueueBottomSheet(
         title = titleText,
         topBarBlurProgress = scrollEdge.value,
         topBar = {
+            BackHandler(enabled = editMode) {
+                editMode = false
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -166,6 +170,14 @@ fun QueueBottomSheet(
                     "${base}#$count"
                 }
             }
+            val keyIndexMap = remember(stableQueueKeys) {
+                stableQueueKeys.withIndex().associate { it.value to it.index }
+            }
+            val dragState = rememberLazyColumnDragReorderState(
+                listState = listState,
+                indexOfKey = { key -> keyIndexMap[key] },
+                onMove = { from, to -> onMove(from, to) },
+            )
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
@@ -179,22 +191,23 @@ fun QueueBottomSheet(
                     key = { idx, _ -> stableQueueKeys[idx] },
                     contentType = { _, _ -> "queue_row" },
                 ) { index, item ->
+                    val rowKey = stableQueueKeys[index]
                     QueueRow(
-                        modifier = Modifier.animateItem(
-                            placementSpec = SpringPresets.liquidSheet(),
-                        ),
+                        modifier = Modifier
+                            .animateItem(
+                                placementSpec = SpringPresets.liquidSheet(),
+                            )
+                            .dragReorderItem(dragState, rowKey),
                         item = item,
+                        itemKey = rowKey,
+                        dragState = dragState,
                         isPlaying = index == currentIndex,
-                        isFirst = index == 0,
-                        isLast = index == queue.lastIndex,
                         editMode = editMode,
                         showDivider = index < queue.lastIndex,
                         onClick = {
                             onPlayNext(index)
                             onDismiss()
                         },
-                        onMoveUp = { onMove(index, index - 1) },
-                        onMoveDown = { onMove(index, index + 1) },
                         onRemove = { onRemove(index) },
                     )
                 }
@@ -346,14 +359,12 @@ private fun QueueHeaderAction(
 @Composable
 private fun QueueRow(
     item: PlaylistItem,
+    itemKey: Any,
+    dragState: LazyColumnDragReorderState,
     isPlaying: Boolean,
-    isFirst: Boolean,
-    isLast: Boolean,
     editMode: Boolean,
     showDivider: Boolean,
     onClick: () -> Unit,
-    onMoveUp: () -> Unit,
-    onMoveDown: () -> Unit,
     onRemove: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -434,27 +445,18 @@ private fun QueueRow(
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Spacer(Modifier.width(6.dp))
-                    QueueEditIconButton(
-                        systemName = "chevron.up",
-                        contentDescription = stringResource(R.string.player_queue_move_up),
-                        enabled = !isFirst,
-                        tint = colors.secondaryContent,
-                        onClick = onMoveUp,
-                    )
-                    QueueEditIconButton(
-                        systemName = "chevron.down",
-                        contentDescription = stringResource(R.string.player_queue_move_down),
-                        enabled = !isLast,
-                        tint = colors.secondaryContent,
-                        onClick = onMoveDown,
-                    )
+                    Spacer(Modifier.width(4.dp))
                     QueueEditIconButton(
                         systemName = "xmark.circle.fill",
                         contentDescription = stringResource(R.string.player_queue_remove),
                         enabled = true,
                         tint = colors.destructive,
                         onClick = onRemove,
+                    )
+                    DragReorderHandle(
+                        state = dragState,
+                        itemKey = itemKey,
+                        tint = colors.secondaryContent,
                     )
                 }
             }

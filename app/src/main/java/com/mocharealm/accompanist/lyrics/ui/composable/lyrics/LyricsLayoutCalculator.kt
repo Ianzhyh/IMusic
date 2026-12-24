@@ -165,7 +165,8 @@ fun measureSyllablesAndDetermineAnimation(
     style: TextStyle,
     phoneticStyle: TextStyle,
     isAccompanimentLine: Boolean,
-    spaceWidth: Float
+    spaceWidth: Float,
+    showPhonetic: Boolean = true,
 ): List<SyllableLayout> {
     val words = groupIntoWords(syllables)
     val fastCharAnimationThresholdMs = 200f
@@ -192,9 +193,11 @@ fun measureSyllablesAndDetermineAnimation(
 
         word.map { syllable ->
             val layoutResult = textMeasurer.measure(syllable.content, style)
-            val phoneticLayout = syllable.phonetic?.takeIf { it.isNotBlank() }?.let { phoneticText ->
-                textMeasurer.measure(phoneticText, phoneticStyle)
-            }
+            val phoneticLayout = if (showPhonetic) {
+                syllable.phonetic?.takeIf { it.isNotBlank() }?.let { phoneticText ->
+                    textMeasurer.measure(phoneticText, phoneticStyle)
+                }
+            } else null
 
             // --- Fix: 修正尾部空格宽度丢失 ---
             var layoutWidth = layoutResult.size.width.toFloat()
@@ -207,8 +210,12 @@ fun measureSyllablesAndDetermineAnimation(
             }
             // -----------------------------
 
-            // Ensure width is at least phonetic width
-            val finalWidth = maxOf(layoutWidth, phoneticLayout?.size?.width?.toFloat() ?: 0f)
+            // Ensure width covers both glyph and ruby phonetic with subtle horizontal breathing space
+            // so adjacent Cantonese Jyutping / Japanese romaji never collide.
+            val phoneticBoxWidth = phoneticLayout?.let {
+                it.size.width.toFloat() + (spaceWidth * 0.55f).coerceAtLeast(6f)
+            } ?: 0f
+            val finalWidth = maxOf(layoutWidth, phoneticBoxWidth)
 
             // 新增：如果需要高级动画，预先测量每个字符
             val (charLayouts, charBounds) = if (useAwesomeAnimation) {
@@ -381,13 +388,15 @@ fun calculateStaticLineLayout(
 ): List<List<SyllableLayout>> {
     val layoutsByWord = mutableMapOf<Int, MutableList<SyllableLayout>>()
 
-    val hasPhoneticInBlock = wrappedLines.any { wl -> wl.syllables.any { it.phoneticLayoutResult != null } }
+    val hasPhoneticInBlock = phoneticHeight > 0f &&
+        wrappedLines.any { wl -> wl.syllables.any { it.phoneticLayoutResult != null } }
+    val rubyBandHeight = if (hasPhoneticInBlock) phoneticHeight * 0.96f else 0f
 
     val positionedLines = wrappedLines.mapIndexed { lineIndex, wrappedLine ->
         val maxBaselineInLine = wrappedLine.syllables.maxOfOrNull { it.firstBaseline } ?: 0f
-        
-        val rowHeight = lineHeight + if (hasPhoneticInBlock) (phoneticHeight * 0.7f) else 0f
-        val rowTopY = lineIndex * rowHeight + if (hasPhoneticInBlock) (phoneticHeight * 0.7f) else 0f
+
+        val rowHeight = lineHeight + rubyBandHeight
+        val rowTopY = lineIndex * rowHeight + rubyBandHeight
 
         // 核心逻辑：如果是右对齐，起始点 = 画布宽 - 行宽。否则为 0。
         val startX = if (isLineRightAligned) {

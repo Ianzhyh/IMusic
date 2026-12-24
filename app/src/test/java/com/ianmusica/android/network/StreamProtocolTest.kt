@@ -1,6 +1,7 @@
 package com.ianmusica.android.network
 
 import com.ianmusica.android.data.AppPreferences
+import com.ianmusica.android.domain.AudioQuality
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
@@ -8,6 +9,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -47,7 +49,7 @@ class StreamProtocolTest {
         every { mockAppPreferences.audioQualityStateFlow } returns MutableStateFlow("lossless")
         every { mockJsonParser.extractUin() } returns "123456"
         every { mockJsonParser.extractAuthst() } returns "fake_authst"
-        coEvery { mockLinkResolver.resolve(any(), any()) } returns null
+        coEvery { mockLinkResolver.resolveWithHints(any(), any(), any(), any(), any(), any(), any()) } returns null
 
         streamProtocol = StreamProtocol(
             mockTransport,
@@ -127,7 +129,7 @@ class StreamProtocolTest {
                 req0 = MusicuReqResponse(
                     code = 0,
                     data = VkeyData(
-                        sip = listOf("https://dl.stream.example.com/"),
+                        sip = listOf("https://dl.stream.qqmusic.qq.com/"),
                         midurlinfo = listOf(
                             MidUrlInfo(songmid = "song1", purl = "F000mm1.flac", vkey = "vkey123")
                         )
@@ -136,29 +138,29 @@ class StreamProtocolTest {
             )
 
         val result = streamProtocol.getStreamUrl("song1")
-        assertEquals("https://dl.stream.example.com/F000mm1.flac", result.url)
+        assertEquals("https://dl.stream.qqmusic.qq.com/F000mm1.flac", result.url)
         assertEquals(com.ianmusica.android.domain.AudioQuality.LOSSLESS, result.quality)
     }
 
     @Test
     fun `未登录时解析接口优先于官方 vkey`() = runBlocking {
         every { mockJsonParser.isLoggedIn() } returns false
-        coEvery { mockLinkResolver.resolve("song1", any()) } returns StreamResult(
-            "https://third.example.com/F000mm1.flac",
+        coEvery { mockLinkResolver.resolveWithHints("song1", any(), any(), any(), any()) } returns StreamResult(
+            "https://ws.stream.qqmusic.qq.com/F000mm1.flac",
             com.ianmusica.android.domain.AudioQuality.LOSSLESS,
         )
 
         val result = streamProtocol.getStreamUrl("song1")
 
-        assertEquals("https://third.example.com/F000mm1.flac", result.url)
+        assertEquals("https://ws.stream.qqmusic.qq.com/F000mm1.flac", result.url)
         io.mockk.coVerify(exactly = 0) { mockApiService.getPlaySingleSong(any()) }
     }
 
     @Test
     fun `已登录时官方地址优先于解析接口`() = runBlocking {
         every { mockJsonParser.isLoggedIn() } returns true
-        coEvery { mockLinkResolver.resolve(any(), any()) } returns StreamResult(
-            "https://third.example.com/F000mm1.flac",
+        coEvery { mockLinkResolver.resolveWithHints(any(), any(), any(), any(), any()) } returns StreamResult(
+            "https://ws.stream.qqmusic.qq.com/F000mm1.flac",
             com.ianmusica.android.domain.AudioQuality.LOSSLESS,
         )
         coEvery { mockApiService.getPlaySingleSong(any()) } returns
@@ -179,7 +181,7 @@ class StreamProtocolTest {
                 req0 = MusicuReqResponse(
                     code = 0,
                     data = VkeyData(
-                        sip = listOf("https://dl.stream.example.com/"),
+                        sip = listOf("https://dl.stream.qqmusic.qq.com/"),
                         midurlinfo = listOf(
                             MidUrlInfo(songmid = "song1", purl = "F000mm1.flac", vkey = "vkey123")
                         )
@@ -189,15 +191,15 @@ class StreamProtocolTest {
 
         val result = streamProtocol.getStreamUrl("song1")
 
-        assertEquals("https://dl.stream.example.com/F000mm1.flac", result.url)
-        io.mockk.coVerify(exactly = 0) { mockLinkResolver.resolve(any(), any()) }
+        assertEquals("https://dl.stream.qqmusic.qq.com/F000mm1.flac", result.url)
+        io.mockk.coVerify(exactly = 0) { mockLinkResolver.resolveWithHints(any(), any(), any(), any(), any()) }
     }
 
     @Test
     fun `已登录但官方无地址时走解析兜底`() = runBlocking {
         every { mockJsonParser.isLoggedIn() } returns true
-        coEvery { mockLinkResolver.resolve("song1", any()) } returns StreamResult(
-            "https://third.example.com/F000mm1.flac",
+        coEvery { mockLinkResolver.resolveWithHints("song1", any(), any(), any(), any()) } returns StreamResult(
+            "https://ws.stream.qqmusic.qq.com/F000mm1.flac",
             com.ianmusica.android.domain.AudioQuality.LOSSLESS,
         )
         coEvery { mockApiService.getPlaySingleSong(any()) } returns
@@ -218,7 +220,7 @@ class StreamProtocolTest {
                 req0 = MusicuReqResponse(
                     code = 0,
                     data = VkeyData(
-                        sip = listOf("https://dl.stream.example.com/"),
+                        sip = listOf("https://dl.stream.qqmusic.qq.com/"),
                         midurlinfo = listOf(MidUrlInfo(songmid = "song1", purl = "", vkey = ""))
                     )
                 )
@@ -226,13 +228,13 @@ class StreamProtocolTest {
 
         val result = streamProtocol.getStreamUrl("song1")
 
-        assertEquals("https://third.example.com/F000mm1.flac", result.url)
+        assertEquals("https://ws.stream.qqmusic.qq.com/F000mm1.flac", result.url)
     }
 
     @Test
     fun `未登录且解析失败时回落官方 vkey`() = runBlocking {
         every { mockJsonParser.isLoggedIn() } returns false
-        coEvery { mockLinkResolver.resolve(any(), any()) } returns null
+        coEvery { mockLinkResolver.resolveWithHints(any(), any(), any(), any(), any(), any(), any()) } returns null
         coEvery { mockApiService.getPlaySingleSong(any()) } returns
             PlaySingleSongResponse(
                 code = 0,
@@ -251,7 +253,7 @@ class StreamProtocolTest {
                 req0 = MusicuReqResponse(
                     code = 0,
                     data = VkeyData(
-                        sip = listOf("https://dl.stream.example.com/"),
+                        sip = listOf("https://dl.stream.qqmusic.qq.com/"),
                         midurlinfo = listOf(
                             MidUrlInfo(songmid = "song1", purl = "F000mm1.flac", vkey = "vkey123")
                         )
@@ -261,22 +263,227 @@ class StreamProtocolTest {
 
         val result = streamProtocol.getStreamUrl("song1")
 
-        assertEquals("https://dl.stream.example.com/F000mm1.flac", result.url)
+        assertEquals("https://dl.stream.qqmusic.qq.com/F000mm1.flac", result.url)
     }
 
     @Test
     fun `已登录但确认非 VIP 时优先直走第三方解析避免多轮官方空跑`() = runBlocking {
         every { mockJsonParser.isLoggedIn() } returns true
         streamProtocol.isAccountVipHint = false
-        coEvery { mockLinkResolver.resolve("song1", any()) } returns StreamResult(
-            "https://third.example.com/F000mm1.flac",
+        coEvery { mockLinkResolver.resolveWithHints("song1", any(), any(), any(), any()) } returns StreamResult(
+            "https://ws.stream.qqmusic.qq.com/F005mm1.flac",
             com.ianmusica.android.domain.AudioQuality.LOSSLESS,
         )
 
         val result = streamProtocol.getStreamUrl("song1")
 
-        assertEquals("https://third.example.com/F000mm1.flac", result.url)
+        assertEquals("https://ws.stream.qqmusic.qq.com/F005mm1.flac", result.url)
         io.mockk.coVerify(exactly = 0) { mockApiService.getPlaySingleSong(any()) }
         io.mockk.coVerify(exactly = 0) { mockApiService.getVKey(any(), any()) }
+    }
+
+    @Test
+    fun `游客官方仍出有效完整流时立即采用，不被第三方的短试听干扰`() = runBlocking {
+        every { mockJsonParser.isLoggedIn() } returns false
+        coEvery { mockLinkResolver.resolveWithHints(any(), any(), any(), any(), any()) } returns StreamResult(
+            url = null, quality = AudioQuality.LOSSLESS, trialRejected = true, source = StreamSource.NONE,
+        )
+        coEvery { mockApiService.getPlaySingleSong(any()) } returns PlaySingleSongResponse(
+            code = 0,
+            data = listOf(PlaySingleSongData(id = 100, mid = "song1", type = 0, file = PlaySingleSongFile(mediaMid = "mm1"))),
+        )
+        coEvery { mockApiService.getVKey(any(), any()) } returns MusicuResponse(
+            code = 0,
+            req0 = MusicuReqResponse(code = 0, data = VkeyData(
+                sip = listOf("https://dl.stream.qqmusic.qq.com/"),
+                midurlinfo = listOf(MidUrlInfo(songmid = "song1", purl = "F000mm1.flac", vkey = "vkey123")),
+            )),
+        )
+
+        val result = streamProtocol.getStreamUrl("song1")
+
+        assertEquals("https://dl.stream.qqmusic.qq.com/F000mm1.flac", result.url)
+        assertEquals(AudioQuality.LOSSLESS, result.quality)
+        assertFalse(result.trialRejected)
+        assertEquals(StreamSource.OFFICIAL, result.source)
+    }
+
+    @Test
+    fun `游客官方只出试听标记或试听文件时拒绝，不把短片段当整曲返回`() = runBlocking {
+        every { mockJsonParser.isLoggedIn() } returns false
+        coEvery { mockApiService.getPlaySingleSong(any()) } returns PlaySingleSongResponse(
+            code = 0,
+            data = listOf(PlaySingleSongData(id = 100, mid = "song1", type = 0, file = PlaySingleSongFile(mediaMid = "mm1"))),
+        )
+        coEvery { mockApiService.getVKey(any(), any()) } returns MusicuResponse(
+            code = 0,
+            req0 = MusicuReqResponse(code = 0, data = VkeyData(
+                sip = listOf("https://dl.stream.qqmusic.qq.com/"),
+                midurlinfo = listOf(
+                    MidUrlInfo(songmid = "song1", purl = "O802mm1.ogg", vkey = "trial"),
+                    MidUrlInfo(songmid = "song1", purl = "RS0200mm1.flac", vkey = "trial"),
+                    MidUrlInfo(songmid = "song1", purl = "M800mm1.mp3", vkey = "trial", isTrial = true),
+                ),
+            )),
+        )
+
+        val result = streamProtocol.getStreamUrl("song1", maxQualityOverride = AudioQuality.VERY_HIGH)
+
+        assertNull(result.url)
+        assertTrue(result.trialRejected)
+    }
+
+    @Test
+    fun `游客本地官方取链仍优先尝试用户默认档，不因新增后备而降级偏好`() = runBlocking {
+        every { mockJsonParser.isLoggedIn() } returns false
+        coEvery { mockApiService.getPlaySingleSong(any()) } returns PlaySingleSongResponse(
+            code = 0,
+            data = listOf(PlaySingleSongData(id = 100, mid = "song1", type = 0, file = PlaySingleSongFile(mediaMid = "mm1", sizeFlac = 20_000_000))),
+        )
+        coEvery { mockApiService.getVKey(any(), any()) } returns MusicuResponse(
+            code = 0,
+            req0 = MusicuReqResponse(code = 0, data = VkeyData(
+                sip = listOf("https://dl.stream.qqmusic.qq.com/"),
+                midurlinfo = listOf(MidUrlInfo(songmid = "song1", purl = "F000mm1.flac", vkey = "vkey123")),
+            )),
+        )
+
+        val result = streamProtocol.getStreamUrl("song1", maxQualityOverride = AudioQuality.LOSSLESS)
+
+        assertEquals(AudioQuality.LOSSLESS, result.quality)
+        assertEquals("https://dl.stream.qqmusic.qq.com/F000mm1.flac", result.url)
+    }
+
+    @Test
+    fun `自动模式AAC首选命中后不调用主源解析或官方接口`() = runBlocking {
+        every { mockJsonParser.isLoggedIn() } returns false
+        every { mockAppPreferences.audioQualityStateFlow } returns MutableStateFlow("auto")
+        every { mockJsonParser.expectedDurationMsFor("song1") } returns 303_000L
+        coEvery { mockLinkResolver.resolveAuto("song1", any(), any(), 303_000L) } returns StreamResult(
+            "https://isure6.stream.qqmusic.qq.com/C600mm1.m4a?vkey=aac", AudioQuality.STANDARD,
+            source = com.ianmusica.android.network.StreamSource.XUNHUI,
+        )
+        val result = streamProtocol.getStreamUrl("song1")
+        assertEquals("https://isure6.stream.qqmusic.qq.com/C600mm1.m4a?vkey=aac", result.url)
+        assertEquals(AudioQuality.STANDARD, result.quality)
+        assertEquals(com.ianmusica.android.network.StreamSource.XUNHUI, result.source)
+        assertFalse(result.trialRejected)
+        io.mockk.coVerify(exactly = 1) { mockLinkResolver.resolveAuto("song1", null, any(), 303_000L) }
+        io.mockk.coVerify(exactly = 0) { mockLinkResolver.resolveWithHints(any(), any(), any(), any(), any()) }
+        io.mockk.coVerify(exactly = 0) { mockLinkResolver.resolveWithHints(any(), any(), any(), any(), any(), any(), any()) }
+        io.mockk.coVerify(exactly = 0) { mockLinkResolver.resolve(any(), any()) }
+        io.mockk.coVerify(exactly = 0) { mockApiService.getPlaySingleSong(any()) }
+        io.mockk.coVerify(exactly = 0) { mockApiService.getVKey(any(), any()) }
+    }
+
+    @Test
+    fun `自动模式游客首选AAC失败后可回退主源高音质，不被旧官方优先路径吞掉`() = runBlocking {
+        every { mockJsonParser.isLoggedIn() } returns false
+        every { mockAppPreferences.audioQualityStateFlow } returns MutableStateFlow("auto")
+        every { mockJsonParser.expectedDurationMsFor("song1") } returns 303_000L
+        coEvery { mockLinkResolver.resolveAuto("song1", any(), any(), 303_000L) } returns StreamResult(
+            "https://ws.stream.qqmusic.qq.com/M800mm1.mp3?vkey=hq", AudioQuality.VERY_HIGH,
+            source = com.ianmusica.android.network.StreamSource.VKEYS,
+        )
+        val result = streamProtocol.getStreamUrl("song1")
+        assertEquals(AudioQuality.VERY_HIGH, result.quality)
+        assertEquals(com.ianmusica.android.network.StreamSource.VKEYS, result.source)
+        io.mockk.coVerify(exactly = 1) { mockLinkResolver.resolveAuto("song1", null, any(), 303_000L) }
+        io.mockk.coVerify(exactly = 0) { mockLinkResolver.resolveWithHints(any(), any(), any(), any(), any()) }
+        io.mockk.coVerify(exactly = 0) { mockLinkResolver.resolveWithHints(any(), any(), any(), any(), any(), any(), any()) }
+        io.mockk.coVerify(exactly = 0) { mockApiService.getPlaySingleSong(any()) }
+    }
+
+    @Test
+    fun `自动模式登录用户也先走AAC首选，成功不调用官方或普通第三方解析`() = runBlocking {
+        every { mockJsonParser.isLoggedIn() } returns true
+        streamProtocol.isAccountVipHint = true
+        every { mockAppPreferences.audioQualityStateFlow } returns MutableStateFlow("auto")
+        every { mockJsonParser.expectedDurationMsFor("song1") } returns 303_000L
+        coEvery { mockLinkResolver.resolveAuto("song1", any(), any(), 303_000L) } returns StreamResult(
+            "https://isure6.stream.qqmusic.qq.com/C600mm1.m4a?vkey=aac", AudioQuality.STANDARD,
+            source = com.ianmusica.android.network.StreamSource.XUNHUI,
+        )
+        val result = streamProtocol.getStreamUrl("song1")
+        assertEquals(AudioQuality.STANDARD, result.quality)
+        assertEquals(com.ianmusica.android.network.StreamSource.XUNHUI, result.source)
+        io.mockk.coVerify(exactly = 1) { mockLinkResolver.resolveAuto("song1", null, any(), 303_000L) }
+        io.mockk.coVerify(exactly = 0) { mockLinkResolver.resolveWithHints(any(), any(), any(), any(), any()) }
+        io.mockk.coVerify(exactly = 0) { mockLinkResolver.resolveWithHints(any(), any(), any(), any(), any(), any(), any()) }
+        io.mockk.coVerify(exactly = 0) { mockLinkResolver.resolve(any(), any()) }
+        io.mockk.coVerify(exactly = 0) { mockApiService.getPlaySingleSong(any()) }
+        io.mockk.coVerify(exactly = 0) { mockApiService.getVKey(any(), any()) }
+    }
+
+    @Test
+    fun `自动模式AAC和回退主源都无整曲时仍可回落官方本地链`() = runBlocking {
+        every { mockJsonParser.isLoggedIn() } returns false
+        every { mockAppPreferences.audioQualityStateFlow } returns MutableStateFlow("auto")
+        every { mockJsonParser.expectedDurationMsFor("song1") } returns 99_000L
+        coEvery { mockLinkResolver.resolveAuto("song1", any(), any(), 99_000L) } returns null
+        coEvery { mockApiService.getPlaySingleSong(any()) } returns PlaySingleSongResponse(
+            code = 0,
+            data = listOf(PlaySingleSongData(id = 100, mid = "song1", type = 0, file = PlaySingleSongFile(mediaMid = "mm1"))),
+        )
+        coEvery { mockApiService.getVKey(any(), any()) } returns MusicuResponse(
+            code = 0,
+            req0 = MusicuReqResponse(code = 0, data = VkeyData(
+                sip = listOf("https://dl.stream.qqmusic.qq.com/"),
+                midurlinfo = listOf(MidUrlInfo(songmid = "song1", purl = "F000mm1.flac", vkey = "vkey123")),
+            )),
+        )
+        val result = streamProtocol.getStreamUrl("song1")
+        assertEquals("https://dl.stream.qqmusic.qq.com/F000mm1.flac", result.url)
+        assertEquals(AudioQuality.LOSSLESS, result.quality)
+        io.mockk.coVerify(exactly = 1) { mockLinkResolver.resolveAuto("song1", null, any(), 99_000L) }
+        io.mockk.coVerify(exactly = 0) { mockLinkResolver.resolveWithHints(any(), any(), any(), any(), any()) }
+        io.mockk.coVerify(exactly = 0) { mockLinkResolver.resolveWithHints(any(), any(), any(), any(), any(), any(), any()) }
+        io.mockk.coVerify(exactly = 1) { mockApiService.getVKey(any(), any()) }
+    }
+
+    @Test
+    fun `手动指定320k不受自动AAC优先影响，仍先请求解析接口的目标档而非AAC`() = runBlocking {
+        every { mockJsonParser.isLoggedIn() } returns false
+        every { mockAppPreferences.audioQualityStateFlow } returns MutableStateFlow("very_high")
+        coEvery { mockLinkResolver.resolveWithHints("song1", AudioQuality.VERY_HIGH, any(), any(), any(), any(), any()) } returns StreamResult(
+            "https://ws.stream.qqmusic.qq.com/M800mm1.mp3?vkey=hq", AudioQuality.VERY_HIGH,
+            source = com.ianmusica.android.network.StreamSource.VKEYS,
+        )
+        val result = streamProtocol.getStreamUrl("song1")
+        assertEquals(AudioQuality.VERY_HIGH, result.quality)
+        assertEquals("https://ws.stream.qqmusic.qq.com/M800mm1.mp3?vkey=hq", result.url)
+        io.mockk.coVerify(exactly = 1) { mockLinkResolver.resolveWithHints("song1", AudioQuality.VERY_HIGH, any(), any(), any(), any(), any()) }
+        io.mockk.coVerify(exactly = 0) { mockLinkResolver.resolveAuto(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `手动换音质不会把AAC或较低档当成所选无损成功交付`() = runBlocking {
+        every { mockJsonParser.isLoggedIn() } returns false
+        every { mockAppPreferences.audioQualityStateFlow } returns MutableStateFlow("lossless")
+        coEvery {
+            mockLinkResolver.resolveWithHints("song1", AudioQuality.LOSSLESS, any(), any(), any(), any(), any())
+        } returns StreamResult(
+            "https://isure6.stream.qqmusic.qq.com/C600mm1.m4a?vkey=aac", AudioQuality.STANDARD,
+            source = com.ianmusica.android.network.StreamSource.XUNHUI,
+        )
+        val result = streamProtocol.getStreamUrl("song1", maxQualityOverride = AudioQuality.LOSSLESS)
+        assertNull("错档链接不能交给播放器冒充无损", result.url)
+        assertTrue(result.exhaustedFallback)
+        assertEquals(AudioQuality.LOSSLESS, result.quality)
+        io.mockk.coVerify(exactly = 1) { mockLinkResolver.resolveWithHints("song1", AudioQuality.LOSSLESS, any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `自动模式传递媒体校验得到的真实时长供进度条使用`() = runBlocking {
+        every { mockJsonParser.isLoggedIn() } returns false
+        every { mockAppPreferences.audioQualityStateFlow } returns MutableStateFlow("auto")
+        every { mockJsonParser.expectedDurationMsFor("song1") } returns 303_000L
+        coEvery { mockLinkResolver.resolveAuto("song1", any(), any(), 303_000L) } returns StreamResult(
+            "https://isure6.stream.qqmusic.qq.com/C600mm1.m4a?vkey=aac", AudioQuality.STANDARD,
+            source = com.ianmusica.android.network.StreamSource.XUNHUI, durationMs = 302_500L,
+        )
+        val result = streamProtocol.getStreamUrl("song1")
+        assertEquals(302_500L, result.durationMs)
+        assertEquals(AudioQuality.STANDARD, result.quality)
     }
 }

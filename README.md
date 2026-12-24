@@ -8,12 +8,12 @@
 
 液态玻璃界面 · 逐像素歌词 · 120fps 悬浮歌词 · 动态封面
 
-[![Version](https://img.shields.io/badge/release-v1.0.5-success)](https://gitee.com/Ianzhyh/IMusic/releases/tag/v1.0.5)
+[![Version](https://img.shields.io/badge/release-v1.0.7-success)](https://gitee.com/Ianzhyh/IMusic/releases/tag/v1.0.7)
 [![Min SDK](https://img.shields.io/badge/Android-12%2B%20(API%2031)-3DDC84?logo=android&logoColor=white)](#系统要求)
 [![License](https://img.shields.io/badge/license-GPL--3.0-orange)](LICENSE)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.4.21-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![Compose](https://img.shields.io/badge/Jetpack%20Compose-Material3-4285F4?logo=jetpackcompose&logoColor=white)](https://developer.android.com/jetpack/compose)
-[![Tests](https://img.shields.io/badge/tests-800%20passing-brightgreen)](#参与贡献)
+[![Tests](https://img.shields.io/badge/tests-1024%20passing-brightgreen)](#参与贡献)
 
 [下载](#下载) · [功能](#功能特性) · [截图](#界面预览) · [构建](#从源码构建) · [常见问题](#常见问题)
 
@@ -168,7 +168,7 @@ IMUSIC_QQ_DES_KEY=your_key
 ### 发版
 
 ```powershell
-.\scripts\release.ps1 -Version 1.0.6 -VersionCode 7
+.\scripts\release.ps1 -Version 1.0.7 -VersionCode 8
 ```
 
 脚本会自动建 tag、推送双远端、创建 GitHub 与 Gitee Release、上传 APK 并校验直链。需要 `GITEE_TOKEN` 环境变量与已登录的 `gh`。
@@ -239,7 +239,7 @@ app/src/main/java/com/ianmusica/android/
 ./gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain
 ```
 
-当前单元测试 **800 个，全部通过**。新增功能请同步补充测试与 `values-en/strings.xml` 英文文案。
+当前单元测试 **1024 个，全部通过**。新增功能请同步补充测试与 `values-en/strings.xml` 英文文案。
 
 ---
 

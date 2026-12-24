@@ -294,7 +294,9 @@ class UserExperienceFixesTest {
         assertEquals(listOf(11, 10, 8, 6, 4), resolver.vkeysQualityWaterfall(AudioQuality.HIRES))
         assertEquals(listOf(10, 8, 6, 4), resolver.vkeysQualityWaterfall(AudioQuality.LOSSLESS))
         assertEquals(listOf(8, 6, 4), resolver.vkeysQualityWaterfall(AudioQuality.VERY_HIGH))
-        assertEquals(listOf(6, 4), resolver.vkeysQualityWaterfall(AudioQuality.HIGH))
+        assertEquals(listOf(6, 8, 4), resolver.vkeysQualityWaterfall(AudioQuality.HIGH))
+        assertEquals(listOf(4, 6, 8), resolver.vkeysQualityWaterfall(AudioQuality.STANDARD))
+        assertEquals(listOf(4, 8), resolver.vkeysQualityWaterfall(AudioQuality.LOW))
         // 加密档第三方无法解密，直接走无损链条
         assertEquals(listOf(10, 8, 6, 4), resolver.vkeysQualityWaterfall(AudioQuality.VINYL))
     }

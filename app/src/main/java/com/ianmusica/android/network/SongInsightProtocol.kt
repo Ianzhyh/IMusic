@@ -2,6 +2,7 @@ package com.ianmusica.android.network
 
 import android.util.Log
 import com.ianmusica.android.domain.LocalTrackIds
+import com.ianmusica.android.domain.MvPreview
 import com.ianmusica.android.domain.PlaylistPreview
 import com.ianmusica.android.domain.ProducerCredit
 import com.ianmusica.android.domain.Song
@@ -62,6 +63,11 @@ class SongInsightProtocol @Inject constructor(
                 put("favNum", module("music.musicasset.SongFavRead", "GetSongFansNumberById") {
                     put("v_songId", JSONArray().put(songId))
                 })
+                put("relatedMv", module("MvService.MvInfoProServer", "GetSongRelatedMv") {
+                    put("songid", songId.toString())
+                    put("songtype", 1)
+                    put("lastmvid", 0)
+                })
             }
             val root = transport.postSignedMusicu(payload)
             if (Log.isLoggable(TAG, Log.DEBUG)) {
@@ -90,6 +96,7 @@ class SongInsightProtocol @Inject constructor(
                 similar = parseSimilar(root.optJSONObject("similar")?.optJSONObject("data")),
                 otherVersions = parseOtherVersions(root.optJSONObject("otherVersion")?.optJSONObject("data")),
                 relatedPlaylists = parseRelatedPlaylists(root.optJSONObject("related")?.optJSONObject("data")),
+                relatedMvs = parseRelatedMvs(root.optJSONObject("relatedMv")?.optJSONObject("data")),
             )
         } catch (e: CancellationException) {
             throw e
@@ -219,5 +226,55 @@ class SongInsightProtocol @Inject constructor(
             }
         }
         return result.distinctBy { it.id }
+    }
+
+    /** 解析 `MvService.MvInfoProServer.GetSongRelatedMv` 返回的歌曲关联 MV 列表。 */
+    internal fun parseRelatedMvs(data: JSONObject?): List<MvPreview> {
+        if (data == null) return emptyList()
+        val array = data.optJSONArray("list")
+            ?: data.optJSONArray("mv_list")
+            ?: data.optJSONArray("vecMv")
+            ?: return emptyList()
+        val out = ArrayList<MvPreview>(array.length())
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            val vid = item.optString("vid", "").ifBlank { item.optString("v_id", "") }.trim()
+            val title = item.optString("title", "")
+                .ifBlank { item.optString("name", "") }
+                .ifBlank { item.optString("mvname", "") }
+                .trim()
+            if (vid.isEmpty() || title.isEmpty()) continue
+            val singers = item.optJSONArray("singers") ?: item.optJSONArray("singer")
+            val artist = buildString {
+                if (singers != null) {
+                    for (j in 0 until singers.length()) {
+                        val name = singers.optJSONObject(j)?.optString("name", "").orEmpty().trim()
+                        if (name.isNotEmpty()) {
+                            if (isNotEmpty()) append(" / ")
+                            append(name)
+                        }
+                    }
+                }
+            }.ifBlank { item.optString("singer_name", "").ifBlank { item.optString("singername", "") }.trim() }
+            val rawCover = item.optString("picurl", "")
+                .ifBlank { item.optString("cover_pic", "") }
+                .ifBlank { item.optString("pic", "") }
+                .trim()
+            val coverUrl = if (rawCover.startsWith("http://")) {
+                "https://" + rawCover.removePrefix("http://")
+            } else {
+                rawCover
+            }
+            out += MvPreview(
+                vid = vid,
+                title = title,
+                artist = artist,
+                coverUrl = coverUrl,
+                durationSeconds = item.optInt("duration", 0).takeIf { it > 0 } ?: item.optInt("interval", 0),
+                playCount = item.optLong("playcnt", 0L).takeIf { it > 0L } ?: item.optLong("play_count", 0L),
+                publishDate = item.optString("pubdate", "").ifBlank { item.optString("publish_date", "") }.trim(),
+            )
+        }
+        return out.distinctBy { it.vid }
     }
 }

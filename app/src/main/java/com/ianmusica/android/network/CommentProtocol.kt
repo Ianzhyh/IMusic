@@ -2,6 +2,7 @@ package com.ianmusica.android.network
 
 import android.util.Log
 import com.ianmusica.android.domain.Comment
+import com.ianmusica.android.domain.CommentBizType
 import com.ianmusica.android.domain.CommentPage
 import com.ianmusica.android.domain.CommentRepository
 import com.ianmusica.android.domain.CommentSortType
@@ -63,27 +64,35 @@ class CommentProtocol @Inject constructor(
         num: Int,
         sortType: CommentSortType,
         cursor: String,
+        bizType: CommentBizType,
     ): CommentPage = withContext(Dispatchers.IO) {
         if (songmid.isEmpty()) return@withContext CommentPage(emptyList(), 0)
         try {
-            val numericId = resolveNumericSongId(songmid)
+            val numericId = resolveNumericBizId(songmid, bizType)
             if (numericId == null) {
-                Log.w(TAG, "无法获取歌曲数字 ID: $songmid")
+                Log.w(TAG, "无法获取评论数字 ID: $songmid (bizType=$bizType)")
                 return@withContext CommentPage(emptyList(), 0)
             }
             val safeNum = num.coerceIn(1, MAX_PAGE_SIZE)
             val safePage = page.coerceAtLeast(1)
+            val effectiveSort = if (bizType != CommentBizType.SONG && sortType == CommentSortType.MOMENTS) {
+                CommentSortType.RECOMMEND
+            } else {
+                sortType
+            }
 
             // 推荐排序特殊处理：QQ Web GetRecCommentList 实测仅提供首屏精选 20 条，第 2 页会原地重复返回；
             // 因此第 1 页取真实 GetRecCommentList，第 2 页起自动无缝衔接 GetHotCommentList → GetNewCommentList，
             // 让「推荐」既保留官方精选首屏，又能像最热/最新一样无限翻页加载全部评论。
-            if (sortType == CommentSortType.RECOMMEND) {
-                val recPage = fetchRecommendWithContinuation(numericId, safePage, safeNum, cursor)
+            if (effectiveSort == CommentSortType.MOMENTS) {
+                return@withContext fetchMomentComments(numericId, safeNum, cursor)
+            } else if (effectiveSort == CommentSortType.RECOMMEND) {
+                val recPage = fetchRecommendWithContinuation(numericId, safePage, safeNum, cursor, bizType)
                 if (recPage.comments.isNotEmpty() || recPage.total > 0) {
                     return@withContext recPage
                 }
             } else {
-                val musicuPage = fetchMusicuComments(numericId, safePage, safeNum, sortType, cursor)
+                val musicuPage = fetchMusicuComments(numericId, safePage, safeNum, effectiveSort, cursor, bizType)
                 if (musicuPage.comments.isNotEmpty() || musicuPage.total > 0) {
                     return@withContext musicuPage
                 }
@@ -94,14 +103,14 @@ class CommentProtocol @Inject constructor(
             // 最终兜底：旧版 H5 接口（短超时避免 c.y.qq.com 阻塞）
             val h5PageSize = safeNum.coerceIn(1, MAX_H5_PAGE_SIZE)
             val url = "https://c.y.qq.com/base/fcgi-bin/fcg_global_comment_h5.fcg" +
-                "?biztype=1&topid=$numericId&cmd=8&pagenum=$safePage&pagesize=$h5PageSize&reqtype=2"
+                "?biztype=${bizType.value}&topid=$numericId&cmd=8&pagenum=$safePage&pagesize=$h5PageSize&reqtype=2"
             val raw = getFast(url)
             if (raw.isNotBlank()) CommentJson.parseComments(JSONObject(raw))
             else CommentPage(emptyList(), 0)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "getComments 失败: $songmid ($sortType)", e)
+            Log.e(TAG, "getComments 失败: $songmid ($sortType, $bizType)", e)
             CommentPage(emptyList(), 0)
         }
     }
@@ -111,15 +120,16 @@ class CommentProtocol @Inject constructor(
         safePage: Int,
         safeNum: Int,
         cursor: String,
+        bizType: CommentBizType,
     ): CommentPage {
         if (safePage == 1) {
-            val firstRec = fetchMusicuComments(numericId, 1, safeNum, CommentSortType.RECOMMEND, "")
+            val firstRec = fetchMusicuComments(numericId, 1, safeNum, CommentSortType.RECOMMEND, "", bizType)
             if (firstRec.comments.isNotEmpty()) {
                 return firstRec.copy(
                     nextCursor = if (firstRec.nextCursor.isNotEmpty()) "$CURSOR_REC_PREFIX${firstRec.nextCursor}" else "${CURSOR_REC_PREFIX}",
                 )
             }
-            val fallbackHot = fetchMusicuComments(numericId, 1, safeNum, CommentSortType.HOT, "")
+            val fallbackHot = fetchMusicuComments(numericId, 1, safeNum, CommentSortType.HOT, "", bizType)
             if (fallbackHot.comments.isNotEmpty() || fallbackHot.total > 0) {
                 return fallbackHot.copy(
                     nextCursor = encodeContinuationCursor(CURSOR_HOT_PREFIX, 2, fallbackHot.nextCursor),
@@ -132,7 +142,7 @@ class CommentProtocol @Inject constructor(
         return when {
             cursor.startsWith(CURSOR_NEW_PREFIX) -> {
                 val (newPageNum, newSeq) = decodeContinuationCursor(cursor, CURSOR_NEW_PREFIX, safePage)
-                val next = fetchMusicuComments(numericId, newPageNum, safeNum, CommentSortType.LATEST, newSeq)
+                val next = fetchMusicuComments(numericId, newPageNum, safeNum, CommentSortType.LATEST, newSeq, bizType)
                 next.copy(
                     nextCursor = encodeContinuationCursor(CURSOR_NEW_PREFIX, newPageNum + 1, next.nextCursor),
                 )
@@ -140,14 +150,14 @@ class CommentProtocol @Inject constructor(
 
             cursor.startsWith(CURSOR_HOT_PREFIX) -> {
                 val (hotPageNum, hotSeq) = decodeContinuationCursor(cursor, CURSOR_HOT_PREFIX, safePage)
-                val nextHot = fetchMusicuComments(numericId, hotPageNum, safeNum, CommentSortType.HOT, hotSeq)
+                val nextHot = fetchMusicuComments(numericId, hotPageNum, safeNum, CommentSortType.HOT, hotSeq, bizType)
                 if (nextHot.comments.isNotEmpty()) {
                     nextHot.copy(
                         nextCursor = encodeContinuationCursor(CURSOR_HOT_PREFIX, hotPageNum + 1, nextHot.nextCursor),
                     )
                 } else {
                     // 热评翻完后自动切入最新评论，确保拿到全部评论
-                    val nextNew = fetchMusicuComments(numericId, 1, safeNum, CommentSortType.LATEST, "")
+                    val nextNew = fetchMusicuComments(numericId, 1, safeNum, CommentSortType.LATEST, "", bizType)
                     nextNew.copy(
                         nextCursor = encodeContinuationCursor(CURSOR_NEW_PREFIX, 2, nextNew.nextCursor),
                     )
@@ -157,19 +167,19 @@ class CommentProtocol @Inject constructor(
             else -> {
                 val recSeq = cursor.removePrefix(CURSOR_REC_PREFIX)
                 // 优先从 rec 首屏尾游标衔接热评第 2 页（实测 20 条中 19 条为全新高赞评论）
-                val hotFromRec = fetchMusicuComments(numericId, 2, safeNum, CommentSortType.HOT, recSeq)
+                val hotFromRec = fetchMusicuComments(numericId, 2, safeNum, CommentSortType.HOT, recSeq, bizType)
                 if (hotFromRec.comments.isNotEmpty()) {
                     hotFromRec.copy(
                         nextCursor = encodeContinuationCursor(CURSOR_HOT_PREFIX, 3, hotFromRec.nextCursor),
                     )
                 } else {
-                    val hotFresh = fetchMusicuComments(numericId, 1, safeNum, CommentSortType.HOT, "")
+                    val hotFresh = fetchMusicuComments(numericId, 1, safeNum, CommentSortType.HOT, "", bizType)
                     if (hotFresh.comments.isNotEmpty()) {
                         hotFresh.copy(
                             nextCursor = encodeContinuationCursor(CURSOR_HOT_PREFIX, 2, hotFresh.nextCursor),
                         )
                     } else {
-                        val newFresh = fetchMusicuComments(numericId, 1, safeNum, CommentSortType.LATEST, "")
+                        val newFresh = fetchMusicuComments(numericId, 1, safeNum, CommentSortType.LATEST, "", bizType)
                         newFresh.copy(
                             nextCursor = encodeContinuationCursor(CURSOR_NEW_PREFIX, 2, newFresh.nextCursor),
                         )
@@ -248,6 +258,7 @@ class CommentProtocol @Inject constructor(
         songmid: String,
         content: String,
         replyToCommentId: String,
+        bizType: CommentBizType,
     ): Result<Comment> = withContext(Dispatchers.IO) {
         if (!jsonParser.isLoggedIn()) {
             return@withContext Result.failure(IllegalStateException("请先登录 QQ 音乐账号后再发表评论"))
@@ -257,15 +268,15 @@ class CommentProtocol @Inject constructor(
             return@withContext Result.failure(IllegalArgumentException("评论内容不能为空"))
         }
         try {
-            val numericId = resolveNumericSongId(songmid)
-                ?: return@withContext Result.failure(IllegalStateException("未找到歌曲 ID"))
+            val numericId = resolveNumericBizId(songmid, bizType)
+                ?: return@withContext Result.failure(IllegalStateException("未找到评论目标 ID"))
             val payload = JSONObject().apply {
                 put("comm", jsonParser.buildWebSocialCommJson())
                 put("social", JSONObject().apply {
                     put("module", "music.globalComment.CommentWriteServer")
                     put("method", "AddComment")
                     put("param", JSONObject().apply {
-                        put("BizType", 1)
+                        put("BizType", bizType.value)
                         put("BizId", numericId)
                         put("Content", trimmed)
                         if (replyToCommentId.isNotBlank()) {
@@ -360,6 +371,7 @@ class CommentProtocol @Inject constructor(
         page: Int,
         num: Int,
         cursor: String,
+        bizType: CommentBizType,
     ): CommentPage = withContext(Dispatchers.IO) {
         if (parentCommentId.isBlank()) return@withContext CommentPage(emptyList(), 0)
         val safeNum = num.coerceIn(1, MAX_PAGE_SIZE)
@@ -391,9 +403,9 @@ class CommentProtocol @Inject constructor(
             if (safePage > 1) return@withContext CommentPage(emptyList(), 0, hasMore = false)
 
             // 兜底：旧版 H5 楼中楼接口
-            val numericId = resolveNumericSongId(songmid).orEmpty()
+            val numericId = resolveNumericBizId(songmid, bizType).orEmpty()
             val url = "https://c.y.qq.com/base/fcgi-bin/fcg_global_comment_h5.fcg" +
-                "?biztype=1&topid=$numericId&cmd=9&pagenum=$safePage&pagesize=${safeNum.coerceIn(1, MAX_H5_PAGE_SIZE)}" +
+                "?biztype=${bizType.value}&topid=$numericId&cmd=9&pagenum=$safePage&pagesize=${safeNum.coerceIn(1, MAX_H5_PAGE_SIZE)}" +
                 "&reqtype=2&commentid=$parentCommentId"
             val raw = getFast(url)
             if (raw.isNotBlank()) CommentJson.parseComments(JSONObject(raw))
@@ -411,6 +423,7 @@ class CommentProtocol @Inject constructor(
         parentCommentId: String,
         content: String,
         replyToNickname: String,
+        bizType: CommentBizType,
     ): Result<Comment> = withContext(Dispatchers.IO) {
         if (!jsonParser.isLoggedIn()) {
             return@withContext Result.failure(IllegalStateException("请先登录 QQ 音乐账号后再回复"))
@@ -426,6 +439,7 @@ class CommentProtocol @Inject constructor(
             songmid = songmid,
             content = trimmed,
             replyToCommentId = parentCommentId,
+            bizType = bizType,
         )
         posted.map { created ->
             created.copy(replyToNickname = replyToNickname, isSelf = true)
@@ -435,6 +449,7 @@ class CommentProtocol @Inject constructor(
     override suspend fun deleteComment(
         songmid: String,
         commentId: String,
+        bizType: CommentBizType,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         if (!jsonParser.isLoggedIn()) {
             return@withContext Result.failure(IllegalStateException("请先登录 QQ 音乐账号"))
@@ -443,15 +458,15 @@ class CommentProtocol @Inject constructor(
             return@withContext Result.failure(IllegalArgumentException("评论 ID 无效"))
         }
         try {
-            val numericId = resolveNumericSongId(songmid)
-                ?: return@withContext Result.failure(IllegalStateException("未找到歌曲 ID"))
+            val numericId = resolveNumericBizId(songmid, bizType)
+                ?: return@withContext Result.failure(IllegalStateException("未找到评论目标 ID"))
             val payload = JSONObject().apply {
                 put("comm", jsonParser.buildWebSocialCommJson())
                 put("social", JSONObject().apply {
                     put("module", "music.globalComment.CommentWriteServer")
                     put("method", "DelComment")
                     put("param", JSONObject().apply {
-                        put("BizType", 1)
+                        put("BizType", bizType.value)
                         put("BizId", numericId)
                         put("CmId", commentId)
                     })
@@ -498,21 +513,71 @@ class CommentProtocol @Inject constructor(
         }
     }
 
-    private suspend fun fetchMusicuComments(
+    private suspend fun fetchMomentComments(
+        numericId: String,
+        safeNum: Int,
+        cursor: String,
+    ): CommentPage {
+        val payload = JSONObject().apply {
+            put("comm", jsonParser.buildWebSocialCommJson())
+            put("moment", JSONObject().apply {
+                put("module", "music.globalComment.SongTsComment")
+                put("method", "GetSongTsCmList")
+                put("param", JSONObject().apply {
+                    put("LastPos", cursor)
+                    put("HashTagID", "")
+                    put("SeekTs", -1)
+                    put("Size", safeNum)
+                    put("BizType", 1)
+                    put("BizId", numericId)
+                })
+            })
+        }
+        val root = transport.postSignedMusicu(payload)
+        return CommentJson.parseMomentComments(root, "moment")
+    }
+
+    override suspend fun getCommentCount(songmid: String): String = withContext(Dispatchers.IO) {
+        if (songmid.isBlank() || com.ianmusica.android.domain.LocalTrackIds.isLocalTrackId(songmid)) {
+            return@withContext ""
+        }
+        try {
+            val numericId = resolveNumericSongId(songmid) ?: return@withContext ""
+            val payload = JSONObject().apply {
+                put("comm", jsonParser.buildCommJson(ct = 24, cv = 4747474))
+                put("cmCount", JSONObject().apply {
+                    put("module", "music.globalComment.CommentCountSrv")
+                    put("method", "GetCmCount")
+                    put("param", JSONObject().apply {
+                        put("request", JSONObject().apply {
+                            put("biz_id", numericId)
+                            put("biz_type", 1)
+                            put("biz_sub_type", 2)
+                        })
+                    })
+                })
+            }
+            val root = transport.postSignedMusicu(payload)
+            CommentJson.parseCommentCount(root, "cmCount")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.d(TAG, "getCommentCount 失败: $songmid: ${e.message}")
+            ""
+        }
+    }
+
+    internal fun buildMusicuCommentParam(
+        bizType: CommentBizType,
         numericId: String,
         page: Int,
         num: Int,
         sortType: CommentSortType,
         cursor: String,
-    ): CommentPage {
+    ): JSONObject {
         val pageIndex = (page - 1).coerceAtLeast(0)
-        val method = when (sortType) {
-            CommentSortType.RECOMMEND -> "GetRecCommentList"
-            CommentSortType.HOT -> "GetHotCommentList"
-            CommentSortType.LATEST -> "GetNewCommentList"
-        }
-        val param = JSONObject().apply {
-            put("BizType", 1)
+        return JSONObject().apply {
+            put("BizType", bizType.value)
             put("BizId", numericId)
             put("PicEnable", 1)
             put("PageSize", num)
@@ -533,8 +598,30 @@ class CommentProtocol @Inject constructor(
                     put("WithHot", 0)
                     put("SelfSee", 1)
                 }
+                CommentSortType.MOMENTS -> {
+                    put("Flag", 1)
+                    put("CmListUIVer", 1)
+                    put("AudioEnable", 1)
+                }
             }
         }
+    }
+
+    private suspend fun fetchMusicuComments(
+        numericId: String,
+        page: Int,
+        num: Int,
+        sortType: CommentSortType,
+        cursor: String,
+        bizType: CommentBizType = CommentBizType.SONG,
+    ): CommentPage {
+        val method = when (sortType) {
+            CommentSortType.RECOMMEND -> "GetRecCommentList"
+            CommentSortType.HOT -> "GetHotCommentList"
+            CommentSortType.LATEST -> "GetNewCommentList"
+            CommentSortType.MOMENTS -> "GetRecCommentList"
+        }
+        val param = buildMusicuCommentParam(bizType, numericId, page, num, sortType, cursor)
         val payload = JSONObject().apply {
             put("comm", jsonParser.buildWebSocialCommJson())
             put("social", JSONObject().apply {
@@ -548,7 +635,7 @@ class CommentProtocol @Inject constructor(
                     put("module", "music.globalComment.CommentRead")
                     put("method", "GetNewCommentList")
                     put("param", JSONObject().apply {
-                        put("BizType", 1)
+                        put("BizType", bizType.value)
                         put("BizId", numericId)
                         put("FromCommentId", "")
                         put("WithHot", 0)
@@ -567,6 +654,12 @@ class CommentProtocol @Inject constructor(
         } else 0
         val resolvedTotal = maxOf(parsed.total, probedTotal)
         return parsed.copy(total = resolvedTotal)
+    }
+
+    internal suspend fun resolveNumericBizId(bizId: String, bizType: CommentBizType): String? {
+        if (bizType == CommentBizType.SONG) return resolveNumericSongId(bizId)
+        val trimmed = bizId.trim()
+        return trimmed.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
     }
 
     private suspend fun resolveNumericSongId(songmid: String): String? {

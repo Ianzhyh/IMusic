@@ -61,6 +61,12 @@ class PlaybackFailureTracker @Inject constructor() {
         return consecutiveFailures >= maximumFailures
     }
 
+    /** 记录一次失败并返回当前计数，供有界恢复判断是否继续重试或切下一曲。 */
+    fun recordFailureCount(): Int {
+        recordFailure()
+        return consecutiveFailures
+    }
+
     /** 无条件清零（仅用于用户主动切歌 / 手动重试）。 */
     fun reset() {
         consecutiveFailures = 0

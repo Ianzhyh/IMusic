@@ -46,3 +46,26 @@ enum class GlassEffectMode(val key: String) {
             entries.firstOrNull { it.key == key } ?: DEFAULT
     }
 }
+
+/**
+ * 抽屉玻璃实时折射档位（设置 -> 外观）：
+ * - [AUTO] 自动：API 33+ 且非低内存设备开启大抽屉实时液态折射，低端设备自动回退轻盈实心/磨砂底。
+ * - [REALTIME] 实时折射：所有底部抽屉（含评论/队列等大抽屉）实时折射并模糊下层动态内容。
+ * - [PERFORMANCE] 流畅省电：大抽屉保持轻盈不透明底板，降低中低端机 GPU 离屏开销。
+ */
+enum class SheetGlassQuality(val key: String) {
+    AUTO("auto"),
+    REALTIME("realtime"),
+    PERFORMANCE("performance");
+
+    fun resolveRealtime(sdkInt: Int, isLowRamDevice: Boolean): Boolean = when (this) {
+        AUTO -> !isLowRamDevice && sdkInt >= android.os.Build.VERSION_CODES.TIRAMISU
+        REALTIME -> true
+        PERFORMANCE -> false
+    }
+
+    companion object {
+        fun fromKey(key: String?): SheetGlassQuality =
+            entries.firstOrNull { it.key == key } ?: AUTO
+    }
+}

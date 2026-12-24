@@ -48,7 +48,7 @@ internal object RadioPicker {
     }
 
     private fun PlaylistItem.isOnlineRadioSeed(): Boolean =
-        songmid.isNotBlank() && !songmid.startsWith("local_")
+        songmid.isNotBlank() && !com.ianmusica.android.domain.LocalTrackIds.isLocalTrackId(songmid)
 
     /**
      * 从 [pool] 中随机挑一首，排除当前曲 [currentSongmid] 与最近播过的 [recent]。

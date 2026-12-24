@@ -50,6 +50,8 @@ class SongActionsHost(
     val onAddToPlaylist: (Song) -> Unit,
     val onDownload: (Song) -> Unit,
     val onOpenArtist: ((artistId: String, artistName: String) -> Unit)? = null,
+    /** 智能多歌手跳转：单歌手直达主页，多歌手弹出歌手选择浮层。 */
+    val onOpenSongArtists: ((Song) -> Unit)? = null,
     val onOpenAlbum: ((albumId: String, albumName: String, coverUrl: String) -> Unit)? = null,
     val onPlaySimilar: ((Song) -> Unit)? = null,
     val onToggleFavorite: ((Song) -> Unit)? = null,
@@ -127,15 +129,20 @@ fun SongMoreMenuButton(
         val backdrop = LocalBlurBackdrop.current
 
         val resolvedAddToPlaylist = onAddToPlaylistClick ?: host?.let { { it.onAddToPlaylist(song) } }
-        val resolvedArtistClick = onArtistClick ?: if (song.artistId.isNotBlank() && host?.onOpenArtist != null) {
-            { host.onOpenArtist.invoke(song.artistId, song.artist) }
-        } else null
+        val resolvedArtistClick = onArtistClick ?: when {
+            host?.onOpenSongArtists != null && (song.artists.isNotEmpty() || song.artist.isNotBlank() || song.artistId.isNotBlank()) ->
+                ({ host.onOpenSongArtists.invoke(song) })
+            song.artistId.isNotBlank() && host?.onOpenArtist != null ->
+                ({ host.onOpenArtist.invoke(song.artistId, song.artist) })
+            else -> null
+        }
         val resolvedAlbumClick = if (song.albumId.isNotBlank() && host?.onOpenAlbum != null) {
             { host.onOpenAlbum.invoke(song.albumId, song.albumName.ifBlank { song.title }, song.albumUrl) }
         } else null
-        val canDownload = host != null && song.id.isNotBlank() && !song.id.startsWith("local_")
-        val canPlaySimilar = host?.onPlaySimilar != null && song.id.isNotBlank() && !song.id.startsWith("local_")
-        val canShare = song.id.isNotBlank() && !song.id.startsWith("local_")
+        val isOnline = song.id.isNotBlank() && !com.ianmusica.android.domain.LocalTrackIds.isLocalTrackId(song.id)
+        val canDownload = host != null && isOnline
+        val canPlaySimilar = host?.onPlaySimilar != null && isOnline
+        val canShare = isOnline
         val canToggleFav = host?.onToggleFavorite != null && song.id.isNotBlank()
         val isFavorited = host?.favoriteSongmids?.contains(song.id) == true
 
@@ -154,22 +161,28 @@ fun SongMoreMenuButton(
         val removeText = removeLabel ?: stringResource(R.string.selection_remove)
 
         fun shareSong() {
+            val webUrl = com.ianmusica.android.utils.ShareLinkParser.buildSongShareUrl(song.id)
+            val deepLink = com.ianmusica.android.utils.ShareLinkParser.buildSongDeepLink(song.id)
             val text = context.getString(
-                R.string.share_song_text_template,
+                R.string.share_song_dual_template,
                 song.title,
                 song.artist,
-                "https://y.qq.com/n/ryqq/songDetail/${song.id}",
+                webUrl,
+                deepLink,
             )
+            com.ianmusica.android.utils.ShareLinkClipboardGuard.markSelfShared(text)
             val intent = Intent(Intent.ACTION_SEND).apply {
                 putExtra(Intent.EXTRA_TEXT, text)
                 type = "text/plain"
             }
-            context.startActivity(
-                Intent.createChooser(
-                    intent,
-                    context.getString(R.string.share_song_chooser_title),
-                ),
-            )
+            runCatching {
+                context.startActivity(
+                    Intent.createChooser(
+                        intent,
+                        context.getString(R.string.share_song_chooser_title),
+                    ),
+                )
+            }
         }
 
         val headerActions = buildList {
@@ -265,7 +278,7 @@ fun SongMoreMenuButton(
                 )
             }
             host?.onOpenSheetMusic?.let { openSheet ->
-                if (song.id.isNotBlank() && !song.id.startsWith("local_")) {
+                if (isOnline) {
                     add(
                         GlasmioCascadingMenuItem(
                             title = sheetMusicText,
@@ -289,7 +302,7 @@ fun SongMoreMenuButton(
                 )
             }
             val dislikeSong = host?.onDislikeSong
-            if (dislikeSong != null && song.id.isNotBlank() && !song.id.startsWith("local_")) {
+            if (dislikeSong != null && isOnline) {
                 add(
                     GlasmioCascadingMenuItem(
                         title = dislikeText,
@@ -326,7 +339,7 @@ fun SongMoreMenuButton(
                 onDismiss = { expanded = false },
             )
         } else {
-            expanded = false
+            androidx.compose.runtime.LaunchedEffect(Unit) { expanded = false }
         }
     }
 }
@@ -344,13 +357,16 @@ fun SongMoreMenuButton(
     onRemoveClick: (() -> Unit)? = null,
     removeLabel: String? = null,
 ) {
-    val song = remember(item.songmid, item.title, item.artist, item.albumUrl) {
+    val song = remember(item.songmid, item.title, item.artist, item.albumUrl, item.mediaMid, item.artistId, item.albumId, item.albumName) {
         Song(
             id = item.songmid,
             title = item.title,
             artist = item.artist,
             albumUrl = item.albumUrl,
-            mediaMid = item.songmid,
+            mediaMid = item.mediaMid.orEmpty(),
+            artistId = item.artistId,
+            albumId = item.albumId,
+            albumName = item.albumName,
         )
     }
     SongMoreMenuButton(

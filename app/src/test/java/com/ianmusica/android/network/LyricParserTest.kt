@@ -294,4 +294,53 @@ class LyricParserTest {
         assertEquals(5, result.size)
         assertEquals("第五句", result.last().text)
     }
+
+    @Test
+    fun `parse - 粤语 QRC 逐字注音(roma)精确对齐并过滤 AI 声明头`() {
+        val qrc = """
+            [0,9610]光(0,1201)辉(1201,1201)岁(2402,1201)月(3603,1201)
+            [28833,3345]钟(28833,193)声(29026,177)响(29203,190)起(29393,210)
+        """.trimIndent()
+        val roma = """
+            [0,9610]以(0,739)下(739,739)音(1478,739)译(2217,739)标(2956,739)注(3695,739)由(4434,739)A(5173,739)I(5912,739)工(6651,739)具(7390,739)生(8129,739)产(8868,739)
+            [28833,3345]zong (28833,193)sing (29026,177)hoeng (29203,190)hei (29393,210)
+        """.trimIndent()
+
+        val result = parser.parse(qrcRaw = qrc, lyricRaw = null, transRaw = null, romaRaw = roma)
+        assertEquals(2, result.size)
+
+        // 第一行的 AI 声明头必须被过滤
+        assertNull(result[0].roma)
+        assertTrue(result[0].chars.orEmpty().all { it.phonetic == null })
+
+        // 第二行粤语逐字精确 1:1 顶标注音 + 整行 roma
+        val line = result[1]
+        assertEquals("zong sing hoeng hei", line.roma)
+        val chars = line.chars!!
+        assertEquals(listOf("zong", "sing", "hoeng", "hei"), chars.map { it.phonetic })
+    }
+
+    @Test
+    fun `parse - 日语单汉字多音拍 roma 自动合并到对应汉字`() {
+        val qrc = "[1547,1151]夢(1547,377)な(1924,223)ら(2147,164)ば(2312,386)"
+        val roma = "[1547,1151]yu (1547,223)me (1771,152)na (1924,223)ra (2147,164)ba (2312,386)"
+
+        val result = parser.parse(qrcRaw = qrc, lyricRaw = null, transRaw = null, romaRaw = roma)
+        assertEquals(1, result.size)
+        val chars = result[0].chars!!
+        assertEquals("yume", chars[0].phonetic)
+        assertEquals("na", chars[1].phonetic)
+        assertEquals("ra", chars[2].phonetic)
+        assertEquals("ba", chars[3].phonetic)
+    }
+
+    @Test
+    fun `parse - 纯 LRC 歌词正确附加整行粤语注音`() {
+        val lrc = "[00:28.83]钟声响起归家的讯号"
+        val roma = "[00:28.83]zong sing hoeng hei guai ga di sun hou"
+
+        val result = parser.parse(qrcRaw = null, lyricRaw = lrc, transRaw = null, romaRaw = roma)
+        assertEquals(1, result.size)
+        assertEquals("zong sing hoeng hei guai ga di sun hou", result[0].roma)
+    }
 }

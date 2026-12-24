@@ -3,6 +3,7 @@ package com.ianmusica.android.network
 import com.google.gson.annotations.SerializedName
 import com.ianmusica.android.domain.AlbumPreview
 import com.ianmusica.android.domain.ArtistPreview
+import com.ianmusica.android.domain.ArtistRef
 import com.ianmusica.android.domain.Song
 import com.ianmusica.android.domain.PlaylistPreview
 import com.ianmusica.android.domain.ToplistPreview
@@ -179,7 +180,12 @@ data class VkeyData(
 data class MidUrlInfo(
     val songmid: String,
     val purl: String?,
-    val vkey: String?
+    val vkey: String?,
+    /** 官方/第三方返回的试听标记；优先用文件前缀识别，字段只做附加证据。 */
+    @SerializedName("is_trial")
+    val isTrial: Boolean = false,
+    @SerializedName("isTry")
+    val isTry: Boolean = false,
 )
 
 // 歌词响应
@@ -195,6 +201,7 @@ data class LyricReq(
 data class LyricData(
     val lyric: String? = null,
     val trans: String? = null,
+    val roma: String? = null,
     val qrc: Any? = null  // API 可能返回整数 1（标志位）或加密字符串
 ) {
     /** 获取 QRC 加密字符串，如果 qrc 是整数标志则返回 null */
@@ -293,6 +300,7 @@ fun QQSong.toDomainModel() = Song(
     interval = interval,
     albumUrlLarge = albumArtUrl(albummid, 800),
     artistId = singer?.firstOrNull()?.mid.orEmpty(),
+    artists = singer.orEmpty().filter { it.name.isNotBlank() }.map { ArtistRef(id = it.mid, name = it.name) },
     albumId = albummid
 )
 
@@ -348,6 +356,7 @@ fun NewSongTrack.toDomainModel() = Song(
     // 接口里本来就有 singer.mid / albummid / albumname，之前没带出来 →
     // 首页点歌手跳不过去、同歌手电台拿不到候选人，也没法聚合「新碟上架」
     artistId = singerList?.firstOrNull()?.mid.orEmpty(),
+    artists = singerList.orEmpty().filter { it.name.isNotBlank() }.map { ArtistRef(id = it.mid, name = it.name) },
     albumId = albumMid,
     albumName = albumName
 )
@@ -361,6 +370,7 @@ fun PlaylistTrack.toDomainModel() = Song(
     interval = interval,
     albumUrlLarge = albumArtUrl(albumMid, 800),
     artistId = singerList?.firstOrNull()?.mid.orEmpty(),
+    artists = singerList.orEmpty().filter { it.name.isNotBlank() }.map { ArtistRef(id = it.mid, name = it.name) },
     albumId = albumMid,
     albumName = albumName
 )

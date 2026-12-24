@@ -303,8 +303,9 @@ fun DownloadsPage(
 
     val canSearch = tabTracks.isNotEmpty()
     val canRescanLocal = localPermissionGranted && selectedTab != OfflineTab.DOWNLOADED
+    val canRematchLocal = localSongs.isNotEmpty() && selectedTab != OfflineTab.DOWNLOADED
     val canClearDownloads = downloads.isNotEmpty() && selectedTab != OfflineTab.LOCAL
-    val hasAnyTopAction = canSearch || canRescanLocal || canClearDownloads
+    val hasAnyTopAction = canSearch || canRescanLocal || canRematchLocal || canClearDownloads
 
     val pageCanvas = if (colors.isDark) colors.groupedBackground else Color.White
     val actionBackdrop = rememberCanvasBackdrop { drawRect(pageCanvas) }
@@ -344,6 +345,19 @@ fun DownloadsPage(
                                 modifier = Modifier.expandableSearchSource(searchAnchor),
                             ) {
                                 SfIcon(symbol = SfSymbol.Search, contentDescription = searchDesc)
+                            }
+                        }
+                        if (canRematchLocal) {
+                            GlasmioIconButton(
+                                onClick = { localMusicViewModel.rematchAllMetadata() },
+                                nativeNavigationFlex = true,
+                            ) {
+                                SfIcon(
+                                    systemName = "sparkles",
+                                    contentDescription = stringResource(R.string.local_rematch_metadata),
+                                    tint = colors.accent,
+                                    size = 18.dp,
+                                )
                             }
                         }
                         if (canRescanLocal) {
@@ -488,7 +502,7 @@ fun DownloadsPage(
 
             // ── 分页主体内容 ──
             when {
-                selectedTab == OfflineTab.LOCAL && !localPermissionGranted -> {
+                selectedTab == OfflineTab.LOCAL && !localPermissionGranted && localSongs.isEmpty() -> {
                     item(key = "local-permission-empty") {
                         OfflineLocalPermissionView(
                             deniedBefore = localRequested,
@@ -591,7 +605,7 @@ fun DownloadsPage(
 
                 tabTracks.isNotEmpty() -> {
                     item(key = "offline-actions") {
-                        // 双液态胶囊（播放全部 / 随机播放）：静止 8dp 清爽分离，长按/按压原生膨胀水滴粘连
+                        // 原生真折射彩色液态玻璃粘连（有色「播放全部」↔ 透明「随机播放」）：静止 8dp 净距，按压触发 Oklab 折射液桥
                         CompositionLocalProvider(
                             LocalIosToolbarActionGroup provides null,
                             LocalGlassSurfaceStyle provides GlassSurfaceStyle.Navigation,
@@ -608,7 +622,7 @@ fun DownloadsPage(
                                     emphasis = GlassEmphasis.Regular,
                                     style = GlassSurfaceStyle.Navigation,
                                     shape = Capsule(),
-                                    navigationSurfaceColor = colors.accent.copy(alpha = 0.18f),
+                                    navigationSurfaceColor = colors.accent.copy(alpha = 0.22f),
                                     backdrop = actionBackdrop,
                                     nativeNavigationFlex = true,
                                     modifier = Modifier

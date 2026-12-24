@@ -22,6 +22,7 @@ import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.snapping.SnapPosition
@@ -121,6 +122,7 @@ import com.ianmusica.android.network.QqCoverUrlUtils
 import com.ianmusica.android.ui.components.IanAsyncImage
 import com.ianmusica.android.ui.components.IanSmallArtworkLoadingSize
 import com.ianmusica.android.ui.components.AddToPlaylistDialog
+import com.ianmusica.android.ui.components.DragReorderHandle
 import com.ianmusica.android.ui.components.IanHomeCardSpacing
 import com.ianmusica.android.ui.components.IanHomeRowHorizontalPadding
 import com.ianmusica.android.ui.components.IanHomeSongCoverCornerRadius
@@ -136,7 +138,10 @@ import com.ianmusica.android.ui.components.ToplistCard
 import com.ianmusica.android.ui.components.TopBarPillIconSlot
 import com.ianmusica.android.ui.components.TopBarPillMoreMenuSlot
 import com.ianmusica.android.ui.components.adaptiveHorizontalPaddingDp
+import com.ianmusica.android.ui.components.dragReorderItem
 import com.ianmusica.android.ui.components.homeArtworkBorder
+import com.ianmusica.android.ui.components.liquidPressFeedback
+import com.ianmusica.android.ui.components.rememberLazyColumnDragReorderState
 import com.ianmusica.android.ui.components.rememberShimmerProgress
 import com.ianmusica.android.ui.components.rememberTopBarActionsCollapsed
 import com.ianmusica.android.ui.components.rememberWindowWidthSizeClass
@@ -193,6 +198,7 @@ fun ListenNowPage(
     onDoneCustomize: () -> Unit = {},
     onMoveModuleUp: (HomeModuleId) -> Unit = {},
     onMoveModuleDown: (HomeModuleId) -> Unit = {},
+    onMoveVisibleModule: (Int, Int) -> Unit = { _, _ -> },
     onToggleModuleVisible: (HomeModuleId) -> Unit = {},
     onUpdateModuleConfig: (HomeModuleConfig) -> Unit = {},
     onApplyPreset: (HomePreset) -> Unit = {},
@@ -242,6 +248,15 @@ fun ListenNowPage(
     val sourceOffsets = remember(layout.modules) { homeSourceOffsets(layout.modules) }
     val shimmerProgress = if (uiState is HomeUiState.Loading) rememberShimmerProgress() else null
     val pageListState = rememberLazyListState()
+    val visibleModuleIds = remember(layout.modules) { layout.visibleModules.map { it.id.name } }
+    val moduleKeyIndexMap = remember(visibleModuleIds) {
+        visibleModuleIds.withIndex().associate { it.value to it.index }
+    }
+    val homeDragState = rememberLazyColumnDragReorderState(
+        listState = pageListState,
+        indexOfKey = { key -> moduleKeyIndexMap[key] },
+        onMove = { from, to -> onMoveVisibleModule(from, to) },
+    )
     val widthSizeClass = rememberWindowWidthSizeClass()
     val horizontalPadding = maxOf(IanHomeRowHorizontalPadding, adaptiveHorizontalPaddingDp(widthSizeClass).dp)
 
@@ -260,7 +275,7 @@ fun ListenNowPage(
                 bottomPadding = bottomPadding,
                 horizontalContentPadding = 0.dp,
                 largeTitleHorizontalPadding = horizontalPadding,
-                verticalArrangement = Arrangement.spacedBy(sectionSpacing),
+                verticalArrangement = Arrangement.spacedBy(if (editMode) 10.dp else sectionSpacing),
                 backgroundColor = if (colors.isDark) colors.groupedBackground else Color.White,
                 isRefreshing = isRefreshing,
                 onRefresh = onRefresh,
@@ -373,31 +388,55 @@ fun ListenNowPage(
                                 }
                             }
                         }
+                        if (editMode && visible.isNotEmpty()) {
+                            item(key = "home_drag_hint", contentType = "home_drag_hint") {
+                                Text(
+                                    text = stringResource(R.string.home_drag_reorder_hint),
+                                    style = IosTypography.footnote,
+                                    color = colors.secondaryContent,
+                                    modifier = Modifier.padding(horizontal = horizontalPadding),
+                                )
+                            }
+                        }
                         visible.forEachIndexed { index, module ->
-                            item(key = module.id.name, contentType = module.id.name) {
-                                Box(modifier = Modifier.animateItem()) {
-                                    HomeModuleSection(
+                            item(key = module.id.name, contentType = if (editMode) "home_edit_card" else module.id.name) {
+                                if (editMode) {
+                                    HomeModuleDragCard(
                                         module = module,
                                         defaultTitle = defaultTitleFor(module.id),
-                                        state = uiState,
-                                        sourceOffset = sourceOffsets[module.id] ?: 0,
-                                        editMode = editMode,
-                                        isFirst = index == 0,
-                                        isLast = index == visible.lastIndex,
-                                        onMoveUp = { onMoveModuleUp(module.id) },
-                                        onMoveDown = { onMoveModuleDown(module.id) },
+                                        itemKey = module.id.name,
+                                        dragState = homeDragState,
                                         onHide = { onToggleModuleVisible(module.id) },
                                         onSettings = { settingsModule = module },
-                                        onMoreClick = { onSectionMoreClick(module.id) },
-                                        onSongClick = onSongClick,
-                                        onPlayAll = onPlayAll,
-                                        onAddToPlaylistClick = { song -> showAddToPlaylistDialog = song },
-                                        onPlaylistClick = onPlaylistClick,
-                                        onToplistClick = onToplistClick,
-                                        onPlayPlaylistNow = onPlayPlaylistNow,
-                                        onPlayToplistNow = onPlayToplistNow,
-                                        onAlbumClick = onAlbumClick,
+                                        modifier = Modifier
+                                            .animateItem(placementSpec = SpringPresets.liquidSheet())
+                                            .dragReorderItem(homeDragState, module.id.name),
                                     )
+                                } else {
+                                    Box(modifier = Modifier.animateItem(placementSpec = SpringPresets.liquidSheet())) {
+                                        HomeModuleSection(
+                                            module = module,
+                                            defaultTitle = defaultTitleFor(module.id),
+                                            state = uiState,
+                                            sourceOffset = sourceOffsets[module.id] ?: 0,
+                                            editMode = false,
+                                            isFirst = index == 0,
+                                            isLast = index == visible.lastIndex,
+                                            onMoveUp = { onMoveModuleUp(module.id) },
+                                            onMoveDown = { onMoveModuleDown(module.id) },
+                                            onHide = { onToggleModuleVisible(module.id) },
+                                            onSettings = { settingsModule = module },
+                                            onMoreClick = { onSectionMoreClick(module.id) },
+                                            onSongClick = onSongClick,
+                                            onPlayAll = onPlayAll,
+                                            onAddToPlaylistClick = { song -> showAddToPlaylistDialog = song },
+                                            onPlaylistClick = onPlaylistClick,
+                                            onToplistClick = onToplistClick,
+                                            onPlayPlaylistNow = onPlayPlaylistNow,
+                                            onPlayToplistNow = onPlayToplistNow,
+                                            onAlbumClick = onAlbumClick,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -749,6 +788,94 @@ private fun <T> List<T>.windowFrom(start: Int, count: Int): List<T> {
     val from = start % size
     val rotated = if (from == 0) this else drop(from) + take(from)
     return rotated.take(count)
+}
+
+private fun moduleIconFor(id: HomeModuleId): String = when (id) {
+    HomeModuleId.BANNER -> "sparkles"
+    HomeModuleId.RECOMMEND_PLAYLIST -> "music.note.list"
+    HomeModuleId.PLAYLIST_BASED -> "heart.text.square"
+    HomeModuleId.TOPLIST -> "chart.bar.fill"
+    HomeModuleId.KNOWS_YOU -> "wand.and.stars"
+    HomeModuleId.EDITOR_PICKS -> "star.square.on.square"
+    HomeModuleId.RADAR -> "dot.radiowaves.left.and.right"
+    HomeModuleId.NEW_RELEASES -> "opticaldisc"
+    HomeModuleId.FREQUENT -> "clock.arrow.circlepath"
+}
+
+@Composable
+private fun HomeModuleDragCard(
+    module: HomeModuleConfig,
+    defaultTitle: String,
+    itemKey: Any,
+    dragState: com.ianmusica.android.ui.components.LazyColumnDragReorderState,
+    onHide: () -> Unit,
+    onSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalGlassColors.current
+    val cardShape = remember { ContinuousRoundedRectangle(16.dp) }
+    val cardBg = if (colors.isDark) Color(0xFF1C1C1E) else Color(0xFFF5F5F7)
+    val title = module.customTitle ?: defaultTitle
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = LocalListenRowHorizontalPadding.current)
+            .clip(cardShape)
+            .background(cardBg)
+            .border(0.5.dp, colors.content.copy(alpha = if (colors.isDark) 0.12f else 0.08f), cardShape)
+            .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(ContinuousRoundedRectangle(9.dp))
+                .background(colors.accent.copy(alpha = if (colors.isDark) 0.18f else 0.11f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            SfIcon(
+                systemName = moduleIconFor(module.id),
+                contentDescription = null,
+                tint = colors.accent,
+                size = 16.dp,
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = IosTypography.headline,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.content,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = stringResource(R.string.home_module_count_summary, module.itemCount, module.columns),
+                style = IosTypography.caption1,
+                color = colors.secondaryContent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        ModuleChromeButton(
+            systemName = "slider.horizontal.3",
+            contentDescription = stringResource(R.string.home_module_settings),
+            enabled = true,
+            onClick = onSettings,
+        )
+        ModuleChromeButton(
+            systemName = "eye.slash",
+            contentDescription = stringResource(R.string.home_hide_module),
+            enabled = true,
+            onClick = onHide,
+        )
+        DragReorderHandle(
+            state = dragState,
+            itemKey = itemKey,
+            tint = colors.secondaryContent,
+        )
+    }
 }
 
 @Composable
@@ -1648,11 +1775,13 @@ private fun PlaylistCard(
     val shape = remember(cardRadius) { ContinuousRoundedRectangle(cardRadius) }
     val playLabel = stringResource(R.string.browse_play_all)
     val colors = LocalGlassColors.current
+    val cardInteraction = remember { MutableInteractionSource() }
 
     Column(
         modifier = Modifier
             .width(width)
-            .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick),
+            .liquidPressFeedback(cardInteraction, pressedScale = 0.962f, pressedAlpha = 0.92f)
+            .clickable(interactionSource = cardInteraction, indication = null, role = Role.Button, onClick = onClick),
     ) {
         val placeholderBg = colors.secondaryContent.copy(alpha = if (colors.isDark) 0.14f else 0.08f)
         Box(
@@ -1743,11 +1872,13 @@ private fun NewSongCard(
     val cardRadius = LocalHomeCardRadius.current
     val shape = remember(cardRadius) { ContinuousRoundedRectangle(cardRadius) }
     val colors = LocalGlassColors.current
+    val cardInteraction = remember { MutableInteractionSource() }
     Column(
         modifier = Modifier
             .width(width)
+            .liquidPressFeedback(cardInteraction, pressedScale = 0.962f, pressedAlpha = 0.92f)
             .combinedClickable(
-                interactionSource = null,
+                interactionSource = cardInteraction,
                 indication = null,
                 onClick = onClick,
                 onLongClick = onLongClick,
@@ -1799,10 +1930,12 @@ private fun AlbumCard(
     val cardRadius = LocalHomeCardRadius.current
     val shape = remember(cardRadius) { ContinuousRoundedRectangle(cardRadius) }
     val colors = LocalGlassColors.current
+    val cardInteraction = remember { MutableInteractionSource() }
     Column(
         modifier = Modifier
             .width(width)
-            .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick),
+            .liquidPressFeedback(cardInteraction, pressedScale = 0.962f, pressedAlpha = 0.92f)
+            .clickable(interactionSource = cardInteraction, indication = null, role = Role.Button, onClick = onClick),
     ) {
         val placeholderBg = colors.secondaryContent.copy(alpha = if (colors.isDark) 0.14f else 0.08f)
         Box(
@@ -1958,11 +2091,13 @@ fun CompactSongItem(
 ) {
     val colors = LocalGlassColors.current
     val shape = remember { ContinuousRoundedRectangle(IanHomeSongCoverCornerRadius) }
+    val rowInteraction = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .liquidPressFeedback(rowInteraction, pressedScale = 0.978f, pressedAlpha = 0.88f)
             .combinedClickable(
-                interactionSource = null,
+                interactionSource = rowInteraction,
                 indication = null,
                 onClick = onClick,
                 onLongClick = onLongClick,

@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.os.Build
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -92,6 +93,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -115,6 +117,7 @@ import com.ianmusica.android.playback.MusicPlayerViewModel
 import com.ianmusica.android.ui.browse.BrowsePage
 import com.ianmusica.android.ui.components.AddToPlaylistDialog
 import com.ianmusica.android.ui.components.AppToastHost
+import com.ianmusica.android.ui.components.ChristmasSurpriseOverlay
 import com.ianmusica.android.ui.components.AppToastManager
 import com.ianmusica.android.ui.components.BottomNavItems
 import com.ianmusica.android.ui.components.CommentSheet
@@ -154,6 +157,8 @@ import com.ianmusica.android.ui.library.LocalMusicViewModel
 import com.ianmusica.android.ui.library.PlaylistDetailPage
 import com.ianmusica.android.ui.listen.AlbumArtistViewModel
 import com.ianmusica.android.ui.listen.AlbumDetailPage
+import com.ianmusica.android.ui.lyrics.LyricPosterLine
+import com.ianmusica.android.ui.lyrics.LyricPosterSheet
 import com.ianmusica.android.ui.mv.MvPage
 import com.ianmusica.android.ui.sheet.SheetMusicDetailPage
 import com.ianmusica.android.ui.sheet.SheetMusicPage
@@ -174,7 +179,10 @@ import com.ianmusica.android.ui.settings.SettingsViewModel
 import com.ianmusica.android.update.AppUpdateDialog
 import com.ianmusica.android.update.AppUpdateViewModel
 import com.ianmusica.android.update.UpdateUiState
+import com.ianmusica.android.utils.ShareLinkParser
+import com.ianmusica.android.utils.ShareTarget
 import io.github.neoruaa.glasmio.core.IosTypography
+import io.github.neoruaa.glasmio.core.LocalGlassAppearance
 import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
 import io.github.neoruaa.glasmio.glass.LocalGlassBackdrop as GlasmioLocalGlassBackdrop
@@ -202,6 +210,8 @@ import io.github.neoruaa.glasmio.ui.GlasmioSidebarToolbar
 import io.github.neoruaa.glasmio.ui.GlasmioTabBar
 import io.github.neoruaa.glasmio.ui.GlasmioTabBarDefaults
 import io.github.neoruaa.glasmio.ui.GlasmioTabItem
+import io.github.neoruaa.glasmio.ui.LocalGlasmioRealtimeSheetGlass
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -224,6 +234,10 @@ internal fun resolveTabletTopTabSelectedKey(
 @Composable
 fun MainScreen(
     modifier: Modifier = Modifier,
+    pendingShareText: String? = null,
+    onShareTextConsumed: () -> Unit = {},
+    pendingClipboardShareText: String? = null,
+    onClipboardShareConsumed: () -> Unit = {},
 ) {
     var currentRoute by rememberSaveable { mutableStateOf<Screen>(Screen.Listen) }
     var navBackStack by rememberSaveable { mutableStateOf(listOf<Screen>(Screen.Listen)) }
@@ -237,8 +251,24 @@ fun MainScreen(
     var showCommentSheet by rememberSaveable { mutableStateOf(false) }
     var showSongInfoSheet by rememberSaveable { mutableStateOf(false) }
     var showRelationsSheet by rememberSaveable { mutableStateOf(false) }
-    var showAddToPlaylistDialog by rememberSaveable { mutableStateOf<Song?>(null) }
+    var showAiDictSheet by rememberSaveable { mutableStateOf(false) }
+    var showSingerPlazaSheet by rememberSaveable { mutableStateOf(false) }
+    var showAllToplistsSheet by rememberSaveable { mutableStateOf(false) }
+    var showNewReleasesSheet by rememberSaveable { mutableStateOf(false) }
+    var detailCommentTarget by remember {
+        mutableStateOf<Triple<String, String, com.ianmusica.android.domain.CommentBizType>?>(null)
+    }
+    var artistPickerState by remember {
+        mutableStateOf<Pair<String, List<com.ianmusica.android.domain.ArtistRef>>?>(null)
+    }
+    var activeSongMv by remember { mutableStateOf<com.ianmusica.android.domain.MvPreview?>(null) }
+    var wasPlayingBeforeMv by remember { mutableStateOf(false) }
+    var pausedTitleBeforeMv by remember { mutableStateOf("") }
+    val mvResumeLabel = stringResource(R.string.mv_resume_action)
+    val mvResumeFormat = stringResource(R.string.mv_resume_message)
+    var showAddToPlaylistDialog by remember { mutableStateOf<Song?>(null) }
     var showSleepTimerDialog by rememberSaveable { mutableStateOf(false) }
+    var lyricPosterLines by remember { mutableStateOf<List<LyricPosterLine>?>(null) }
 
     // ── 应用内更新：启动时静默查一次（只有发现新版才弹窗），全局只挂一个实例 ──
     // 弹窗本体在 bottomControlsBackdrop 之后渲染（见下方「应用内更新弹窗」），
@@ -355,8 +385,37 @@ fun MainScreen(
 
     val homeViewModel: HomeViewModel = hiltViewModel()
     val musicPlayerViewModel: MusicPlayerViewModel = hiltViewModel()
+    fun offerResumeAfterMv() {
+        if (!wasPlayingBeforeMv) return
+        val title = pausedTitleBeforeMv
+        wasPlayingBeforeMv = false
+        pausedTitleBeforeMv = ""
+        if (!musicPlayerViewModel.uiState.value.isPlaying && title.isNotBlank()) {
+            AppToastManager.showAction(
+                msg = String.format(mvResumeFormat, title),
+                actionLabel = mvResumeLabel,
+            ) {
+                if (!musicPlayerViewModel.uiState.value.isPlaying) {
+                    musicPlayerViewModel.playOrPause()
+                }
+            }
+        }
+    }
     val libraryViewModel: LibraryViewModel = hiltViewModel()
     val searchViewModel: SearchViewModel = hiltViewModel()
+    val shareLinkViewModel: ShareLinkViewModel = hiltViewModel()
+    val shareOpeningText = stringResource(R.string.share_link_opening)
+    val shareResolveFailedText = stringResource(R.string.share_link_resolve_failed)
+    val shareUnsupportedText = stringResource(R.string.share_link_unsupported)
+    val sharePlaylistFallback = stringResource(R.string.share_link_playlist_fallback)
+    val shareAlbumFallback = stringResource(R.string.share_link_album_fallback)
+    val shareArtistFallback = stringResource(R.string.share_link_artist_fallback)
+    val clipBannerOpenAction = stringResource(R.string.share_clipboard_open_action)
+    val clipBannerSong = stringResource(R.string.share_clipboard_detected_song)
+    val clipBannerPlaylist = stringResource(R.string.share_clipboard_detected_playlist)
+    val clipBannerAlbum = stringResource(R.string.share_clipboard_detected_album)
+    val clipBannerArtist = stringResource(R.string.share_clipboard_detected_artist)
+    val clipBannerGeneric = stringResource(R.string.share_clipboard_detected_generic)
 
     val homeUiState by homeViewModel.uiState.collectAsStateWithLifecycle()
     val homeIsRefreshing by homeViewModel.isRefreshing.collectAsStateWithLifecycle()
@@ -393,7 +452,9 @@ fun MainScreen(
     var searchOrbBoundsInWindow by remember { mutableStateOf<Rect?>(null) }
 
     // ── Mini 播放器 ↔ 全屏播放页统一连续液态形变进度（0f=收于 Mini 胶囊，1f=全屏展开）──
-    val playerExpandAnim = remember { Animatable(if (isFullScreenPlayerOpen) 1f else 0f) }
+    val playerExpandAnim = remember {
+        Animatable(if (isFullScreenPlayerOpen) 1f else 0f).apply { updateBounds(0f, 1f) }
+    }
     var isDraggingPlayer by remember { mutableStateOf(false) }
     var pendingFlingVelocity by remember { mutableStateOf<Float?>(null) }
     var miniPlayerBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
@@ -404,9 +465,7 @@ fun MainScreen(
     var isPlayerImmersiveCover by remember { mutableStateOf(false) }
     var rootHostSize by remember { mutableStateOf(IntSize.Zero) }
     var rootHostOrigin by remember { mutableStateOf(Offset.Zero) }
-    val miniHostCaptureLayer = rememberGraphicsLayer()
     val miniContentLayer = rememberGraphicsLayer()
-    val miniCapturedForTransition = remember { booleanArrayOf(false) }
     val isPlayerTransitioning by remember {
         derivedStateOf {
             isDraggingPlayer ||
@@ -456,7 +515,10 @@ fun MainScreen(
     // 有顶部导航条的页面用 TabBar↔Sidebar 形变；没有顶部 bar 的详情页才用普通侧滑。
     val sidebarCanMorphFromTopBar = showsTopTabs
     val activeMiniPlayerHeight = if (useTabletLayout) IanLandscapeMiniPlayerHeight else IanMiniPlayerHeight
-    val hasMiniPlayer = playbackState.currentTitle.isNotBlank() && currentRoute.showsMiniPlayer
+    // 私信聊天页自带输入栏，隐藏 Mini 播放器避免遮挡与键盘冲突
+    var accountChatOpen by remember { mutableStateOf(false) }
+    val hasMiniPlayer = playbackState.currentTitle.isNotBlank() && currentRoute.showsMiniPlayer &&
+        !(currentRoute is Screen.Account && accountChatOpen)
     val navigationScroll = rememberIanNavigationScrollState(
         viewportProvider = { navigationViewportHost.viewport },
         enabled = showsBottomNav && !isFullScreenPlayerOpen && !keepBottomBarExpanded,
@@ -475,6 +537,28 @@ fun MainScreen(
 
     // ── MeiloX / Glasmio 三层光学采样架构（杜绝自采样与 PixelCopy 顿卡）──
     val glassColors = LocalGlassColors.current
+    val realtimeSheetGlassEnabled = LocalGlasmioRealtimeSheetGlass.current && LocalGlassAppearance.current.usesBackdrop
+    val hasModalSheetOpen = showQueueBottomSheet || showOptionsBottomSheet || showCommentSheet ||
+        showSongInfoSheet || showRelationsSheet || showAiDictSheet || showSingerPlazaSheet ||
+        showAllToplistsSheet || showNewReleasesSheet || detailCommentTarget != null ||
+        artistPickerState != null ||
+        showSleepTimerDialog || showAddToPlaylistDialog != null || lyricPosterLines != null || homeEditMode
+    val liveBackdropFrame = remember { mutableIntStateOf(0) }
+    val hostView = LocalView.current
+    DisposableEffect(hostView, realtimeSheetGlassEnabled, hasModalSheetOpen) {
+        if (!realtimeSheetGlassEnabled || !hasModalSheetOpen) return@DisposableEffect onDispose {}
+        // 打开抽屉瞬间主动刷新一帧，避免命中上一次旧缓存
+        liveBackdropFrame.intValue = liveBackdropFrame.intValue + 1
+        val listener = ViewTreeObserver.OnPreDrawListener {
+            liveBackdropFrame.intValue = liveBackdropFrame.intValue + 1
+            true
+        }
+        hostView.viewTreeObserver.addOnPreDrawListener(listener)
+        onDispose {
+            val obs = hostView.viewTreeObserver
+            if (obs.isAlive) obs.removeOnPreDrawListener(listener)
+        }
+    }
     val staticGlassBackdrop = rememberCanvasBackdrop(glassColors.groupedBackground)
     val pageContentBackdrop = rememberLayerBackdrop()
     val playerContentBackdrop = rememberLayerBackdrop()
@@ -634,17 +718,67 @@ fun MainScreen(
     val batchDownloadStartedText = stringResource(R.string.playlist_batch_download_started)
     val savedToLibraryToastText = stringResource(R.string.online_playlist_saved_to_library)
     val artistNotFoundText = stringResource(R.string.artist_not_found)
-    fun openCurrentPlayerArtist() {
-        val artistName = playbackState.currentArtist
-        val artistId = playbackState.currentArtistId
-        if (artistName.isBlank() && artistId.isBlank()) return
+    val albumNotFoundText = stringResource(R.string.album_not_found)
+    fun openResolvedArtists(
+        songmid: String,
+        songTitle: String,
+        fallbackArtistId: String,
+        artistText: String,
+        knownArtists: List<com.ianmusica.android.domain.ArtistRef> = emptyList(),
+        closePlayerOnNavigate: Boolean = false,
+    ) {
+        if (artistText.isBlank() && fallbackArtistId.isBlank() && knownArtists.isEmpty()) return
         coroutineScope.launch {
-            val (resolvedId, resolvedName) = musicPlayerViewModel.resolveArtistForNavigation(artistId, artistName)
-            if (resolvedId.isNotBlank()) {
+            val resolved = musicPlayerViewModel.resolveArtistsForNavigation(
+                songmid = songmid,
+                fallbackArtistId = fallbackArtistId,
+                artistText = artistText,
+                knownArtists = knownArtists,
+            )
+            when {
+                resolved.size > 1 -> {
+                    artistPickerState = songTitle to resolved
+                }
+                resolved.size == 1 -> {
+                    val only = resolved[0]
+                    if (closePlayerOnNavigate) isFullScreenPlayerOpen = false
+                    navigateTo(Screen.ArtistDetail(only.id, only.name))
+                }
+                else -> AppToastManager.show(artistNotFoundText)
+            }
+        }
+    }
+    fun openCurrentPlayerArtist() {
+        val effectiveMid = playbackState.effectiveOnlineSongmid.ifBlank { playbackState.currentSongmid }
+        openResolvedArtists(
+            songmid = effectiveMid,
+            songTitle = playbackState.currentTitle,
+            fallbackArtistId = playbackState.currentArtistId,
+            artistText = playbackState.currentArtist,
+            closePlayerOnNavigate = true,
+        )
+    }
+    fun openCurrentPlayerAlbum() {
+        val effectiveMid = playbackState.effectiveOnlineSongmid.ifBlank { playbackState.currentSongmid }
+        coroutineScope.launch {
+            val (albumId, albumName) = musicPlayerViewModel.resolveAlbumForNavigation(
+                songmid = effectiveMid,
+                fallbackAlbumId = playbackState.currentAlbumId,
+                fallbackAlbumName = playbackState.currentAlbumName,
+                songTitle = playbackState.currentTitle,
+                artistName = playbackState.currentArtist,
+            )
+            if (albumId.isNotBlank()) {
                 isFullScreenPlayerOpen = false
-                navigateTo(Screen.ArtistDetail(resolvedId, resolvedName.ifBlank { artistName }))
+                navigateTo(
+                    Screen.AlbumDetail(
+                        albummid = albumId,
+                        albumName = albumName.ifBlank { playbackState.currentTitle },
+                        cover = playbackState.currentAlbumUrl,
+                    ),
+                )
             } else {
-                AppToastManager.show(artistNotFoundText)
+                AppToastManager.show(albumNotFoundText)
             }
         }
     }
@@ -677,6 +811,16 @@ fun MainScreen(
             onOpenArtist = { artistId, artistName ->
                 navigateTo(Screen.ArtistDetail(artistId, artistName, ""))
             },
+            onOpenSongArtists = { song ->
+                openResolvedArtists(
+                    songmid = song.id,
+                    songTitle = song.title,
+                    fallbackArtistId = song.artistId,
+                    artistText = song.artist,
+                    knownArtists = song.artists,
+                    closePlayerOnNavigate = false,
+                )
+            },
             onOpenAlbum = { albumId, albumName, coverUrl ->
                 navigateTo(Screen.AlbumDetail(albumId, albumName, coverUrl))
             },
@@ -694,6 +838,74 @@ fun MainScreen(
             },
             favoriteSongmids = favoriteSongmids,
         )
+    }
+
+    fun handleIncomingShareText(rawText: String) {
+        AppToastManager.show(shareOpeningText)
+        coroutineScope.launch {
+            val target = shareLinkViewModel.resolveShareText(rawText)
+            when (target) {
+                is ShareTarget.Song -> {
+                    val song = shareLinkViewModel.fetchSongByMid(target.songmid)
+                    if (song != null) {
+                        musicPlayerViewModel.playPlaylist(listOf(song.toPlaylistItem()), 0)
+                        isFullScreenPlayerOpen = true
+                    } else {
+                        AppToastManager.show(shareResolveFailedText)
+                    }
+                }
+                is ShareTarget.SongById -> {
+                    val song = shareLinkViewModel.fetchSongById(target.songId)
+                    if (song != null) {
+                        musicPlayerViewModel.playPlaylist(listOf(song.toPlaylistItem()), 0)
+                        isFullScreenPlayerOpen = true
+                    } else {
+                        AppToastManager.show(shareResolveFailedText)
+                    }
+                }
+                is ShareTarget.Playlist -> {
+                    isFullScreenPlayerOpen = false
+                    navigateTo(Screen.OnlinePlaylist(target.dissId, playlistName = sharePlaylistFallback))
+                }
+                is ShareTarget.Album -> {
+                    isFullScreenPlayerOpen = false
+                    navigateTo(Screen.AlbumDetail(target.albumMid, albumName = shareAlbumFallback))
+                }
+                is ShareTarget.Artist -> {
+                    isFullScreenPlayerOpen = false
+                    navigateTo(Screen.ArtistDetail(target.singerMid, artistName = shareArtistFallback))
+                }
+                null, is ShareTarget.ShortUrl -> {
+                    AppToastManager.show(shareUnsupportedText)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(pendingShareText) {
+        val incoming = pendingShareText?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        onShareTextConsumed()
+        handleIncomingShareText(incoming)
+    }
+
+    LaunchedEffect(pendingClipboardShareText) {
+        val clip = pendingClipboardShareText?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        onClipboardShareConsumed()
+        val label = when (ShareLinkParser.extractTarget(clip)) {
+            is ShareTarget.Song, is ShareTarget.SongById -> clipBannerSong
+            is ShareTarget.Playlist -> clipBannerPlaylist
+            is ShareTarget.Album -> clipBannerAlbum
+            is ShareTarget.Artist -> clipBannerArtist
+            is ShareTarget.ShortUrl -> clipBannerGeneric
+            null -> return@LaunchedEffect
+        }
+        AppToastManager.showAction(
+            msg = label,
+            actionLabel = clipBannerOpenAction,
+            durationMs = 7_000L,
+        ) {
+            handleIncomingShareText(clip)
+        }
     }
 
     CompositionLocalProvider(
@@ -827,12 +1039,18 @@ fun MainScreen(
                                 val trimmed = sidebarSearchUiState.query.trim()
                                 keyboardController?.hide()
                                 sidebarFocusManager.clearFocus()
-                                if (trimmed.isNotEmpty()) {
-                                    searchViewModel.updateQuery(trimmed)
-                                    searchViewModel.search(trimmed)
+                                if (trimmed.isNotEmpty() && ShareLinkParser.extractTarget(trimmed) != null) {
+                                    searchViewModel.updateQuery("")
+                                    collapseOverlaySidebarIfNeeded()
+                                    handleIncomingShareText(trimmed)
+                                } else {
+                                    if (trimmed.isNotEmpty()) {
+                                        searchViewModel.updateQuery(trimmed)
+                                        searchViewModel.search(trimmed)
+                                    }
+                                    collapseOverlaySidebarIfNeeded()
+                                    navigateTo(Screen.Search, fromSidebar = true)
                                 }
-                                collapseOverlaySidebarIfNeeded()
-                                navigateTo(Screen.Search, fromSidebar = true)
                             },
                             onClear = {
                                 searchViewModel.updateQuery("")
@@ -1122,20 +1340,20 @@ fun MainScreen(
                             .graphicsLayer {
                                 translationY = IanMiniPlayerInlineVerticalTravel.toPx() *
                                     miniPlayerChromeMotion.verticalProgress.value
-                            }
-                            .drawWithContent {
                                 val transitioning = isPlayerTransitioning
                                 val settledOpen = isFullScreenPlayerOpen && !transitioning
-                                if (!transitioning && !settledOpen) {
-                                    miniCapturedForTransition[0] = false
+                                // 过渡期以 0.001f 保持 HWUI 实时录制 miniContentLayer 与 GlassSurface 预热（视觉完全不可见），
+                                // 避免旧 miniHostCaptureLayer 孤儿录制导致缩回后 Mini 播放器空白/消失。
+                                alpha = when {
+                                    settledOpen -> 0f
+                                    transitioning -> 0.001f
+                                    else -> 1f
+                                }
+                            }
+                            .drawWithContent {
+                                val settledOpen = isFullScreenPlayerOpen && !isPlayerTransitioning
+                                if (!settledOpen) {
                                     drawContent()
-                                } else if (transitioning) {
-                                    if (!miniCapturedForTransition[0]) {
-                                        miniCapturedForTransition[0] = true
-                                        miniHostCaptureLayer.record { this@drawWithContent.drawContent() }
-                                    }
-                                } else {
-                                    miniCapturedForTransition[0] = false
                                 }
                             },
                     ) {
@@ -1215,7 +1433,7 @@ fun MainScreen(
                                 }
                             }
                             .layerBackdrop(pageContentBackdrop, reuseContent = true)
-                            .trackBackdropPosition(pageContentBackdrop),
+                            .trackBackdropPosition(pageContentBackdrop, liveBackdropFrame),
                     ) {
                         Box(
                             modifier = Modifier.fillMaxSize(),
@@ -1315,6 +1533,7 @@ fun MainScreen(
                                                 onDoneCustomize = { homeViewModel.setEditMode(false) },
                                                 onMoveModuleUp = { homeViewModel.moveModuleUp(it) },
                                                 onMoveModuleDown = { homeViewModel.moveModuleDown(it) },
+                                                onMoveVisibleModule = { from, to -> homeViewModel.moveVisibleModule(from, to) },
                                                 onToggleModuleVisible = { homeViewModel.toggleModuleVisible(it) },
                                                 onUpdateModuleConfig = { homeViewModel.updateModuleConfig(it) },
                                                 onApplyPreset = { homeViewModel.applyPreset(it) },
@@ -1366,6 +1585,9 @@ fun MainScreen(
 
                                         is Screen.Browse -> {
                                             val successState = homeUiState as? HomeUiState.Success
+                                            val browseArtistVm: AlbumArtistViewModel = hiltViewModel(key = "browse_singer_plaza")
+                                            val singerPlazaState by browseArtistVm.singerPlazaState.collectAsStateWithLifecycle()
+                                            LaunchedEffect(Unit) { browseArtistVm.loadSingerPlaza() }
                                             BrowsePage(
                                                 onSearchClick = { navigateTo(Screen.Search) },
                                                 onPlaylistClick = { dissId, name, coverUrl ->
@@ -1390,6 +1612,17 @@ fun MainScreen(
                                                 },
                                                 playlists = successState?.playlists ?: emptyList(),
                                                 toplists = successState?.toplists ?: emptyList(),
+                                                newAlbums = successState?.newAlbums ?: emptyList(),
+                                                hotSingers = singerPlazaState.items,
+                                                onArtistClick = { artist ->
+                                                    navigateTo(Screen.ArtistDetail(artist.id, artist.name, artist.coverUrl))
+                                                },
+                                                onAlbumClick = { album ->
+                                                    navigateTo(Screen.AlbumDetail(album.id, album.name, album.coverUrl))
+                                                },
+                                                onOpenSingerPlaza = { showSingerPlazaSheet = true },
+                                                onOpenAllToplists = { showAllToplistsSheet = true },
+                                                onOpenNewReleases = { showNewReleasesSheet = true },
                                                 onCategorySearch = { category, categoryId ->
                                                     homeViewModel.searchCategory(category, categoryId)
                                                 },
@@ -1413,7 +1646,13 @@ fun MainScreen(
                                             SearchPage(
                                                 uiState = searchUiState,
                                                 onQueryChange = { searchViewModel.updateQuery(it) },
-                                                onSearch = { searchViewModel.search(it) },
+                                                onSearch = { query ->
+                                                    if (ShareLinkParser.extractTarget(query) != null) {
+                                                        handleIncomingShareText(query)
+                                                    } else {
+                                                        searchViewModel.search(query)
+                                                    }
+                                                },
                                                 onSongClick = { song ->
                                                     musicPlayerViewModel.playSong(
                                                         song.title,
@@ -1434,6 +1673,8 @@ fun MainScreen(
                                                 onSearchTypeChange = { searchViewModel.setSearchType(it) },
                                                 onMvClick = { mv ->
                                                     if (playbackState.isPlaying) {
+                                                        wasPlayingBeforeMv = true
+                                                        pausedTitleBeforeMv = playbackState.currentTitle
                                                         musicPlayerViewModel.playOrPause()
                                                     }
                                                     activeSearchMv = mv
@@ -1472,6 +1713,7 @@ fun MainScreen(
                                                         onDismiss = {
                                                             searchMvViewModel.closeMv()
                                                             activeSearchMv = null
+                                                            offerResumeAfterMv()
                                                         },
                                                     )
                                                 }
@@ -1553,6 +1795,16 @@ fun MainScreen(
                                             val isLoadingInsights by libraryViewModel.isLoadingInsights.collectAsStateWithLifecycle()
                                             val dislikeOverview by libraryViewModel.dislikeOverview.collectAsStateWithLifecycle()
                                             val isLoadingDislikes by libraryViewModel.isLoadingDislikes.collectAsStateWithLifecycle()
+                                            val followUsers by libraryViewModel.followUsers.collectAsStateWithLifecycle()
+                                            val fansUsers by libraryViewModel.fansUsers.collectAsStateWithLifecycle()
+                                            val isLoadingSocial by libraryViewModel.isLoadingSocial.collectAsStateWithLifecycle()
+                                            val friendListenRank by libraryViewModel.friendListenRank.collectAsStateWithLifecycle()
+                                            val soundPowerTasks by libraryViewModel.soundPowerTasks.collectAsStateWithLifecycle()
+                                            val isLoadingFriendRank by libraryViewModel.isLoadingFriendRank.collectAsStateWithLifecycle()
+                                            val privateSessions by libraryViewModel.privateSessions.collectAsStateWithLifecycle()
+                                            val activeSessionMessages by libraryViewModel.activeSessionMessages.collectAsStateWithLifecycle()
+                                            val isLoadingMessages by libraryViewModel.isLoadingMessages.collectAsStateWithLifecycle()
+                                            val isSendingMessage by libraryViewModel.isSendingMessage.collectAsStateWithLifecycle()
                                             val allCloudPlaylists = remember(cloudCreatedPlaylists, cloudCollectedPlaylists) {
                                                 cloudCreatedPlaylists + cloudCollectedPlaylists
                                             }
@@ -1575,11 +1827,32 @@ fun MainScreen(
                                                 isLoadingInsights = isLoadingInsights,
                                                 dislikeOverview = dislikeOverview,
                                                 isLoadingDislikes = isLoadingDislikes,
+                                                followUsers = followUsers,
+                                                fansUsers = fansUsers,
+                                                isLoadingSocial = isLoadingSocial,
+                                                friendListenRank = friendListenRank,
+                                                soundPowerTasks = soundPowerTasks,
+                                                isLoadingFriendRank = isLoadingFriendRank,
+                                                privateSessions = privateSessions,
+                                                activeSessionMessages = activeSessionMessages,
+                                                isLoadingMessages = isLoadingMessages,
+                                                isSendingMessage = isSendingMessage,
                                                 onCheckCredential = { libraryViewModel.checkCredentialStatus() },
                                                 onRefreshInsights = { libraryViewModel.refreshAccountInsights() },
                                                 onRefreshDislikes = { category -> libraryViewModel.refreshDislikeList(category) },
                                                 onRemoveDislikeItem = { category, id -> libraryViewModel.removeDislikeItem(category, id) },
                                                 onClearAllDislikedSongs = { libraryViewModel.clearAllDislikedSongs() },
+                                                onRefreshSocial = { libraryViewModel.refreshSocialRelations() },
+                                                onRefreshFriendRank = { libraryViewModel.refreshFriendRankAndTasks() },
+                                                onToggleLikeFriendRank = { uin -> libraryViewModel.toggleLikeFriendRank(uin) },
+                                                onRefreshMessages = { libraryViewModel.refreshPrivateSessions() },
+                                                onOpenMessageSession = { session ->
+                                                    libraryViewModel.loadPrivateMessages(session.sessionId, session.userId)
+                                                },
+                                                onSendMessage = { session, text, onDone ->
+                                                    libraryViewModel.sendPrivateMessage(session, text, onDone)
+                                                },
+                                                onMarkAllMessagesRead = { libraryViewModel.markAllPrivateMessagesRead() },
                                                 onPlaySongs = { items, index ->
                                                     musicPlayerViewModel.playSongs(items, index)
                                                 },
@@ -1594,6 +1867,7 @@ fun MainScreen(
                                                     navigateTo(Screen.OnlinePlaylist(dissId, name, coverUrl))
                                                 },
                                                 onNavigateToSettings = { navigateTo(Screen.Settings) },
+                                                onChatOpenChange = { accountChatOpen = it },
                                                 onBack = {
                                                     if (navBackStack.size > 1) {
                                                         navBackStack = navBackStack.dropLast(1)
@@ -1671,6 +1945,7 @@ fun MainScreen(
                                                         currentRoute = navBackStack.last()
                                                     }
                                                 },
+                                                fullBleedImmersive = fullBleedStaticCover,
                                                 bottomPadding = pageBottomPadding,
                                                 onRemoveSongs = { ids ->
                                                     libraryViewModel.removeSongsFromPlaylist(screen.playlistId, ids)
@@ -1690,16 +1965,43 @@ fun MainScreen(
                                                     cloudCollectedPlaylists.any { it.dissId == screen.dissId } ||
                                                     customPlaylists.any { it.name == screen.playlistName }
                                             }
+                                            val ownedCloudPlaylist = remember(cloudCreatedPlaylists, screen.dissId) {
+                                                cloudCreatedPlaylists.firstOrNull {
+                                                    it.dissId == screen.dissId && it.dirId > 0
+                                                }
+                                            }
                                             OnlinePlaylistDetailPage(
                                                 fetchKey = screen.dissId,
                                                 title = screen.playlistName,
                                                 coverUrl = screen.coverUrl,
+                                                shareUrl = ShareLinkParser.buildPlaylistShareUrl(screen.dissId),
+                                                deepLinkUrl = ShareLinkParser.buildPlaylistDeepLink(screen.dissId),
                                                 isSaved = isSavedPlaylist,
                                                 onToggleSavePlaylist = {
                                                     libraryViewModel.toggleCollectOnlinePlaylist(
                                                         dissId = screen.dissId,
                                                         save = !isSavedPlaylist,
                                                     )
+                                                },
+                                                fullBleedImmersive = fullBleedStaticCover,
+                                                onOpenComments = if (screen.dissId.isNotBlank() && screen.dissId.all(Char::isDigit)) {
+                                                    {
+                                                        detailCommentTarget = Triple(
+                                                            screen.dissId,
+                                                            screen.playlistName,
+                                                            com.ianmusica.android.domain.CommentBizType.PLAYLIST,
+                                                        )
+                                                    }
+                                                } else null,
+                                                onReorderTracks = ownedCloudPlaylist?.let { owned ->
+                                                    { reordered, onDone ->
+                                                        libraryViewModel.reorderCloudPlaylist(
+                                                            dirId = owned.dirId,
+                                                            tid = owned.dissId.toLongOrNull() ?: 0L,
+                                                            songs = reordered,
+                                                            onResult = onDone,
+                                                        )
+                                                    }
                                                 },
                                                 onLoad = { loadPlaylist(screen.dissId) },
                                                 onBack = {
@@ -1755,6 +2057,7 @@ fun MainScreen(
                                                 title = screen.playlistName,
                                                 coverUrl = screen.cover,
                                                 subtitle = stringResource(R.string.main_toplist_subtitle),
+                                                fullBleedImmersive = fullBleedStaticCover,
                                                 onLoad = { loadToplist(screen.topId) },
                                                 onBack = {
                                                     navBackStack = navBackStack.dropLast(1)
@@ -1840,6 +2143,7 @@ fun MainScreen(
                                                         musicPlayerViewModel.playOrPause()
                                                     }
                                                 },
+                                                userEncryptUin = userProfile?.encryptUin.orEmpty(),
                                                 showBackButton = !useTabletLayout,
                                                 bottomPadding = pageBottomPadding,
                                             )
@@ -1858,6 +2162,14 @@ fun MainScreen(
                                                 isSaved = isSavedAlbum,
                                                 onToggleSaveAlbum = { albumId, save ->
                                                     libraryViewModel.toggleCollectAlbum(albumId, save)
+                                                },
+                                                fullBleedImmersive = fullBleedStaticCover,
+                                                onOpenComments = { numericAlbumId, albumTitle ->
+                                                    detailCommentTarget = Triple(
+                                                        numericAlbumId,
+                                                        albumTitle,
+                                                        com.ianmusica.android.domain.CommentBizType.ALBUM,
+                                                    )
                                                 },
                                                 onBack = {
                                                     navBackStack = navBackStack.dropLast(1)
@@ -1888,6 +2200,16 @@ fun MainScreen(
                                                 onAddToPlaylist = { song -> showAddToPlaylistDialog = song },
                                                 onOpenArtist = { artistId, artistName ->
                                                     navigateTo(Screen.ArtistDetail(artistId, artistName))
+                                                },
+                                                onOpenSongArtists = { song ->
+                                                    openResolvedArtists(
+                                                        songmid = song.id,
+                                                        songTitle = song.title,
+                                                        fallbackArtistId = song.artistId,
+                                                        artistText = song.artist,
+                                                        knownArtists = song.artists,
+                                                        closePlayerOnNavigate = false,
+                                                    )
                                                 },
                                                 bottomPadding = pageBottomPadding,
                                             )
@@ -1939,6 +2261,14 @@ fun MainScreen(
                                                 },
                                                 onOpenArtist = { artist ->
                                                     navigateTo(Screen.ArtistDetail(artist.id, artist.name, artist.coverUrl))
+                                                },
+                                                onOpenMv = { mv ->
+                                                    if (playbackState.isPlaying) {
+                                                        wasPlayingBeforeMv = true
+                                                        pausedTitleBeforeMv = playbackState.currentTitle
+                                                        musicPlayerViewModel.playOrPause()
+                                                    }
+                                                    activeSongMv = mv
                                                 },
                                                 bottomPadding = pageBottomPadding,
                                             )
@@ -2100,7 +2430,7 @@ fun MainScreen(
                             cornerRadiusProvider = { currentCornerRadius(playerExpandAnim.value) },
                         )
                         .layerBackdrop(playerContentBackdrop, reuseContent = true)
-                        .trackBackdropPosition(playerContentBackdrop),
+                        .trackBackdropPosition(playerContentBackdrop, liveBackdropFrame),
                 ) {
                     FullScreenPlayer(
                         viewModel = musicPlayerViewModel,
@@ -2110,6 +2440,7 @@ fun MainScreen(
                         onOptionsClick = { showOptionsBottomSheet = true },
                         onCommentsClick = { showCommentSheet = true },
                         onSleepTimerClick = { showSleepTimerDialog = true },
+                        onOpenLyricPoster = { lines -> lyricPosterLines = lines },
                         onArtistClick = { openCurrentPlayerArtist() },
                         initialTabletPanel = pendingTabletPlayerPanel,
                         tabletPanelRequestKey = tabletPlayerPanelNonce,
@@ -2144,7 +2475,11 @@ fun MainScreen(
                             isDraggingPlayer = true
                             val travel = (rootHostSize.height.toFloat() * 0.62f).coerceAtLeast(320f)
                             val nextP = (1f - draggedDownPx / travel).coerceIn(0.04f, 1f)
-                            coroutineScope.launch { playerExpandAnim.snapTo(nextP) }
+                            coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                if (isDraggingPlayer) {
+                                    playerExpandAnim.snapTo(nextP)
+                                }
+                            }
                         },
                         onVerticalDragEnd = { totalDragDownPx, velocityY ->
                             val travel = (rootHostSize.height.toFloat() * 0.62f).coerceAtLeast(320f)
@@ -2350,8 +2685,32 @@ fun MainScreen(
                             )
                         },
                         onCommentsClick = { showCommentSheet = true },
+                        onAlbumClick = if (playbackState.currentTitle.isNotBlank()) {
+                            { openCurrentPlayerAlbum() }
+                        } else null,
                         onSongInfoClick = { showSongInfoSheet = true },
                         onRelationsClick = { showRelationsSheet = true },
+                        onSheetMusicClick = run {
+                            val sheetMid = playbackState.effectiveOnlineSongmid.ifBlank { playbackState.currentSongmid }
+                            if (sheetMid.isNotBlank() && !com.ianmusica.android.domain.LocalTrackIds.isLocalTrackId(sheetMid)) {
+                                {
+                                    isFullScreenPlayerOpen = false
+                                    navigateTo(Screen.SheetMusic(sheetMid, playbackState.currentTitle))
+                                }
+                            } else null
+                        },
+                        onAiDictClick = { showAiDictSheet = true },
+                        onDislikeClick = run {
+                            val dislikeMid = playbackState.effectiveOnlineSongmid.ifBlank { playbackState.currentSongmid }
+                            if (libraryViewModel.isDislikeFeatureReady && userProfile != null &&
+                                dislikeMid.isNotBlank() && !com.ianmusica.android.domain.LocalTrackIds.isLocalTrackId(dislikeMid)
+                            ) {
+                                {
+                                    libraryViewModel.dislikeSong(dislikeMid)
+                                    musicPlayerViewModel.skipToNext()
+                                }
+                            } else null
+                        },
                         radioMode = radioMode,
                         onToggleRadioMode = { musicPlayerViewModel.toggleRadioMode() },
                         onDownloadClick = { musicPlayerViewModel.downloadCurrentTrack() },
@@ -2375,8 +2734,17 @@ fun MainScreen(
                         isDownloaded = musicPlayerViewModel.isCurrentTrackDownloaded(),
                         onDismiss = { showSongInfoSheet = false },
                         onArtistClick = { openCurrentPlayerArtist() },
+                        onAlbumClick = { openCurrentPlayerAlbum() },
                         dynamicCoverStatus = dynamicCoverStatus,
                         insight = songInsight,
+                        onMvClick = { mv ->
+                            if (playbackState.isPlaying) {
+                                wasPlayingBeforeMv = true
+                                pausedTitleBeforeMv = playbackState.currentTitle
+                                musicPlayerViewModel.playOrPause()
+                            }
+                            activeSongMv = mv
+                        },
                     )
                 }
 
@@ -2399,14 +2767,125 @@ fun MainScreen(
                         onPlaylistClick = { playlist ->
                             navigateTo(Screen.OnlinePlaylist(playlist.id, playlist.title, playlist.coverUrl))
                         },
+                        onMvClick = { mv ->
+                            if (playbackState.isPlaying) {
+                                wasPlayingBeforeMv = true
+                                pausedTitleBeforeMv = playbackState.currentTitle
+                                musicPlayerViewModel.playOrPause()
+                            }
+                            activeSongMv = mv
+                        },
                     )
                 }
 
                 }
-                if (showCommentSheet && playbackState.currentSongmid.isNotEmpty()) {
+
+                activeSongMv?.let { tappedMv ->
+                    val songMvViewModel: com.ianmusica.android.ui.mv.MvViewModel =
+                        hiltViewModel(key = "song_insight_mv")
+                    val songMvPlayerState by songMvViewModel.playerState.collectAsStateWithLifecycle()
+                    LaunchedEffect(tappedMv.vid) {
+                        songMvViewModel.openMv(tappedMv)
+                    }
+                    songMvPlayerState?.let { active ->
+                        com.ianmusica.android.ui.mv.MvPlayerDialog(
+                            state = active,
+                            onSelectQuality = { songMvViewModel.selectQuality(it) },
+                            onRetry = { songMvViewModel.openMv(active.mv) },
+                            onDismiss = {
+                                songMvViewModel.closeMv()
+                                activeSongMv = null
+                                offerResumeAfterMv()
+                            },
+                        )
+                    }
+                }
+                if (showAiDictSheet) {
+                    com.ianmusica.android.ui.components.AiLyricDictBottomSheet(
+                        songTitle = playbackState.currentTitle,
+                        entries = playbackState.aiDictEntries,
+                        onSeekTo = { posMs -> musicPlayerViewModel.seekTo(posMs) },
+                        onDismiss = { showAiDictSheet = false },
+                    )
+                }
+
+                if (showSingerPlazaSheet) {
+                    val plazaVm: AlbumArtistViewModel = hiltViewModel(key = "browse_singer_plaza")
+                    com.ianmusica.android.ui.browse.SingerPlazaSheet(
+                        viewModel = plazaVm,
+                        onSelectArtist = { artist ->
+                            navigateTo(Screen.ArtistDetail(artist.id, artist.name, artist.coverUrl))
+                        },
+                        onDismiss = { showSingerPlazaSheet = false },
+                    )
+                }
+
+                if (showAllToplistsSheet) {
+                    val toplistGroups = (homeUiState as? HomeUiState.Success)?.toplistGroups.orEmpty()
+                    com.ianmusica.android.ui.browse.AllToplistsSheet(
+                        groups = toplistGroups,
+                        onSelectToplist = { tl ->
+                            navigateTo(Screen.ToplistDetail(tl.id, tl.title, tl.coverUrl))
+                        },
+                        onDismiss = { showAllToplistsSheet = false },
+                    )
+                }
+
+                if (showNewReleasesSheet) {
+                    com.ianmusica.android.ui.browse.NewReleasesSheet(
+                        viewModel = homeViewModel,
+                        onSelectAlbum = { album ->
+                            navigateTo(Screen.AlbumDetail(album.id, album.name, album.coverUrl))
+                        },
+                        onPlaySongs = { songs, idx ->
+                            musicPlayerViewModel.playSongs(songs, idx)
+                        },
+                        onDismiss = { showNewReleasesSheet = false },
+                    )
+                }
+
+                detailCommentTarget?.let { (bizId, targetTitle, bizType) ->
+                    val detailCommentVm: CommentViewModel =
+                        hiltViewModel(key = "detail_comment_${bizType.name}_$bizId")
+                    CommentSheet(
+                        songmid = bizId,
+                        songTitle = targetTitle,
+                        bizType = bizType,
+                        viewModel = detailCommentVm,
+                        onDismiss = { detailCommentTarget = null },
+                        onLoginClick = {
+                            detailCommentTarget = null
+                            navigateTo(Screen.Account)
+                        },
+                        currentUserNickname = userProfile?.nickname.orEmpty(),
+                        currentUserAvatarUrl = userProfile?.avatarUrl.orEmpty(),
+                    )
+                }
+
+                artistPickerState?.let { (pickedTitle, pickedArtists) ->
+                    com.ianmusica.android.ui.components.ArtistPickerBottomSheet(
+                        artists = pickedArtists,
+                        songTitle = pickedTitle,
+                        onSelectArtist = { artist ->
+                            artistPickerState = null
+                            isFullScreenPlayerOpen = false
+                            navigateTo(
+                                Screen.ArtistDetail(
+                                    artist.id,
+                                    artist.name,
+                                    com.ianmusica.android.network.QqCoverUrlUtils.artistArtUrl(artist.id, 500),
+                                ),
+                            )
+                        },
+                        onDismiss = { artistPickerState = null },
+                    )
+                }
+
+                val commentSongMid = playbackState.effectiveOnlineSongmid.ifBlank { playbackState.currentSongmid }
+                if (showCommentSheet && commentSongMid.isNotEmpty()) {
                     val commentViewModel: CommentViewModel = hiltViewModel()
                     CommentSheet(
-                        songmid = playbackState.currentSongmid,
+                        songmid = commentSongMid,
                         songTitle = playbackState.currentTitle,
                         viewModel = commentViewModel,
                         onDismiss = { showCommentSheet = false },
@@ -2415,6 +2894,7 @@ fun MainScreen(
                             isFullScreenPlayerOpen = false
                             navigateTo(Screen.Account)
                         },
+                        onSeekToMoment = { posMs -> musicPlayerViewModel.seekTo(posMs) },
                         currentUserNickname = userProfile?.nickname.orEmpty(),
                         currentUserAvatarUrl = userProfile?.avatarUrl.orEmpty(),
                     )
@@ -2425,14 +2905,30 @@ fun MainScreen(
                         .collectAsStateWithLifecycle()
                     val sleepTimerRemainingMs by musicPlayerViewModel.sleepTimerRemainingMsFlow
                         .collectAsStateWithLifecycle()
+                    val sleepTimerFadeOut by musicPlayerViewModel.sleepTimerFadeOutFlow
+                        .collectAsStateWithLifecycle(initialValue = true)
                     SleepTimerDialog(
                         onDismiss = { showSleepTimerDialog = false },
                         onTimerSet = { minutes -> musicPlayerViewModel.setSleepTimer(minutes) },
                         playUntilEndActive = playUntilEndActive,
                         onPlayUntilEndChange = { enabled -> musicPlayerViewModel.setPlayUntilEnd(enabled) },
+                        fadeOutEnabled = sleepTimerFadeOut,
+                        onFadeOutChange = { enabled -> musicPlayerViewModel.setSleepTimerFadeOut(enabled) },
                         timerActive = sleepTimerActive,
                         remainingMs = sleepTimerRemainingMs,
                         backdrop = modalSheetBackdrop,
+                    )
+                }
+
+                lyricPosterLines?.takeIf { it.isNotEmpty() }?.let { posterLines ->
+                    val albumPalette by musicPlayerViewModel.albumPaletteFlow.collectAsStateWithLifecycle()
+                    LyricPosterSheet(
+                        lines = posterLines,
+                        songTitle = playbackState.currentTitle,
+                        songArtist = playbackState.currentArtist,
+                        coverUrl = playbackState.currentAlbumUrl,
+                        albumPalette = albumPalette,
+                        onDismiss = { lyricPosterLines = null },
                     )
                 }
 
@@ -2458,6 +2954,11 @@ fun MainScreen(
                     )
                 }
             }
+
+            // ── 圣诞限定全屏氛围特效：本地 12/24–12/25 自动飘雪、光斑与圣诞老人雪橇；到期自动消失，不拦截触摸 ──
+            ChristmasSurpriseOverlay(
+                modifier = Modifier.zIndex(0.7f),
+            )
 
             AppToastHost(
                 backdrop = modalSheetBackdrop,

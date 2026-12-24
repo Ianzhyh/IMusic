@@ -52,6 +52,9 @@ class PlaybackSessionConnector @Inject constructor(
     @Volatile
     private var isConnecting: Boolean = false
 
+    @Volatile
+    private var released = false
+
     fun connect(
         onConnected: (MediaController) -> Unit,
         onPlaylistRestored: (List<PlaylistItem>) -> Unit,
@@ -62,6 +65,7 @@ class PlaybackSessionConnector @Inject constructor(
         onConnectFailed: () -> Unit = {},
     ) {
         if (mediaController != null || isConnecting) return
+        released = false
         isConnecting = true
         val sessionToken = SessionToken(context, ComponentName(context, IanMusicService::class.java))
         val future = MediaController.Builder(context, sessionToken).buildAsync()
@@ -72,6 +76,10 @@ class PlaybackSessionConnector @Inject constructor(
             } catch (e: Exception) {
                 Log.e(TAG, "MediaController buildAsync failed", e)
                 onConnectFailed()
+                return@addListener
+            }
+            if (released) {
+                runCatching { controller.release() }
                 return@addListener
             }
             mediaController = controller
