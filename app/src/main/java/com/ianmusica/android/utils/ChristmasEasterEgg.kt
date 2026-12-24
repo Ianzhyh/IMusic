@@ -14,6 +14,21 @@ internal object ChristmasEasterEgg {
     private const val START_DAY = 24
     private const val END_DAY = 26
 
+    /** 每次打开应用只飘一轮的开场雪时长（秒），45 秒后自动淡出停止，绝不整日循环。 */
+    const val SNOW_BURST_SECONDS = 45f
+    const val SNOW_FADE_IN_SECONDS = 0.55f
+    const val SNOW_FADE_OUT_SECONDS = 1.6f
+
+    /** 开场雪的淡入/保持/淡出音量包络（0..1）：两端为 0（自动退场），中段为 1。 */
+    fun snowBurstAlpha(elapsedSeconds: Float): Float {
+        if (elapsedSeconds <= 0f || elapsedSeconds >= SNOW_BURST_SECONDS) return 0f
+        val fadeIn = (elapsedSeconds / SNOW_FADE_IN_SECONDS).coerceIn(0f, 1f)
+        val fadeOut = ((SNOW_BURST_SECONDS - elapsedSeconds) / SNOW_FADE_OUT_SECONDS).coerceIn(0f, 1f)
+        return minOf(smoothstep(fadeIn), smoothstep(fadeOut))
+    }
+
+    private fun smoothstep(value: Float): Float = value * value * (3f - 2f * value)
+
     fun isActive(now: ZonedDateTime): Boolean =
         !now.isBefore(windowStart(now.year, now.zone)) && now.isBefore(windowEndExclusive(now.year, now.zone))
 

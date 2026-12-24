@@ -13,7 +13,7 @@
 [![License](https://img.shields.io/badge/license-GPL--3.0-orange)](LICENSE)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.4.21-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![Compose](https://img.shields.io/badge/Jetpack%20Compose-Material3-4285F4?logo=jetpackcompose&logoColor=white)](https://developer.android.com/jetpack/compose)
-[![Tests](https://img.shields.io/badge/tests-1024%20passing-brightgreen)](#参与贡献)
+[![Tests](https://img.shields.io/badge/tests-1025%20passing-brightgreen)](#参与贡献)
 
 [下载](#下载) · [功能](#功能特性) · [截图](#界面预览) · [构建](#从源码构建) · [常见问题](#常见问题)
 
@@ -239,7 +239,7 @@ app/src/main/java/com/ianmusica/android/
 ./gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain
 ```
 
-当前单元测试 **1024 个，全部通过**。新增功能请同步补充测试与 `values-en/strings.xml` 英文文案。
+当前单元测试 **1025 个，全部通过**。新增功能请同步补充测试与 `values-en/strings.xml` 英文文案。
 
 ---
 

@@ -1113,12 +1113,13 @@ fun SettingsPage(
                     )
                 }
                 // 圣诞限定：仅本地 12/24–12/25 窗口给应用图标戴圣诞帽，到期自动消失（不写偏好）。
+                // 用整层透明 Canvas 的锚点把帽檐中点对准图标中心（不再把帽子整体 -12° 拧歪）；帽檐水平压住图标上沿。
                 if (christmasActive) {
                     ChristmasSantaHat(
                         modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .offset(x = 6.dp, y = (-8).dp)
-                            .size(44.dp),
+                            .align(Alignment.TopCenter)
+                            .offset(y = (-24).dp)
+                            .size(48.dp),
                     )
                 }
             }

@@ -6,11 +6,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -57,38 +59,48 @@ internal fun rememberChristmasEasterEggActive(): State<Boolean> {
 
 /**
  * 全屏圣诞氛围特效层：只负责绘制，不申请触摸/焦点，不参与布局测量，完全透传点击滑动。
+ * - 每次打开应用只飘一轮“开场雪”（约 45 秒含淡入/淡出），时间到自动淡出并彻底停止帧循环，绝不整日下雪；
  * - 飘雪：近/中/远三层景深，含六角结晶雪花与柔光雪粒；
- * - 光斑：暖金/莓红/松绿/冰蓝四色虚化灯产生的柔和 bokeh；
- * - 星芒：散落微光闪烁，冬夜氛围；
- * - 圣诞老人雪橇：每 30 秒从左向右掠过并洒下星尘；
+ * - 光斑：暖金/莓红/松绿/冰蓝四色虚化灯产生的柔和 bokeh（静态缓慢呼吸，无持续帧循环）；
+ * - 星芒：散落微光；
+ * - 开场雪结束后自动清空所有装饰，恢复纯黑/纯白页面；离开再进入才会重新下一轮开场雪。
  * 窗口外不组合、不启动帧循环，零常驻开销。
  */
 @Composable
 fun ChristmasSurpriseOverlay(modifier: Modifier = Modifier) {
     val active by rememberChristmasEasterEggActive()
-    if (!active) return
+    // 每个组合生命周期（每次启动/进入根界面）只播一轮；播放完后 finished 置 true，永久停画。
+    var finished by remember { mutableStateOf(false) }
+    if (!active || finished) return
 
     val isDark = LocalGlassColors.current.isDark
     val flakes = remember { buildSnowflakes() }
     val orbs = remember { buildBokehOrbs() }
     val sparkles = remember { buildSparkles() }
-    var elapsedSeconds by remember { mutableStateOf(0f) }
+    var elapsedSeconds by remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(Unit) {
         var startNanos = 0L
         while (true) {
-            withFrameNanos { frameNanos ->
+            val keepGoing = withFrameNanos { frameNanos ->
                 if (startNanos == 0L) startNanos = frameNanos
-                elapsedSeconds = ((frameNanos - startNanos) / 1_000_000_000.0).toFloat()
+                val elapsed = ((frameNanos - startNanos) / 1_000_000_000.0).toFloat()
+                elapsedSeconds = elapsed
+                elapsed < ChristmasEasterEgg.SNOW_BURST_SECONDS
             }
+            if (!keepGoing) break
         }
+        // 到点自动退场：从组合树移除画布，帧循环和绘制负载归零。
+        finished = true
     }
 
-    Canvas(modifier = modifier.fillMaxSize()) {
+    val burstAlpha = ChristmasEasterEgg.snowBurstAlpha(elapsedSeconds)
+    if (burstAlpha <= 0f) return
+
+    Canvas(modifier = modifier.fillMaxSize().graphicsLayer { alpha = burstAlpha }) {
         // 只在绘制期读取时钟状态；逐帧只重绘，不触发重组、不阻塞主线程输入。
-        val t = elapsedSeconds
         drawChristmasMagic(
-            t = t,
+            t = elapsedSeconds,
             isDark = isDark,
             flakes = flakes,
             orbs = orbs,
@@ -557,64 +569,103 @@ private fun DrawScope.drawReindeer(
     line(8.6f, -6.5f, 12.4f, -7.6f, 1.7f, Color(0xFFFFE3A0).copy(alpha = color.alpha * 0.9f))
 }
 
+/** 帽檐中心锚点的画布内归一化坐标（由界面按图标中心对齐）。 */
+internal const val SantaHatAnchorX = 0.5f
+internal const val SantaHatAnchorY = 0.78f
+
 /**
- * 设置 → 关于 页应用图标上的圣诞帽（纯矢量，不依赖位图）；仅每年 12/24–12/25 本地窗口展示。
+ * 圣诞帽（纯矢量，不依赖位图）。固定水平竖直，不做反方向歪斜：
+ * - 红色帽身以中线为轴，帽尖自然向右侧轻垂，避免整顶帽子“倒扣”；
+ * - 宽暖白绒帽檐水平坐在应用图标顶部，绒球正落在帽尖；
+ * - 帽檐锚点固定在 (SantaHatAnchorX, SantaHatAnchorY)，界面只需把锚点对准图标中心即可。
  */
 @Composable
 internal fun ChristmasSantaHat(modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
-        rotate(degrees = -12f, pivot = Offset(w * 0.54f, h * 0.56f)) {
-            // 压在图标上的柔和投影
-            drawOval(color = Color(0x33000000), topLeft = Offset(w * 0.16f, h * 0.70f), size = Size(w * 0.68f, h * 0.16f))
-            // 红色帽身（向右侧垂下）
-            val cap = Path().apply {
-                moveTo(w * 0.19f, h * 0.74f)
-                cubicTo(w * 0.21f, h * 0.50f, w * 0.44f, h * 0.17f, w * 0.86f, h * 0.15f)
-                cubicTo(w * 0.80f, h * 0.28f, w * 0.71f, h * 0.48f, w * 0.74f, h * 0.74f)
-                close()
-            }
-            drawPath(cap, color = Color(0xFFD93546))
-            // 帽身暗部褶皱
-            val fold = Path().apply {
-                moveTo(w * 0.63f, h * 0.31f)
-                cubicTo(w * 0.66f, h * 0.46f, w * 0.70f, h * 0.61f, w * 0.74f, h * 0.74f)
-                lineTo(w * 0.61f, h * 0.74f)
-                cubicTo(w * 0.60f, h * 0.58f, w * 0.59f, h * 0.43f, w * 0.63f, h * 0.31f)
-                close()
-            }
-            drawPath(fold, color = Color(0x22000000))
-            // 帽身高光弧
-            val shine = Path().apply {
-                moveTo(w * 0.28f, h * 0.60f)
-                cubicTo(w * 0.34f, h * 0.37f, w * 0.50f, h * 0.215f, w * 0.70f, h * 0.195f)
-            }
-            drawPath(shine, color = Color(0x66FFFFFF), style = Stroke(width = w * 0.035f, cap = StrokeCap.Round))
-            // 白色毛绒帽檐
-            drawRoundRect(
-                color = Color(0xFFE6D8CA),
-                topLeft = Offset(w * 0.145f, h * 0.66f),
-                size = Size(w * 0.69f, h * 0.20f),
-                cornerRadius = CornerRadius(w * 0.10f, w * 0.10f),
-            )
-            drawRoundRect(
-                color = Color(0xFFFFF8F2),
-                topLeft = Offset(w * 0.145f, h * 0.625f),
-                size = Size(w * 0.69f, h * 0.205f),
-                cornerRadius = CornerRadius(w * 0.1025f, w * 0.1025f),
-            )
-            drawRoundRect(
-                color = Color(0x66FFFFFF),
-                topLeft = Offset(w * 0.19f, h * 0.655f),
-                size = Size(w * 0.58f, h * 0.05f),
-                cornerRadius = CornerRadius(w * 0.025f, w * 0.025f),
-            )
-            // 暖白绒球
-            drawCircle(color = Color(0x33000000), radius = w * 0.123f, center = Offset(w * 0.86f, h * 0.185f))
-            drawCircle(color = Color(0xFFE6D8CA), radius = w * 0.118f, center = Offset(w * 0.855f, h * 0.17f))
-            drawCircle(color = Color(0xFFFDF6EE), radius = w * 0.108f, center = Offset(w * 0.85f, h * 0.16f))
-            drawCircle(color = Color(0x99FFFFFF), radius = w * 0.035f, center = Offset(w * 0.83f, h * 0.13f))
+        fun px(x: Float): Float = w * x
+        fun py(y: Float): Float = h * y
+
+        // 帽檐下的柔和贴合阴影（贴着图标上缘，不歪到一侧）
+        drawOval(
+            color = Color(0x29000000),
+            topLeft = Offset(px(0.185f), py(0.745f)),
+            size = Size(px(0.63f), py(0.12f)),
+        )
+
+        // 红色帽身：底部与帽檐等宽、居中对称，顶部自然收拢并向右轻弯。
+        val cap = Path().apply {
+            moveTo(px(0.185f), py(0.76f))
+            cubicTo(px(0.20f), py(0.56f), px(0.26f), py(0.32f), px(0.43f), py(0.20f))
+            cubicTo(px(0.53f), py(0.13f), px(0.67f), py(0.115f), px(0.79f), py(0.22f))
+            cubicTo(px(0.74f), py(0.31f), px(0.715f), py(0.41f), px(0.72f), py(0.515f))
+            cubicTo(px(0.725f), py(0.60f), px(0.755f), py(0.68f), px(0.815f), py(0.76f))
+            close()
         }
+        drawPath(
+            path = cap,
+            brush = Brush.horizontalGradient(
+                colorStops = arrayOf(
+                    0f to Color(0xFFF55A66),
+                    0.34f to Color(0xFFE23A4C),
+                    0.68f to Color(0xFFC9253B),
+                    1f to Color(0xFFA8172F),
+                ),
+                startX = px(0.18f),
+                endX = px(0.82f),
+            ),
+        )
+
+        // 右侧顺着帽锥走向的深红折痕（增加丝绒体积感，不改变轮廓）
+        val fold = Path().apply {
+            moveTo(px(0.63f), py(0.30f))
+            cubicTo(px(0.66f), py(0.45f), px(0.69f), py(0.61f), px(0.755f), py(0.76f))
+            lineTo(px(0.64f), py(0.76f))
+            cubicTo(px(0.60f), py(0.62f), px(0.585f), py(0.46f), px(0.62f), py(0.335f))
+            close()
+        }
+        drawPath(fold, color = Color(0x22000000))
+
+        // 帽身左侧的柔和高光条
+        val shine = Path().apply {
+            moveTo(px(0.265f), py(0.68f))
+            cubicTo(px(0.29f), py(0.53f), px(0.35f), py(0.36f), px(0.51f), py(0.25f))
+        }
+        drawPath(
+            path = shine,
+            color = Color(0x5CFFFFFF),
+            style = Stroke(width = px(0.045f), cap = StrokeCap.Round),
+        )
+
+        // 白色毛绒帽檐：水平胶囊，居中压在红色帽身底缘（先暗底、后亮面、最后高光）。
+        val brimLeft = px(0.135f)
+        val brimWidth = px(0.73f)
+        drawRoundRect(
+            color = Color(0xFFE1D0C1),
+            topLeft = Offset(brimLeft, py(0.725f)),
+            size = Size(brimWidth, py(0.185f)),
+            cornerRadius = CornerRadius(minOf(brimWidth * 0.27f, py(0.0925f)), minOf(brimWidth * 0.27f, py(0.0925f))),
+        )
+        drawRoundRect(
+            color = Color(0xFFFFF8F1),
+            topLeft = Offset(brimLeft, py(0.69f)),
+            size = Size(brimWidth, py(0.175f)),
+            cornerRadius = CornerRadius(minOf(brimWidth * 0.27f, py(0.0875f)), minOf(brimWidth * 0.27f, py(0.0875f))),
+        )
+        drawRoundRect(
+            color = Color(0x80FFFFFF),
+            topLeft = Offset(px(0.225f), py(0.723f)),
+            size = Size(px(0.55f), py(0.040f)),
+            cornerRadius = CornerRadius(px(0.02f), px(0.02f)),
+        )
+
+        // 白色毛绒球：正好落在向右轻垂的帽尖，居中于红色帽尖末端。
+        val pomX = px(0.79f)
+        val pomY = py(0.205f)
+        drawCircle(color = Color(0x29000000), radius = px(0.104f), center = Offset(pomX + px(0.005f), pomY + py(0.015f)))
+        drawCircle(color = Color(0xFFE7D9CC), radius = px(0.103f), center = Offset(pomX, pomY))
+        drawCircle(color = Color(0xFFFDF8F1), radius = px(0.094f), center = Offset(pomX - px(0.007f), pomY - py(0.007f)))
+        drawCircle(color = Color(0xA6FFFFFF), radius = px(0.032f), center = Offset(pomX - px(0.026f), pomY - py(0.026f)))
     }
 }

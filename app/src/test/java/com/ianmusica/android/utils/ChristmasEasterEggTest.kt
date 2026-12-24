@@ -53,4 +53,19 @@ class ChristmasEasterEggTest {
     fun `winter window is not active in summer`() {
         assertFalse(ChristmasEasterEgg.isActive(ZonedDateTime.of(2026, 7, 25, 12, 0, 0, 0, zone)))
     }
+
+    @Test
+    fun `snow burst fades in holds then fully fades out and never loops`() {
+        assertEquals(0f, ChristmasEasterEgg.snowBurstAlpha(-0.1f), 0f)
+        assertEquals(0f, ChristmasEasterEgg.snowBurstAlpha(0f), 0f)
+        val entering = ChristmasEasterEgg.snowBurstAlpha(0.3f)
+        assertTrue(entering > 0f && entering < 1f)
+        assertEquals(1f, ChristmasEasterEgg.snowBurstAlpha(1.2f), 0f)
+        assertEquals(1f, ChristmasEasterEgg.snowBurstAlpha(5f), 0f)
+        assertEquals(1f, ChristmasEasterEgg.snowBurstAlpha(30f), 0f)
+        val leaving = ChristmasEasterEgg.snowBurstAlpha(44.2f)
+        assertTrue(leaving > 0f && leaving < 1f)
+        assertEquals(0f, ChristmasEasterEgg.snowBurstAlpha(ChristmasEasterEgg.SNOW_BURST_SECONDS), 0f)
+        assertEquals(0f, ChristmasEasterEgg.snowBurstAlpha(60f), 0f)
+    }
 }
