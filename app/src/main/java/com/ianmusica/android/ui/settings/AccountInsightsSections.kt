@@ -193,7 +193,6 @@ internal fun AccountCredentialExpiredCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalGlassColors.current
-    val iconShape = remember { ContinuousRoundedRectangle(10.dp) }
     GlasmioGroupedList(modifier = modifier) {
         Row(
             modifier = Modifier
@@ -202,20 +201,12 @@ internal fun AccountCredentialExpiredCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(iconShape)
-                    .background(colors.destructive.copy(alpha = if (colors.isDark) 0.18f else 0.11f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                SfIcon(
-                    systemName = "exclamationmark.triangle.fill",
-                    contentDescription = null,
-                    tint = colors.destructive,
-                    size = 18.dp,
-                )
-            }
+            SfIcon(
+                systemName = "exclamationmark.triangle.fill",
+                contentDescription = null,
+                tint = colors.destructive,
+                size = 22.dp,
+            )
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp),

@@ -1,6 +1,7 @@
 package com.ianmusica.android.ui.components
 
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
+import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -199,5 +200,36 @@ class AdaptiveLayoutsTest {
 
         assertTrue(compactLandscapeLyricFontScaleMultiplier(340) < compactLandscapeLyricFontScaleMultiplier(380))
         assertTrue(compactLandscapeLyricFontScaleMultiplier(380) < compactLandscapeLyricFontScaleMultiplier(420))
+    }
+
+    @Test
+    fun `homeUnifiedSquareCardWidth 默认列数下各方形模块严格等大并响应自定义列数`() {
+        val phoneDefault = com.ianmusica.android.ui.listen.homeUnifiedSquareCardWidth(
+            maxWidth = 390.dp,
+            horizontalPadding = 20.dp,
+            columns = com.ianmusica.android.domain.HomeLayoutDefaults.DEFAULT_COLUMNS,
+        )
+        assertEquals(148.dp, phoneDefault)
+
+        val tabletDefault = com.ianmusica.android.ui.listen.homeUnifiedSquareCardWidth(
+            maxWidth = 1024.dp,
+            horizontalPadding = 28.dp,
+            columns = com.ianmusica.android.domain.HomeLayoutDefaults.DEFAULT_COLUMNS,
+        )
+        assertTrue("平板默认方卡应处于舒适区间，实得 $tabletDefault", tabletDefault in 152.dp..212.dp)
+
+        // 用户自定义列数变多时卡片平滑变小，变少时平滑变大
+        val denseCols = com.ianmusica.android.ui.listen.homeUnifiedSquareCardWidth(
+            maxWidth = 390.dp,
+            horizontalPadding = 20.dp,
+            columns = 4,
+        )
+        val wideCols = com.ianmusica.android.ui.listen.homeUnifiedSquareCardWidth(
+            maxWidth = 390.dp,
+            horizontalPadding = 20.dp,
+            columns = 2,
+        )
+        assertTrue(denseCols < phoneDefault)
+        assertTrue(wideCols > phoneDefault)
     }
 }

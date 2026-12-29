@@ -333,20 +333,12 @@ private fun ClassicQqQrLoginSection(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(
-            modifier = Modifier
-                .size(58.dp)
-                .clip(CircleShape)
-                .background(qqBlue.copy(alpha = 0.16f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            SfIcon(
-                systemName = "qrcode.viewfinder",
-                contentDescription = null,
-                tint = qqBlue,
-                size = 26.dp,
-            )
-        }
+        SfIcon(
+            systemName = "qrcode.viewfinder",
+            contentDescription = null,
+            tint = qqBlue,
+            size = 40.dp,
+        )
         Spacer(Modifier.height(10.dp))
         Text(
             text = stringResource(R.string.login_qq_scan_title),
@@ -520,20 +512,12 @@ private fun PhoneSmsLoginSection(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(
-            modifier = Modifier
-                .size(62.dp)
-                .clip(CircleShape)
-                .background(colors.accent.copy(alpha = 0.14f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            SfIcon(
-                systemName = "iphone.gen3",
-                contentDescription = null,
-                tint = colors.accent,
-                size = 28.dp,
-            )
-        }
+        SfIcon(
+            systemName = "iphone.gen3",
+            contentDescription = null,
+            tint = colors.accent,
+            size = 42.dp,
+        )
         Spacer(Modifier.height(12.dp))
         Text(
             text = stringResource(R.string.login_phone_title),
@@ -664,20 +648,12 @@ private fun QQMusicAppLoginSection(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(
-            modifier = Modifier
-                .size(58.dp)
-                .clip(CircleShape)
-                .background(qqMusicGreen.copy(alpha = 0.16f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            SfIcon(
-                systemName = "music.note",
-                contentDescription = null,
-                tint = qqMusicGreen,
-                size = 26.dp,
-            )
-        }
+        SfIcon(
+            systemName = "music.note",
+            contentDescription = null,
+            tint = qqMusicGreen,
+            size = 40.dp,
+        )
         Spacer(Modifier.height(10.dp))
         Text(
             text = stringResource(R.string.login_qqmusic_direct_title),
@@ -842,20 +818,12 @@ private fun WeChatLoginSection(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(
-            modifier = Modifier
-                .size(58.dp)
-                .clip(CircleShape)
-                .background(weChatGreen.copy(alpha = 0.16f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            SfIcon(
-                systemName = "message.fill",
-                contentDescription = null,
-                tint = weChatGreen,
-                size = 26.dp,
-            )
-        }
+        SfIcon(
+            systemName = "message.fill",
+            contentDescription = null,
+            tint = weChatGreen,
+            size = 40.dp,
+        )
         Spacer(Modifier.height(10.dp))
         Text(
             text = stringResource(R.string.login_wechat_title),

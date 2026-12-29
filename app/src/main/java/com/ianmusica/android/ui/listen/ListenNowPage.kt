@@ -1241,26 +1241,32 @@ private fun columnCardScale(columns: Int): Float =
     HomeLayoutDefaults.DEFAULT_COLUMNS.toFloat() /
         columns.coerceIn(HomeLayoutDefaults.MIN_COLUMNS, HomeLayoutDefaults.MAX_COLUMNS)
 
-private fun tabletAdaptiveCardWidth(
+/**
+ * 首页所有方形卡片行（推荐歌单 / 排行榜 / 懂你的新歌 / 编辑精选 / 最新发行）统一使用的单源尺寸计算：
+ * - 手机默认（columns = 3）：全部方形卡片严格等大 `148.dp × 148.dp`，整页形成规整统一的 Apple Music 栅格节奏；
+ * - 平板 / 横屏（>= 560dp）：全部方形卡片共享同一套列数与对齐边（中屏 3.3 张 / 宽屏 4.3 张 / 超宽屏 5.3 张），
+ *   用户若在模块设置中自定义列数（columns != 3），再按比例缩放。
+ */
+internal fun homeUnifiedSquareCardWidth(
     maxWidth: Dp,
     horizontalPadding: Dp,
-    spacing: Dp,
-    phoneWidth: Dp,
-    tabletVisibleMedium: Float,
-    tabletVisibleWide: Float,
-    tabletVisibleUltraWide: Float,
-    minTabletWidth: Dp,
-    maxTabletWidth: Dp,
+    columns: Int,
+    spacing: Dp = IanHomeCardSpacing,
 ): Dp {
+    val scale = HomeLayoutDefaults.DEFAULT_COLUMNS.toFloat() /
+        columns.coerceIn(HomeLayoutDefaults.MIN_COLUMNS, HomeLayoutDefaults.MAX_COLUMNS)
     val available = (maxWidth - horizontalPadding * 2).coerceAtLeast(80.dp)
-    if (maxWidth < 560.dp) return phoneWidth.coerceIn(84.dp, available)
-    val targetCount = when {
-        maxWidth >= 1040.dp -> tabletVisibleUltraWide
-        maxWidth >= 780.dp -> tabletVisibleWide
-        else -> tabletVisibleMedium
+    if (maxWidth < 560.dp) {
+        return (148.dp * scale).coerceIn(96.dp, available)
     }
-    val gapTotal = spacing * (targetCount - 1f).coerceAtLeast(0f)
-    return ((available - gapTotal) / targetCount).coerceIn(minTabletWidth, maxTabletWidth)
+    val baseCount = when {
+        maxWidth >= 1040.dp -> 5.3f
+        maxWidth >= 780.dp -> 4.3f
+        else -> 3.3f
+    }
+    val gapTotal = spacing * (baseCount - 1f).coerceAtLeast(0f)
+    val baseWidth = ((available - gapTotal) / baseCount).coerceIn(152.dp, 212.dp)
+    return (baseWidth * scale).coerceIn(112.dp, 260.dp)
 }
 
 @Composable
@@ -1271,19 +1277,12 @@ private fun PlaylistRow(
     onPlayClick: (PlaylistPreview) -> Unit,
 ) {
     val rowState = rememberLazyListState()
-    val scale = columnCardScale(columns)
     val horizontalPad = LocalListenRowHorizontalPadding.current
     val windowWidth = LocalHomeContentWidthDp.current
-    val cardWidth = tabletAdaptiveCardWidth(
+    val cardWidth = homeUnifiedSquareCardWidth(
         maxWidth = windowWidth,
         horizontalPadding = horizontalPad,
-        spacing = IanHomeCardSpacing,
-        phoneWidth = 146.dp * scale,
-        tabletVisibleMedium = 3.2f,
-        tabletVisibleWide = 4.2f,
-        tabletVisibleUltraWide = 5.2f,
-        minTabletWidth = 156.dp,
-        maxTabletWidth = 220.dp,
+        columns = columns,
     )
     LazyRow(
         state = rowState,
@@ -1321,19 +1320,12 @@ private fun ToplistRow(
     onPlayClick: (ToplistPreview) -> Unit,
 ) {
     val rowState = rememberLazyListState()
-    val scale = columnCardScale(columns)
     val horizontalPad = LocalListenRowHorizontalPadding.current
     val windowWidth = LocalHomeContentWidthDp.current
-    val cardSize = tabletAdaptiveCardWidth(
+    val cardSize = homeUnifiedSquareCardWidth(
         maxWidth = windowWidth,
         horizontalPadding = horizontalPad,
-        spacing = IanHomeCardSpacing,
-        phoneWidth = 164.dp * scale,
-        tabletVisibleMedium = 2.8f,
-        tabletVisibleWide = 3.5f,
-        tabletVisibleUltraWide = 4.5f,
-        minTabletWidth = 168.dp,
-        maxTabletWidth = 230.dp,
+        columns = columns,
     )
     LazyRow(
         state = rowState,
@@ -1372,19 +1364,12 @@ private fun NewSongsRow(
     onAddToPlaylistClick: (Song) -> Unit,
 ) {
     val rowState = rememberLazyListState()
-    val scale = columnCardScale(columns)
     val horizontalPad = LocalListenRowHorizontalPadding.current
     val windowWidth = LocalHomeContentWidthDp.current
-    val cardWidth = tabletAdaptiveCardWidth(
+    val cardWidth = homeUnifiedSquareCardWidth(
         maxWidth = windowWidth,
         horizontalPadding = horizontalPad,
-        spacing = IanHomeCardSpacing,
-        phoneWidth = 128.dp * scale,
-        tabletVisibleMedium = 3.3f,
-        tabletVisibleWide = 4.4f,
-        tabletVisibleUltraWide = 5.5f,
-        minTabletWidth = 144.dp,
-        maxTabletWidth = 204.dp,
+        columns = columns,
     )
     LazyRow(
         state = rowState,
@@ -1421,19 +1406,12 @@ private fun AlbumRow(
     onAlbumClick: (AlbumPreview) -> Unit,
 ) {
     val rowState = rememberLazyListState()
-    val scale = columnCardScale(columns)
     val horizontalPad = LocalListenRowHorizontalPadding.current
     val windowWidth = LocalHomeContentWidthDp.current
-    val cardWidth = tabletAdaptiveCardWidth(
+    val cardWidth = homeUnifiedSquareCardWidth(
         maxWidth = windowWidth,
         horizontalPadding = horizontalPad,
-        spacing = IanHomeCardSpacing,
-        phoneWidth = 128.dp * scale,
-        tabletVisibleMedium = 3.3f,
-        tabletVisibleWide = 4.4f,
-        tabletVisibleUltraWide = 5.5f,
-        minTabletWidth = 144.dp,
-        maxTabletWidth = 204.dp,
+        columns = columns,
     )
     LazyRow(
         state = rowState,
@@ -2270,10 +2248,10 @@ private fun ShimmerCard() {
     val shape = remember(cardRadius) { ContinuousRoundedRectangle(cardRadius) }
     val colors = LocalGlassColors.current
     val placeholder = colors.secondaryContent.copy(alpha = if (colors.isDark) 0.14f else 0.08f)
-    Column(modifier = Modifier.width(146.dp)) {
+    Column(modifier = Modifier.width(148.dp)) {
         Box(
             modifier = Modifier
-                .size(146.dp)
+                .size(148.dp)
                 .clip(shape)
                 .background(placeholder)
                 .shimmerEffect(),
@@ -2410,16 +2388,10 @@ private fun ModuleSkeleton(
             }
 
             HomeModuleId.TOPLIST -> {
-                val cardSize = tabletAdaptiveCardWidth(
+                val cardSize = homeUnifiedSquareCardWidth(
                     maxWidth = contentWidth,
                     horizontalPadding = horizontalPad,
-                    spacing = IanHomeCardSpacing,
-                    phoneWidth = 164.dp * scale,
-                    tabletVisibleMedium = 2.8f,
-                    tabletVisibleWide = 3.5f,
-                    tabletVisibleUltraWide = 4.5f,
-                    minTabletWidth = 168.dp,
-                    maxTabletWidth = 230.dp,
+                    columns = module.columns,
                 )
                 val count = ceil((contentWidth - horizontalPad * 2).value / (cardSize.value + 12f)).toInt().coerceIn(3, 6) + 1
                 LazyRow(
@@ -2441,16 +2413,10 @@ private fun ModuleSkeleton(
             }
 
             HomeModuleId.KNOWS_YOU -> {
-                val cardWidth = tabletAdaptiveCardWidth(
+                val cardWidth = homeUnifiedSquareCardWidth(
                     maxWidth = contentWidth,
                     horizontalPadding = horizontalPad,
-                    spacing = IanHomeCardSpacing,
-                    phoneWidth = 128.dp * scale,
-                    tabletVisibleMedium = 3.3f,
-                    tabletVisibleWide = 4.4f,
-                    tabletVisibleUltraWide = 5.5f,
-                    minTabletWidth = 144.dp,
-                    maxTabletWidth = 204.dp,
+                    columns = module.columns,
                 )
                 val count = ceil((contentWidth - horizontalPad * 2).value / (cardWidth.value + 12f)).toInt().coerceIn(3, 7) + 1
                 LazyRow(
@@ -2476,16 +2442,10 @@ private fun ModuleSkeleton(
             }
 
             HomeModuleId.NEW_RELEASES -> {
-                val cardWidth = tabletAdaptiveCardWidth(
+                val cardWidth = homeUnifiedSquareCardWidth(
                     maxWidth = contentWidth,
                     horizontalPadding = horizontalPad,
-                    spacing = IanHomeCardSpacing,
-                    phoneWidth = 128.dp * scale,
-                    tabletVisibleMedium = 3.3f,
-                    tabletVisibleWide = 4.4f,
-                    tabletVisibleUltraWide = 5.5f,
-                    minTabletWidth = 144.dp,
-                    maxTabletWidth = 204.dp,
+                    columns = module.columns,
                 )
                 val count = ceil((contentWidth - horizontalPad * 2).value / (cardWidth.value + 12f)).toInt().coerceIn(3, 7) + 1
                 LazyRow(
@@ -2513,16 +2473,10 @@ private fun ModuleSkeleton(
             HomeModuleId.RECOMMEND_PLAYLIST,
             HomeModuleId.EDITOR_PICKS,
             -> {
-                val cardWidth = tabletAdaptiveCardWidth(
+                val cardWidth = homeUnifiedSquareCardWidth(
                     maxWidth = contentWidth,
                     horizontalPadding = horizontalPad,
-                    spacing = IanHomeCardSpacing,
-                    phoneWidth = 146.dp * scale,
-                    tabletVisibleMedium = 3.2f,
-                    tabletVisibleWide = 4.2f,
-                    tabletVisibleUltraWide = 5.2f,
-                    minTabletWidth = 156.dp,
-                    maxTabletWidth = 220.dp,
+                    columns = module.columns,
                 )
                 val count = ceil((contentWidth - horizontalPad * 2).value / (cardWidth.value + 12f)).toInt().coerceIn(3, 6) + 1
                 LazyRow(

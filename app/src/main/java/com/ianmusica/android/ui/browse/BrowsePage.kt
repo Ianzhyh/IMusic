@@ -508,7 +508,7 @@ fun BrowsePage(
                 ) {
                     items(if (effectiveHeroTablet) 6 else 3) {
                         com.ianmusica.android.ui.components.SkeletonBox(
-                            modifier = Modifier.size(if (effectiveHeroTablet) 186.dp else 164.dp),
+                            modifier = Modifier.size(if (effectiveHeroTablet) 168.dp else 148.dp),
                             shape = ContinuousRoundedRectangle(14.dp),
                         )
                     }
@@ -692,7 +692,7 @@ fun BrowsePage(
                             ToplistCard(
                                 toplist = toplist,
                                 staggerIndex = idx,
-                                size = if (useTabletLayout) 186.dp else 164.dp,
+                                size = if (effectiveHeroTablet) 168.dp else 148.dp,
                                 onClick = { onToplistClick(toplist.id, toplist.title, toplist.coverUrl) },
                             )
                         }
@@ -743,7 +743,7 @@ fun BrowsePage(
                 }
                 item(key = "discover_new_releases_row", contentType = "new_releases_row") {
                     val albumRowState = rememberLazyListState()
-                    val cardWidth = if (useTabletLayout) 156.dp else 138.dp
+                    val cardWidth = if (effectiveHeroTablet) 168.dp else 148.dp
                     LazyRow(
                         state = albumRowState,
                         modifier = Modifier

@@ -270,7 +270,7 @@ fun LibraryPage(
     val blurBackdrop = LocalBlurBackdrop.current
     val widthSizeClass = rememberWindowWidthSizeClass()
     val contentWidthDp = rememberSettledContentWidthDp()
-    val useTabletBento = contentWidthDp >= 720
+    val useTwoColumnCategories = contentWidthDp >= 720
     val gridColumns = tabletGridColumns(contentWidthDp)
     val horizontalPadding = maxOf(IanHomeRowHorizontalPadding, adaptiveHorizontalPaddingDp(widthSizeClass).dp)
     val surfaceBackground = if (colors.isDark) colors.groupedBackground else Color.White
@@ -499,34 +499,43 @@ fun LibraryPage(
                     }
                 },
             ) {
-                // ── 类目层级列表（平板 >= 720dp 自适应多列 Bento 卡片；手机保留原版垂直列表）──
-                if (useTabletBento) {
-                    val bentoCols = if (contentWidthDp >= 960) 3 else 2
-                    val bentoRows = categoryEntries.chunked(bentoCols)
-                    itemsIndexed(
-                        items = bentoRows,
-                        key = { idx, _ -> "lib_bento_row_$idx" },
-                        contentType = { _, _ -> "lib_bento_row" },
-                    ) { rowIdx, rowItems ->
+                // ── Apple Music 纯净无框类目层级列表（平板/横屏自动分两栏并排，彻底摒弃安卓风灰底方块与浅底图标盒）──
+                if (useTwoColumnCategories) {
+                    val leftCount = (categoryEntries.size + 1) / 2
+                    val leftItems = categoryEntries.take(leftCount)
+                    val rightItems = categoryEntries.drop(leftCount)
+                    item(key = "lib-categories-two-col") {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(
-                                    start = horizontalPadding,
-                                    end = horizontalPadding,
-                                    bottom = if (rowIdx < bentoRows.lastIndex) 12.dp else 0.dp,
-                                ),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                .padding(horizontal = horizontalPadding),
+                            horizontalArrangement = Arrangement.spacedBy(28.dp),
+                            verticalAlignment = Alignment.Top,
                         ) {
-                            rowItems.forEach { entry ->
-                                LibraryBentoCategoryCard(
-                                    item = entry,
-                                    modifier = Modifier.weight(1f),
-                                )
+                            Column(modifier = Modifier.weight(1f)) {
+                                leftItems.forEachIndexed { index, entry ->
+                                    LibraryCategoryRow(
+                                        title = entry.title,
+                                        systemName = entry.systemName,
+                                        count = entry.count,
+                                        iconTint = entry.iconTint,
+                                        showTopDivider = index == 0,
+                                        horizontalPadding = 0.dp,
+                                        onClick = entry.onClick,
+                                    )
+                                }
                             }
-                            if (rowItems.size < bentoCols) {
-                                repeat(bentoCols - rowItems.size) {
-                                    Spacer(Modifier.weight(1f))
+                            Column(modifier = Modifier.weight(1f)) {
+                                rightItems.forEachIndexed { index, entry ->
+                                    LibraryCategoryRow(
+                                        title = entry.title,
+                                        systemName = entry.systemName,
+                                        count = entry.count,
+                                        iconTint = entry.iconTint,
+                                        showTopDivider = index == 0,
+                                        horizontalPadding = 0.dp,
+                                        onClick = entry.onClick,
+                                    )
                                 }
                             }
                         }
@@ -650,7 +659,7 @@ fun LibraryPage(
                         }
                     }
                 } else {
-                    val rows = galleryTiles.take(if (useTabletBento) 24 else 16).chunked(gridColumns)
+                    val rows = galleryTiles.take(if (useTwoColumnCategories) 24 else 16).chunked(gridColumns)
                     itemsIndexed(
                         items = rows,
                         key = { idx, row -> "gallery_row_${row.first().stableKey}_$idx" },
@@ -1037,7 +1046,7 @@ fun LibraryPage(
     }
 }
 
-// ── Apple Music 风格层级类目行 & 平板 Bento 快捷卡片 ──
+// ── Apple Music 纯净层级类目行（手机单列 / 平板与横屏双列无框排布，无安卓风浅底图标盒）──
 
 private data class LibraryCategoryItem(
     val title: String,
@@ -1046,67 +1055,6 @@ private data class LibraryCategoryItem(
     val iconTint: Color,
     val onClick: () -> Unit,
 )
-
-@Composable
-private fun LibraryBentoCategoryCard(
-    item: LibraryCategoryItem,
-    modifier: Modifier = Modifier,
-) {
-    val colors = LocalGlassColors.current
-    val shape = remember { ContinuousRoundedRectangle(16.dp) }
-    val cardBg = colors.content.copy(alpha = if (colors.isDark) 0.08f else 0.045f)
-    val borderColor = colors.content.copy(alpha = if (colors.isDark) 0.12f else 0.08f)
-    Row(
-        modifier = modifier
-            .heightIn(min = 70.dp)
-            .clip(shape)
-            .background(cardBg)
-            .border(0.5.dp, borderColor, shape)
-            .clickable(role = Role.Button, onClick = item.onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .clip(ContinuousRoundedRectangle(10.dp))
-                .background(item.iconTint.copy(alpha = if (colors.isDark) 0.22f else 0.12f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            SfIcon(
-                systemName = item.systemName,
-                contentDescription = null,
-                tint = item.iconTint,
-                size = 20.dp,
-            )
-        }
-        Spacer(Modifier.width(14.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = item.title,
-                style = IosTypography.headline,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.content,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (item.count > 0) {
-                Text(
-                    text = item.count.toString(),
-                    style = IosTypography.caption1,
-                    color = colors.secondaryContent,
-                )
-            }
-        }
-        SfIcon(
-            systemName = "chevron.right",
-            contentDescription = null,
-            tint = colors.tertiaryContent,
-            size = 13.dp,
-            weight = FontWeight.SemiBold,
-        )
-    }
-}
 
 @Composable
 private fun LibraryCategoryRow(
