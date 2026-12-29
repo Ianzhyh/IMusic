@@ -128,14 +128,22 @@ import com.ianmusica.android.ui.components.IanHomeRowHorizontalPadding
 import com.ianmusica.android.ui.components.IanProgressIndicator
 import com.ianmusica.android.ui.components.LiquidDropletPresence
 import com.ianmusica.android.ui.components.LocalGlassBackdrop
+import com.ianmusica.android.ui.components.LocalShimmerProgress
+import com.ianmusica.android.ui.components.SkeletonBox
+import com.ianmusica.android.ui.components.SkeletonMvCard
+import com.ianmusica.android.ui.components.SkeletonSongRow
+import com.ianmusica.android.ui.components.SkeletonSquareCard
 import com.ianmusica.android.ui.components.SongMoreMenuButton
 import com.ianmusica.android.ui.components.SpringPresets
+import com.ianmusica.android.ui.components.TabletReadableMaxWidthDp
 import com.ianmusica.android.ui.components.ThemedSegmentedControl
 import com.ianmusica.android.ui.components.computeStrokeArcInset
 import com.ianmusica.android.ui.components.tabletGridColumns
 import com.ianmusica.android.ui.components.homeArtworkBorder
 import com.ianmusica.android.ui.components.rememberCoverBackground
 import com.ianmusica.android.ui.components.rememberIanDetailTitleProgress
+import com.ianmusica.android.ui.components.rememberSettledContentWidthDp
+import com.ianmusica.android.ui.components.rememberShimmerProgress
 import com.ianmusica.android.ui.components.songListDividerColor
 import com.kyant.capsule.ContinuousRoundedRectangle
 import com.kyant.shapes.Capsule
@@ -212,16 +220,18 @@ fun ArtistDetailPage(
         artistHeroTitleColor(colors.accent, colors.isDark)
     }
     val configuration = LocalConfiguration.current
-    // 内容可用宽度（扣掉展开的侧边栏）：侧边栏展开时若继续双栏，右侧会被挤成 4 列小卡。
-    val sidebarInsetDp = with(LocalDensity.current) {
-        LocalGlasmioSidebarInsets.current.getLeft(this, LayoutDirection.Ltr).toDp().value.toInt()
-    }
-    val contentWidthDp = (configuration.screenWidthDp - sidebarInsetDp).coerceAtLeast(320)
-    val useDualPane = contentWidthDp >= 1000
+    val compactLandscape = com.ianmusica.android.ui.components.isCompactLandscape(
+        configuration.screenWidthDp,
+        configuration.screenHeightDp,
+    )
+    // 内容稳态可用宽度（零侧边栏动画逐帧重组）：常规平板 >= 840dp，手机紧凑横屏 >= 640dp 启用优雅双栏
+    val contentWidthDp = rememberSettledContentWidthDp()
+    val useDualPane = com.ianmusica.android.ui.components.shouldUseArtistDualPane(contentWidthDp, compactLandscape)
     // 双栏时按右栏实际宽度算列数；单栏时按整块内容宽度算。
     val columns = tabletGridColumns(
         if (useDualPane) (contentWidthDp * 0.62f).toInt() else contentWidthDp,
     )
+    val mvColumns = if (columns >= 4) 3 else 2
 
     val listState = rememberLazyListState()
     val singlePaneStretch = rememberArtistTopStretchController()
@@ -231,20 +241,32 @@ fun ArtistDetailPage(
             singlePaneStretch.settleIfNeeded()
         }
     }
+    // 紧凑横屏（< 480dp）压缩写真高度，确保左栏写真 + 标题 + 播放/关注同屏可见不挤出视口
+    val baseHeroPortraitDp = remember(configuration.screenHeightDp, compactLandscape) {
+        if (compactLandscape) {
+            (configuration.screenHeightDp * 0.42f).coerceIn(136f, 184f).dp
+        } else if (configuration.screenHeightDp < 480) {
+            (configuration.screenHeightDp * 0.48f).coerceIn(180f, 240f).dp
+        } else {
+            320.dp
+        }
+    }
     // 计算与 GlasmioPinnedPage.contentPadding.calculateTopPadding() 等价的头部安全高，
     // 让单栏写真放在 GlasmioPinnedPage.background（GlasmioOverscrollHost 之外）也能严丝合缝对齐
     val headerTopInset = WindowInsets.statusBars.union(WindowInsets.captionBar).asPaddingValues().calculateTopPadding()
-    val singlePaneHeroHeight = 320.dp + headerTopInset + 72.dp
+    val singlePaneHeroHeight = baseHeroPortraitDp + headerTopInset + 72.dp
     val titlePosition = remember(singermid) { IanDetailTitlePosition() }
     val titleProgress = rememberIanDetailTitleProgress(
         position = titlePosition,
         titleItemPassed = { successState != null && listState.firstVisibleItemIndex > 0 },
     )
     val scrollEdge = rememberGlasmioHeaderScrollEdgeState(listState)
-    val collapseProvider = remember(successState != null, titleProgress, useDualPane) {
+    val isLoadingArtist = state is ArtistUiState.Loading
+    val collapseProvider = remember(successState != null, isLoadingArtist, titleProgress, useDualPane) {
         {
             when {
                 useDualPane -> 1f
+                isLoadingArtist -> 0f
                 successState != null -> titleProgress.value
                 else -> 1f
             }
@@ -259,8 +281,9 @@ fun ArtistDetailPage(
     val shouldLoadMore by remember(selectedTab, songsCount, songFilterQuery) {
         derivedStateOf {
             if (selectedTab != 0 || songsCount == 0 || songFilterQuery.isNotBlank()) return@derivedStateOf false
+            val totalItems = listState.layoutInfo.totalItemsCount
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            lastVisible >= songsCount - 4
+            totalItems > 0 && lastVisible >= (totalItems - 4).coerceAtLeast(0)
         }
     }
     LaunchedEffect(
@@ -276,14 +299,14 @@ fun ArtistDetailPage(
         }
     }
 
-    // 歌手 MV 分页触底哨兵
+    // 歌手 MV 分页触底哨兵（基于真实 totalItemsCount，平板 3 列与手机 2 列均精准触发）
     val mvsCount = successState?.mvs?.size ?: 0
     val shouldLoadMoreMvs by remember(selectedTab, mvsCount) {
         derivedStateOf {
             if (selectedTab != 2 || mvsCount == 0) return@derivedStateOf false
-            val totalRows = (mvsCount + 1) / 2
+            val totalItems = listState.layoutInfo.totalItemsCount
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            lastVisible >= (totalRows - 2).coerceAtLeast(0)
+            totalItems > 0 && lastVisible >= (totalItems - 2).coerceAtLeast(0)
         }
     }
     LaunchedEffect(
@@ -314,20 +337,21 @@ fun ArtistDetailPage(
             backgroundColor = coverBg.color,
             backgroundBrush = coverBg.brush,
             titleColor = heroTitleColor,
-            background = if (!useDualPane && successState != null) {
+            background = if (!useDualPane && (successState != null || (isLoadingArtist && !coverUrl.isNullOrBlank()))) {
                 {
                     // 单栏写真直接托管在 GlasmioPinnedPage.background（位于 GlasmioOverscrollHost 之外）：
                     // 1. 严格钉死屏幕顶边 y = 0，下拉时等比拉大绝不留顶空；
                     // 2. 正常上滑时以 0.6× 慢速视差滚出，底缘随列表 1:1 裁切与渐隐，绝不漏到歌曲背后；
                     // 3. 位于 pageBackdrop 录制层内，顶部返回玻璃球与渐进模糊仍真实折射写真。
                     ArtistStretchyHeroBackdrop(
-                        coverUrl = successState.detail.coverUrl,
-                        artistName = successState.detail.name,
+                        coverUrl = coverUrl.orEmpty(),
+                        artistName = resolvedName,
                         heroHeight = singlePaneHeroHeight,
                         backgroundFadeColor = coverBg.color,
-                        pullPxProvider = { singlePaneStretch.visualPullPx },
+                        pullPxProvider = { if (successState != null) singlePaneStretch.visualPullPx else 0f },
                         scrollOffsetProvider = {
-                            if (listState.firstVisibleItemIndex == 0) {
+                            if (successState == null) 0f
+                            else if (listState.firstVisibleItemIndex == 0) {
                                 listState.firstVisibleItemScrollOffset.toFloat()
                             } else {
                                 Float.MAX_VALUE
@@ -353,16 +377,95 @@ fun ArtistDetailPage(
                 label = "ArtistDetailStateCrossfade",
             ) { statePhase ->
                 when (statePhase) {
-                    0 -> Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(
-                                top = pageContentPadding.calculateTopPadding(),
-                                bottom = pageContentPadding.calculateBottomPadding(),
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        IanProgressIndicator(color = colors.content)
+                    0 -> {
+                        val shimmerProgress = rememberShimmerProgress()
+                        val loadingHeroHeight = baseHeroPortraitDp + pageContentPadding.calculateTopPadding()
+                        CompositionLocalProvider(LocalShimmerProgress provides shimmerProgress) {
+                            if (useDualPane) {
+                                Row(modifier = Modifier.fillMaxSize()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(0.38f)
+                                            .fillMaxHeight()
+                                            .clipToBounds(),
+                                    ) {
+                                        if (!coverUrl.isNullOrBlank()) {
+                                            ArtistStretchyHeroBackdrop(
+                                                coverUrl = coverUrl,
+                                                artistName = resolvedName,
+                                                heroHeight = loadingHeroHeight,
+                                                backgroundFadeColor = coverBg.color,
+                                                pullPxProvider = { 0f },
+                                                scrollOffsetProvider = { 0f },
+                                            )
+                                        }
+                                        ArtistLoadingHeroPlaceholder(
+                                            artistName = resolvedName,
+                                            heroHeight = loadingHeroHeight,
+                                            heroTitleColor = heroTitleColor,
+                                        )
+                                    }
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(0.62f)
+                                            .fillMaxHeight()
+                                            .verticalScroll(rememberScrollState())
+                                            .padding(
+                                                top = pageContentPadding.calculateTopPadding() + 8.dp,
+                                                bottom = pageContentPadding.calculateBottomPadding() + 16.dp,
+                                            ),
+                                    ) {
+                                        SkeletonBox(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = IanHomeRowHorizontalPadding, vertical = 10.dp)
+                                                .height(36.dp),
+                                            shape = Capsule(),
+                                        )
+                                        repeat(9) { idx ->
+                                            SkeletonSongRow(
+                                                showIndex = true,
+                                                artworkSize = 46.dp,
+                                                artworkCornerRadius = 7.dp,
+                                                showDivider = idx < 8,
+                                                titleWidthFraction = if (idx % 2 == 0) 0.58f else 0.44f,
+                                                subtitleWidthFraction = if (idx % 2 == 0) 0.34f else 0.42f,
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(bottom = pageContentPadding.calculateBottomPadding() + 16.dp),
+                                ) {
+                                    ArtistLoadingHeroPlaceholder(
+                                        artistName = resolvedName,
+                                        heroHeight = loadingHeroHeight,
+                                        heroTitleColor = heroTitleColor,
+                                    )
+                                    SkeletonBox(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = IanHomeRowHorizontalPadding, vertical = 10.dp)
+                                            .height(36.dp),
+                                        shape = Capsule(),
+                                    )
+                                    repeat(7) { idx ->
+                                        SkeletonSongRow(
+                                            showIndex = true,
+                                            artworkSize = 46.dp,
+                                            artworkCornerRadius = 7.dp,
+                                            showDivider = idx < 6,
+                                            titleWidthFraction = if (idx % 2 == 0) 0.62f else 0.48f,
+                                            subtitleWidthFraction = if (idx % 2 == 0) 0.36f else 0.44f,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     1 -> {
@@ -473,7 +576,7 @@ fun ArtistDetailPage(
                         )
                     }
 
-                    val heroHeight = 320.dp + pageContentPadding.calculateTopPadding()
+                    val heroHeight = baseHeroPortraitDp + pageContentPadding.calculateTopPadding()
                     if (useDualPane) {
                         val leftScrollState = rememberScrollState()
                         val leftStretch = rememberArtistTopStretchController()
@@ -518,6 +621,19 @@ fun ArtistDetailPage(
                                         onPlayAll = { if (allSongs.isNotEmpty()) onPlayAll(allSongs, 0) },
                                         onToggleFollow = { onToggleFollow(!isFollowed) },
                                     )
+                                }
+                            }
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier
+                                    .weight(0.62f)
+                                    .fillMaxHeight(),
+                                contentPadding = PaddingValues(
+                                    top = pageContentPadding.calculateTopPadding() + 8.dp,
+                                    bottom = pageContentPadding.calculateBottomPadding() + 16.dp,
+                                ),
+                            ) {
+                                item(key = "artist-tabs-wide", contentType = "artist_tabs") {
                                     ArtistThemeSegmentedTabs(
                                         items = listOf(
                                             0 to songsTabLabel,
@@ -533,17 +649,6 @@ fun ArtistDetailPage(
                                             .padding(horizontal = IanHomeRowHorizontalPadding, vertical = 10.dp),
                                     )
                                 }
-                            }
-                            LazyColumn(
-                                state = listState,
-                                modifier = Modifier
-                                    .weight(0.62f)
-                                    .fillMaxHeight(),
-                                contentPadding = PaddingValues(
-                                    top = pageContentPadding.calculateTopPadding() + 8.dp,
-                                    bottom = pageContentPadding.calculateBottomPadding() + 16.dp,
-                                ),
-                            ) {
                                 renderArtistTabItems()
                             }
                         }
@@ -841,13 +946,20 @@ private fun LazyListScope.artistDetailTabItems(
 
             if (filteredSongs.isEmpty() && songsState.songsLoading) {
                 item(key = "songs-loading", contentType = "loading") {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(160.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        IanProgressIndicator(color = colors.content)
+                    val shimmerProgress = rememberShimmerProgress()
+                    CompositionLocalProvider(LocalShimmerProgress provides shimmerProgress) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            repeat(7) { idx ->
+                                SkeletonSongRow(
+                                    showIndex = true,
+                                    artworkSize = 46.dp,
+                                    artworkCornerRadius = 7.dp,
+                                    showDivider = idx < 6,
+                                    titleWidthFraction = if (idx % 2 == 0) 0.60f else 0.46f,
+                                    subtitleWidthFraction = if (idx % 2 == 0) 0.36f else 0.44f,
+                                )
+                            }
+                        }
                     }
                 }
             } else if (filteredSongs.isEmpty()) {
@@ -949,13 +1061,30 @@ private fun LazyListScope.artistDetailTabItems(
             }
             if (songsState.albumsLoading) {
                 item(key = "albums-loading", contentType = "loading") {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(140.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        IanProgressIndicator(color = colors.content)
+                    val shimmerProgress = rememberShimmerProgress()
+                    CompositionLocalProvider(LocalShimmerProgress provides shimmerProgress) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = IanHomeRowHorizontalPadding, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            repeat(2) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(IanHomeCardSpacing),
+                                ) {
+                                    repeat(columns) {
+                                        SkeletonSquareCard(
+                                            cornerRadius = 10.dp,
+                                            titleLines = 1,
+                                            showSubtitle = true,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             } else if (displayedAlbums.isEmpty()) {
@@ -1011,13 +1140,29 @@ private fun LazyListScope.artistDetailTabItems(
             when {
                 mvs.isEmpty() && songsState.mvsLoading -> {
                     item(key = "mvs-loading", contentType = "loading") {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(160.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            IanProgressIndicator(color = colors.content)
+                        val shimmerProgress = rememberShimmerProgress()
+                        CompositionLocalProvider(LocalShimmerProgress provides shimmerProgress) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = IanHomeRowHorizontalPadding, vertical = 7.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                repeat(2) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        repeat(mvColumns) {
+                                            SkeletonMvCard(
+                                                modifier = Modifier.weight(1f),
+                                                aspectRatio = 16f / 9f,
+                                                cornerRadius = 12.dp,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1086,16 +1231,24 @@ private fun LazyListScope.artistDetailTabItems(
         // ── Tab 3: 百科资料 ──
         else -> {
             item(key = "artist-wiki-content", contentType = "artist_wiki") {
-                ArtistWikiSection(
-                    detail = detail,
-                    coverBg = coverBg,
+                Box(
                     modifier = Modifier
-                        .animateItem()
-                        .padding(
-                            horizontal = IanHomeRowHorizontalPadding,
-                            vertical = 6.dp,
-                        ),
-                )
+                        .fillMaxWidth()
+                        .animateItem(),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    ArtistWikiSection(
+                        detail = detail,
+                        coverBg = coverBg,
+                        modifier = Modifier
+                            .widthIn(max = TabletReadableMaxWidthDp.dp)
+                            .fillMaxWidth()
+                            .padding(
+                                horizontal = IanHomeRowHorizontalPadding,
+                                vertical = 6.dp,
+                            ),
+                    )
+                }
             }
             if (similarArtists.isNotEmpty()) {
                 item(key = "artist-similar-artists", contentType = "artist_similar") {
@@ -1424,6 +1577,62 @@ private fun ArtistStretchyHeroBackdrop(
 }
 
 @Composable
+private fun ArtistLoadingHeroPlaceholder(
+    artistName: String,
+    heroHeight: Dp,
+    heroTitleColor: Color,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(heroHeight),
+    ) {
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = IanHomeRowHorizontalPadding, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (artistName.isNotBlank()) {
+                Text(
+                    text = artistName,
+                    fontSize = 32.sp,
+                    lineHeight = 38.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = heroTitleColor,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            } else {
+                SkeletonBox(modifier = Modifier.width(160.dp).height(32.dp))
+            }
+            SkeletonBox(modifier = Modifier.width(120.dp).height(12.dp))
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.width(236.dp),
+                horizontalArrangement = Arrangement.spacedBy(SpringPresets.LiquidContactRestingGap),
+            ) {
+                SkeletonBox(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(46.dp),
+                    shape = Capsule(),
+                )
+                SkeletonBox(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(46.dp),
+                    shape = Capsule(),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun ArtistHeroForeground(
     detail: ArtistDetail,
     heroHeight: Dp,
@@ -1503,10 +1712,10 @@ private fun ArtistHeroForeground(
                     GlassSurface(
                         onClick = onPlayAll,
                         enabled = hasSongs,
-                        emphasis = GlassEmphasis.Regular,
+                        emphasis = GlassEmphasis.Prominent,
                         style = GlassSurfaceStyle.Navigation,
                         shape = Capsule(),
-                        navigationSurfaceColor = colors.accent.copy(alpha = 0.24f),
+                        navigationSurfaceColor = colors.accent,
                         backdrop = heroBackdrop,
                         nativeNavigationFlex = true,
                         modifier = Modifier
@@ -1516,7 +1725,7 @@ private fun ArtistHeroForeground(
                         SfIcon(
                             systemName = "play.fill",
                             contentDescription = playAllLabel,
-                            tint = colors.accent,
+                            tint = Color.White,
                             size = 18.dp,
                         )
                     }

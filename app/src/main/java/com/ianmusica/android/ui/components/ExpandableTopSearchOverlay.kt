@@ -34,6 +34,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Constraints
@@ -48,6 +49,7 @@ import io.github.neoruaa.glasmio.glass.render.Backdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.icons.SfSymbol
+import io.github.neoruaa.glasmio.scaffold.LocalGlasmioSidebarInsets
 import io.github.neoruaa.glasmio.ui.GlasmioSearchToolbar
 import kotlinx.coroutines.flow.first
 import kotlin.math.roundToInt
@@ -183,6 +185,8 @@ fun BoxScope.ExpandableTopSearchOverlay(
     }
 
     val statusBarTopPx = WindowInsets.statusBars.getTop(density).toFloat()
+    val sidebarInsets = LocalGlasmioSidebarInsets.current
+    val layoutDirection = LocalLayoutDirection.current
     val cancelReveal = ((progress - 0.35f) / 0.45f).coerceIn(0f, 1f)
 
     Layout(
@@ -236,9 +240,12 @@ fun BoxScope.ExpandableTopSearchOverlay(
             }
         },
     ) { measurables, constraints ->
+        val sidebarLeftPx = sidebarInsets.getLeft(this, layoutDirection).toFloat()
+        val sidebarRightPx = sidebarInsets.getRight(this, layoutDirection).toFloat()
         val targetHorizontalPadding = IosPageHorizontalPadding.toPx()
-        val targetLeft = targetHorizontalPadding
-        val targetWidth = (constraints.maxWidth - targetHorizontalPadding * 2f).coerceAtLeast(1f)
+        val targetLeft = sidebarLeftPx + targetHorizontalPadding
+        val targetWidth = (constraints.maxWidth - sidebarLeftPx - sidebarRightPx - targetHorizontalPadding * 2f)
+            .coerceAtLeast(1f)
         val targetHeight = 48.dp.toPx()
         val targetTop = statusBarTopPx + 7.dp.toPx()
 

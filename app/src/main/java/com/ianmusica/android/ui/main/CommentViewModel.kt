@@ -209,7 +209,9 @@ class CommentViewModel @Inject constructor(
         avatarHydrationJob?.cancel()
         avatarHydrationJob = viewModelScope.launch {
             val songAtStart = songmid
-            targets.forEach { parent ->
+            // 批量并发/顺序拉齐头像后仅做一次 O(C) 状态合并，避免旧版循环内 T 次整表拷贝与 T 次 UI 重组
+            val hydratedByParent = HashMap<String, List<Comment>>(targets.size)
+            for (parent in targets) {
                 if (activeSongmid != songAtStart || _sortType.value != sortAtStart) return@launch
                 val result = try {
                     repository.getReplies(
@@ -223,34 +225,38 @@ class CommentViewModel @Inject constructor(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    return@forEach
+                    continue
                 }
-                if (activeSongmid != songAtStart || _sortType.value != sortAtStart) return@launch
-                val fetched = result.comments
-                if (fetched.isEmpty()) return@forEach
+                if (result.comments.isNotEmpty()) {
+                    hydratedByParent[parent.id] = result.comments
+                }
+            }
+            if (hydratedByParent.isEmpty()) return@launch
+            if (activeSongmid != songAtStart || _sortType.value != sortAtStart) return@launch
+            val latest = _uiState.value as? CommentUiState.Success ?: return@launch
+            var anyChanged = false
+            val updatedComments = latest.comments.map { item ->
+                val fetched = hydratedByParent[item.id] ?: return@map item
                 val byId = fetched.associateBy { it.id }
-                val latest = _uiState.value as? CommentUiState.Success ?: return@launch
-                _uiState.value = latest.copy(
-                    comments = latest.comments.map { item ->
-                        if (item.id != parent.id) return@map item
-                        // 逐条按 id 对齐，只替换头像字段，保留原顺序与其余内容
-                        item.copy(
-                            previewReplies = item.previewReplies.mapIndexed { idx, preview ->
-                                // 先按 id 找；id 对不上时退回同位置（预览回复与楼中楼接口
-                                // 返回的 CmId 并不总是同一个值）
-                                val real = byId[preview.id]
-                                    ?: fetched.getOrNull(idx)
-                                if (real != null && preview.avatarUrl.isBlank() &&
-                                    real.avatarUrl.isNotBlank()
-                                ) {
-                                    preview.copy(avatarUrl = real.avatarUrl)
-                                } else {
-                                    preview
-                                }
-                            },
-                        )
-                    },
-                )
+                var rowChanged = false
+                val nextPreviews = item.previewReplies.mapIndexed { idx, preview ->
+                    val real = byId[preview.id] ?: fetched.getOrNull(idx)
+                    if (real != null && preview.avatarUrl.isBlank() && real.avatarUrl.isNotBlank()) {
+                        rowChanged = true
+                        preview.copy(avatarUrl = real.avatarUrl)
+                    } else {
+                        preview
+                    }
+                }
+                if (rowChanged) {
+                    anyChanged = true
+                    item.copy(previewReplies = nextPreviews)
+                } else {
+                    item
+                }
+            }
+            if (anyChanged) {
+                _uiState.value = latest.copy(comments = updatedComments)
             }
         }
     }
@@ -279,10 +285,17 @@ class CommentViewModel @Inject constructor(
             )
             val latest = _uiState.value as? CommentUiState.Success ?: return@launch
             if (_sortType.value != activeSort) return@launch
-            val merged = (latest.comments + result.comments).distinctBy {
-                it.id.ifEmpty { "${it.nickname}_${it.timeSeconds}_${it.content}" }
+            val existingKeys = HashSet<String>(latest.comments.size * 2)
+            for (c in latest.comments) {
+                existingKeys.add(c.id.ifEmpty { "${c.nickname}_${c.timeSeconds}_${c.content}" })
             }
-            val addedCount = merged.size - latest.comments.size
+            val newUnique = ArrayList<Comment>(result.comments.size)
+            for (c in result.comments) {
+                val key = c.id.ifEmpty { "${c.nickname}_${c.timeSeconds}_${c.content}" }
+                if (existingKeys.add(key)) newUnique.add(c)
+            }
+            val merged = if (newUnique.isEmpty()) latest.comments else latest.comments + newUnique
+            val addedCount = newUnique.size
             val cursorStuck = result.nextCursor.isNotEmpty() && result.nextCursor == requestCursor
             val resolvedTotal = maxOf(latest.total, result.total)
             // 本页全是重复（addedCount == 0）不等于「没有更多了」：
@@ -527,10 +540,17 @@ class CommentViewModel @Inject constructor(
             )
             val latest = _uiState.value as? CommentUiState.Success ?: return@launch
             val existing = latest.replies[parent.id].orEmpty()
-            val merged = (existing + result.comments).distinctBy {
-                it.id.ifEmpty { "${it.nickname}_${it.timeSeconds}_${it.content}" }
+            val seenReplyKeys = HashSet<String>(existing.size * 2)
+            for (r in existing) {
+                seenReplyKeys.add(r.id.ifEmpty { "${r.nickname}_${r.timeSeconds}_${r.content}" })
             }
-            val added = merged.size - existing.size
+            val freshReplies = ArrayList<Comment>(result.comments.size)
+            for (r in result.comments) {
+                val k = r.id.ifEmpty { "${r.nickname}_${r.timeSeconds}_${r.content}" }
+                if (seenReplyKeys.add(k)) freshReplies.add(r)
+            }
+            val merged = if (freshReplies.isEmpty()) existing else existing + freshReplies
+            val added = freshReplies.size
             val cursorStuck = result.nextCursor.isNotEmpty() && result.nextCursor == cursor
             replyPages[parent.id] = nextPage
             if (result.nextCursor.isNotEmpty()) replyCursors[parent.id] = result.nextCursor

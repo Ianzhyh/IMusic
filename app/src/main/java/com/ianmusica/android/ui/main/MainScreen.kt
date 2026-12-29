@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -144,6 +145,7 @@ import com.ianmusica.android.ui.components.SongRelationsBottomSheet
 import com.ianmusica.android.ui.components.SpringPresets
 import com.ianmusica.android.ui.components.prewarmMeshAlbum
 import com.ianmusica.android.ui.components.rememberIanNavigationScrollState
+import com.ianmusica.android.ui.components.rememberIsCompactLandscape
 import com.ianmusica.android.ui.components.rememberMiniPlayerChromeMotion
 import com.ianmusica.android.ui.components.rememberWindowWidthSizeClass
 import com.ianmusica.android.ui.components.shouldUseTabletLayout
@@ -267,6 +269,8 @@ fun MainScreen(
     val mvResumeLabel = stringResource(R.string.mv_resume_action)
     val mvResumeFormat = stringResource(R.string.mv_resume_message)
     var showAddToPlaylistDialog by remember { mutableStateOf<Song?>(null) }
+    var pendingDownloadSongs by remember { mutableStateOf<List<Song>?>(null) }
+    val batchDownloadStartedText = stringResource(R.string.playlist_batch_download_started)
     var showSleepTimerDialog by rememberSaveable { mutableStateOf(false) }
     var lyricPosterLines by remember { mutableStateOf<List<LyricPosterLine>?>(null) }
 
@@ -280,6 +284,7 @@ fun MainScreen(
     // 响应式布局分级（>= 600dp 平板/折叠屏切换 TopTabs + 可折叠侧边栏 + 宽版迷你播放器）
     val widthSizeClass = rememberWindowWidthSizeClass()
     val useTabletLayout = shouldUseTabletLayout(widthSizeClass)
+    val isCompactLandscape = rememberIsCompactLandscape()
     val configuration = LocalConfiguration.current
     val adaptiveNavigation = rememberGlasmioAdaptiveNavigationState(
         initiallyExpanded = false,
@@ -385,6 +390,34 @@ fun MainScreen(
 
     val homeViewModel: HomeViewModel = hiltViewModel()
     val musicPlayerViewModel: MusicPlayerViewModel = hiltViewModel()
+    val downloadQualityPref by musicPlayerViewModel.downloadQualityFlow.collectAsStateWithLifecycle(
+        initialValue = com.ianmusica.android.data.AppPreferences.DOWNLOAD_QUALITY_ASK,
+    )
+    val triggerSongDownload: (List<Song>) -> Unit = { rawSongs ->
+        val onlineSongs = rawSongs.filter {
+            it.id.isNotBlank() && !com.ianmusica.android.domain.LocalTrackIds.isLocalTrackId(it.id)
+        }
+        if (onlineSongs.isNotEmpty()) {
+            when (
+                val decision = com.ianmusica.android.ui.components.resolveDirectDownloadPreference(
+                    prefKey = downloadQualityPref,
+                    deviceOutputChannels = musicPlayerViewModel.currentOutputChannels(),
+                )
+            ) {
+                com.ianmusica.android.ui.components.DirectDownloadDecision.Ask -> {
+                    pendingDownloadSongs = onlineSongs
+                }
+                com.ianmusica.android.ui.components.DirectDownloadDecision.FollowPlayback -> {
+                    onlineSongs.forEach { musicPlayerViewModel.downloadSong(it, preferredQuality = null) }
+                    if (onlineSongs.size > 1) AppToastManager.show(batchDownloadStartedText)
+                }
+                is com.ianmusica.android.ui.components.DirectDownloadDecision.Fixed -> {
+                    onlineSongs.forEach { musicPlayerViewModel.downloadSong(it, preferredQuality = decision.quality) }
+                    if (onlineSongs.size > 1) AppToastManager.show(batchDownloadStartedText)
+                }
+            }
+        }
+    }
     fun offerResumeAfterMv() {
         if (!wasPlayingBeforeMv) return
         val title = pausedTitleBeforeMv
@@ -508,15 +541,25 @@ fun MainScreen(
     }
 
     val showsBottomNav = currentRoute.isBottomNavTab() && !useTabletLayout
-    // 离线下载 / 本地音乐与资料库子页一样保留顶部导航条；只有真正的详情页（歌手/专辑/歌单等）才没有。
-    // 搜索页在平板态同样保留 TabBar：顶部固定搜索胶囊排在 TabBar 之下，✕ 球只负责退出搜索。
-    val showsTopTabs = (currentRoute.isBottomNavTab() || currentRoute is Screen.Downloads || currentRoute is Screen.Mv ||
-        currentRoute is Screen.Search) && useTabletLayout
-    // 有顶部导航条的页面用 TabBar↔Sidebar 形变；没有顶部 bar 的详情页才用普通侧滑。
-    val sidebarCanMorphFromTopBar = showsTopTabs
-    val activeMiniPlayerHeight = if (useTabletLayout) IanLandscapeMiniPlayerHeight else IanMiniPlayerHeight
     // 私信聊天页自带输入栏，隐藏 Mini 播放器避免遮挡与键盘冲突
     var accountChatOpen by remember { mutableStateOf(false) }
+    // 平板单栏态下设置页二级子页展开时，隐藏顶部 TabBar 避免遮挡 `< 返回` 与折叠标题
+    var settingsSinglePaneSubPageOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(currentRoute) {
+        if (currentRoute !is Screen.Settings) settingsSinglePaneSubPageOpen = false
+    }
+    val isLibrarySubPageOpen = currentRoute is Screen.Library && librarySection != null
+    // 离线下载 / 本地音乐与主 Tab 保留顶部导航条；详情页及单栏推入二级子页隐藏 TabBar 防止顶栏碰撞。
+    val showsTopTabs = (currentRoute.isBottomNavTab() || currentRoute is Screen.Downloads || currentRoute is Screen.Mv ||
+        currentRoute is Screen.Search) && useTabletLayout && !isLibrarySubPageOpen &&
+        !(currentRoute is Screen.Settings && settingsSinglePaneSubPageOpen)
+    // 有顶部导航条的页面用 TabBar↔Sidebar 形变；没有顶部 bar 的详情页才用普通侧滑。
+    val sidebarCanMorphFromTopBar = showsTopTabs
+    val activeMiniPlayerHeight = when {
+        useTabletLayout && isCompactLandscape -> IanCompactLandscapeMiniPlayerHeight
+        useTabletLayout -> IanLandscapeMiniPlayerHeight
+        else -> IanMiniPlayerHeight
+    }
     val hasMiniPlayer = playbackState.currentTitle.isNotBlank() && currentRoute.showsMiniPlayer &&
         !(currentRoute is Screen.Account && accountChatOpen)
     val navigationScroll = rememberIanNavigationScrollState(
@@ -528,9 +571,8 @@ fun MainScreen(
             navigationScroll.expand()
         }
     }
-    val shouldCompactMiniPlayer = showsBottomNav && !keepBottomBarExpanded && navigationScroll.compactTarget
     val miniPlayerChromeMotion = rememberMiniPlayerChromeMotion(
-        compact = shouldCompactMiniPlayer,
+        compactProvider = { showsBottomNav && !keepBottomBarExpanded && navigationScroll.compactTarget },
         playerOpen = isFullScreenPlayerOpen,
         centerTravel = IanMiniPlayerInlineVerticalTravel,
     )
@@ -541,22 +583,22 @@ fun MainScreen(
     val hasModalSheetOpen = showQueueBottomSheet || showOptionsBottomSheet || showCommentSheet ||
         showSongInfoSheet || showRelationsSheet || showAiDictSheet || showSingerPlazaSheet ||
         showAllToplistsSheet || showNewReleasesSheet || detailCommentTarget != null ||
-        artistPickerState != null ||
-        showSleepTimerDialog || showAddToPlaylistDialog != null || lyricPosterLines != null || homeEditMode
+        artistPickerState != null || pendingDownloadSongs != null ||
+        showSleepTimerDialog || showAddToPlaylistDialog != null || lyricPosterLines != null
     val liveBackdropFrame = remember { mutableIntStateOf(0) }
-    val hostView = LocalView.current
-    DisposableEffect(hostView, realtimeSheetGlassEnabled, hasModalSheetOpen) {
-        if (!realtimeSheetGlassEnabled || !hasModalSheetOpen) return@DisposableEffect onDispose {}
-        // 打开抽屉瞬间主动刷新一帧，避免命中上一次旧缓存
-        liveBackdropFrame.intValue = liveBackdropFrame.intValue + 1
-        val listener = ViewTreeObserver.OnPreDrawListener {
+    // 打开抽屉时刷新一帧避免旧缓存；仅当背后全屏播放器动态流光实际播放中时按 30fps 同频推进，
+    // 彻底消灭静态页面弹窗期间 OnPreDrawListener 触发的 120Hz 全屏离屏空转重绘！
+    val livePlayerBehindSheet = hasModalSheetOpen && isFullScreenPlayerOpen && playbackState.isPlaying
+    LaunchedEffect(realtimeSheetGlassEnabled, hasModalSheetOpen, isFullScreenPlayerOpen) {
+        if (realtimeSheetGlassEnabled && hasModalSheetOpen) {
             liveBackdropFrame.intValue = liveBackdropFrame.intValue + 1
-            true
         }
-        hostView.viewTreeObserver.addOnPreDrawListener(listener)
-        onDispose {
-            val obs = hostView.viewTreeObserver
-            if (obs.isAlive) obs.removeOnPreDrawListener(listener)
+    }
+    LaunchedEffect(realtimeSheetGlassEnabled, livePlayerBehindSheet) {
+        if (!realtimeSheetGlassEnabled || !livePlayerBehindSheet) return@LaunchedEffect
+        while (true) {
+            kotlinx.coroutines.delay(33L)
+            liveBackdropFrame.intValue = liveBackdropFrame.intValue + 1
         }
     }
     val staticGlassBackdrop = rememberCanvasBackdrop(glassColors.groupedBackground)
@@ -578,11 +620,15 @@ fun MainScreen(
         backdrop = bottomControlsBackdrop,
     )
 
-    // 底部安全距离：至少 20dp（手势导航/无导航条设备）或系统导航栏高度
+    // 底部安全距离：竖屏/平板至少 20dp，手机紧凑横屏（height < 480dp）收紧至 10dp 释放纵向空间，仍严格避让系统导航栏
     val navigationInsets = WindowInsets.navigationBars
-    val bottomControlInsets = remember(navigationInsets) {
+    val horizontalSafeInsets = WindowInsets.displayCutout
+        .union(navigationInsets)
+        .only(WindowInsetsSides.Horizontal)
+    val minBottomMargin = if (isCompactLandscape) 10.dp else IanBottomBarHorizontalPadding
+    val bottomControlInsets = remember(navigationInsets, minBottomMargin) {
         navigationInsets.only(WindowInsetsSides.Bottom)
-            .union(WindowInsets(bottom = IanBottomBarHorizontalPadding))
+            .union(WindowInsets(bottom = minBottomMargin))
     }
     val navigationBottomMargin by remember(bottomControlInsets, density) {
         derivedStateOf {
@@ -621,7 +667,7 @@ fun MainScreen(
         isSearchRoute && !useTabletLayout -> navigationBottomMargin + searchBarHeight + searchBarMiniGap
         else -> navigationBottomMargin
     }
-    val miniBaseBottom by animateDpAsState(
+    val miniBaseBottomState = animateDpAsState(
         targetValue = targetMiniBaseBottom,
         animationSpec = spring(dampingRatio = 0.88f, stiffness = 560f),
         label = "MiniBaseBottom",
@@ -643,11 +689,11 @@ fun MainScreen(
         navigationScroll,
         chromeReservation,
         miniPlayerChromeMotion,
-        miniBaseBottom,
+        miniBaseBottomState,
         activeMiniPlayerHeight,
     ) {
         MiniPlayerChromeHint(navigationScroll.scrollHintProgress) {
-            miniBaseBottom + activeMiniPlayerHeight -
+            miniBaseBottomState.value + activeMiniPlayerHeight -
                 IanMiniPlayerInlineVerticalTravel * miniPlayerChromeMotion.verticalProgress.value -
                 chromeReservation() / 2
         }
@@ -715,7 +761,6 @@ fun MainScreen(
 
     val addedNextText = stringResource(R.string.track_added_next)
     val addedToQueueText = stringResource(R.string.track_added_to_queue)
-    val batchDownloadStartedText = stringResource(R.string.playlist_batch_download_started)
     val savedToLibraryToastText = stringResource(R.string.online_playlist_saved_to_library)
     val artistNotFoundText = stringResource(R.string.artist_not_found)
     val albumNotFoundText = stringResource(R.string.album_not_found)
@@ -782,16 +827,19 @@ fun MainScreen(
             }
         }
     }
-    val favoriteSongmids = remember(favoriteSongs) {
-        favoriteSongs.map { it.songmid }.filter { it.isNotBlank() }.toSet()
+    val favoriteSongmidsState = remember { mutableStateOf(emptySet<String>()) }
+    favoriteSongmidsState.value = remember(favoriteSongs) {
+        val set = HashSet<String>(favoriteSongs.size)
+        for (s in favoriteSongs) if (s.songmid.isNotBlank()) set.add(s.songmid)
+        set
     }
+    val hasUserProfile = userProfile != null
     val songActionsHost = remember(
         musicPlayerViewModel,
         libraryViewModel,
         addedNextText,
         addedToQueueText,
-        favoriteSongmids,
-        userProfile,
+        hasUserProfile,
     ) {
         SongActionsHost(
             onPlayNext = { item ->
@@ -806,7 +854,7 @@ fun MainScreen(
                 showAddToPlaylistDialog = song
             },
             onDownload = { song ->
-                musicPlayerViewModel.downloadSong(song)
+                triggerSongDownload(listOf(song))
             },
             onOpenArtist = { artistId, artistName ->
                 navigateTo(Screen.ArtistDetail(artistId, artistName, ""))
@@ -830,13 +878,13 @@ fun MainScreen(
             onToggleFavorite = { song ->
                 musicPlayerViewModel.toggleFavorite(song.toPlaylistItem())
             },
-            onDislikeSong = if (libraryViewModel.isDislikeFeatureReady && userProfile != null) {
+            onDislikeSong = if (libraryViewModel.isDislikeFeatureReady && hasUserProfile) {
                 { song -> libraryViewModel.dislikeSong(song.id) }
             } else null,
             onOpenSheetMusic = { song ->
                 navigateTo(Screen.SheetMusic(song.id, song.title))
             },
-            favoriteSongmids = favoriteSongmids,
+            favoriteSongmidsState = favoriteSongmidsState,
         )
     }
 
@@ -992,6 +1040,11 @@ fun MainScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .statusBarsPadding()
+                            .windowInsetsPadding(
+                                WindowInsets.displayCutout
+                                    .union(navigationInsets)
+                                    .only(WindowInsetsSides.Start),
+                            )
                             .padding(horizontal = 12.dp),
                     ) {
                         GlasmioSidebarToolbar(
@@ -1312,14 +1365,18 @@ fun MainScreen(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .then(
-                                if (useTabletLayout) Modifier.windowInsetsPadding(LocalGlasmioSidebarInsets.current)
-                                else Modifier,
+                                if (useTabletLayout) {
+                                    Modifier
+                                        .windowInsetsPadding(LocalGlasmioSidebarInsets.current)
+                                        .windowInsetsPadding(horizontalSafeInsets)
+                                } else {
+                                    Modifier
+                                },
                             )
                             .zIndex(1f)
-                            .padding(bottom = miniBaseBottom)
                             .offset {
-                                // 与手机悬浮搜索栏共用实时连续净抬升（键盘上行与下行逐帧同步，绝不冻结后瞬移；
-                                // 退出搜索回主 Tab 期间仍跟随键盘最后滑落至 0px，无跳变）。
+                                // 与手机悬浮搜索栏共用实时连续净抬升 + miniBaseBottom 布局期读取（零 MainScreen 根重组）
+                                val baseBottomPx = miniBaseBottomState.value.roundToPx()
                                 val liftPx = if (!useTabletLayout && (isSearchRoute || isPhoneSearchMorphing || showsBottomNav)) {
                                     val imePx = imeInsets.getBottom(this)
                                     val restPx = navigationBottomMargin.roundToPx()
@@ -1335,7 +1392,7 @@ fun MainScreen(
                                 } else {
                                     0
                                 }
-                                androidx.compose.ui.unit.IntOffset(0, -liftPx)
+                                androidx.compose.ui.unit.IntOffset(0, -(baseBottomPx + liftPx))
                             }
                             .graphicsLayer {
                                 translationY = IanMiniPlayerInlineVerticalTravel.toPx() *
@@ -1382,6 +1439,7 @@ fun MainScreen(
                                     isFullScreenPlayerOpen = true
                                 },
                                 backdrop = bottomControlsBackdrop,
+                                compactHeight = isCompactLandscape,
                                 contentLayer = miniContentLayer,
                                 isTransitioningProvider = { isPlayerTransitioning },
                                 onCapsuleBoundsChanged = { bounds -> miniPlayerBoundsInRoot = bounds },
@@ -1614,6 +1672,8 @@ fun MainScreen(
                                                 toplists = successState?.toplists ?: emptyList(),
                                                 newAlbums = successState?.newAlbums ?: emptyList(),
                                                 hotSingers = singerPlazaState.items,
+                                                isLoading = homeUiState is HomeUiState.Loading,
+                                                isLoadingSingers = singerPlazaState.loading,
                                                 onArtistClick = { artist ->
                                                     navigateTo(Screen.ArtistDetail(artist.id, artist.name, artist.coverUrl))
                                                 },
@@ -1896,6 +1956,7 @@ fun MainScreen(
                                                 },
                                                 currentSongmid = playbackState.currentSongmid,
                                                 isPlaying = playbackState.isPlaying,
+                                                showBackButton = !useTabletLayout,
                                                 bottomPadding = pageBottomPadding,
                                             )
                                         }
@@ -1916,6 +1977,7 @@ fun MainScreen(
                                                 isSyncingCloud = settingsSyncingCloud,
                                                 onOpenAccount = { navigateTo(Screen.Account) },
                                                 onOpenDownloads = { navigateTo(Screen.Downloads) },
+                                                onSinglePaneSubPageOpenChange = { settingsSinglePaneSubPageOpen = it },
                                                 bottomPadding = pageBottomPadding,
                                             )
                                         }
@@ -2037,8 +2099,7 @@ fun MainScreen(
                                                 },
                                                 onBatchDownload = { selected ->
                                                     if (selected.isNotEmpty()) {
-                                                        selected.forEach { musicPlayerViewModel.downloadSong(it) }
-                                                        AppToastManager.show(batchDownloadStartedText)
+                                                        triggerSongDownload(selected)
                                                     }
                                                 },
                                                 onBatchPlayNext = { selected ->
@@ -2092,8 +2153,7 @@ fun MainScreen(
                                                 },
                                                 onBatchDownload = { selected ->
                                                     if (selected.isNotEmpty()) {
-                                                        selected.forEach { musicPlayerViewModel.downloadSong(it) }
-                                                        AppToastManager.show(batchDownloadStartedText)
+                                                        triggerSongDownload(selected)
                                                     }
                                                 },
                                                 onBatchPlayNext = { selected ->
@@ -2158,6 +2218,7 @@ fun MainScreen(
                                             AlbumDetailPage(
                                                 albummid = screen.albummid,
                                                 albumName = screen.albumName,
+                                                initialCoverUrl = screen.cover,
                                                 viewModel = albumArtistViewModel,
                                                 isSaved = isSavedAlbum,
                                                 onToggleSaveAlbum = { albumId, save ->
@@ -2280,10 +2341,12 @@ fun MainScreen(
                         }
                     }
 
-                    // ── 2a. 平板 / 折叠屏展开态顶部液态导航栏（GlasmioAdaptiveTabBarHost：驱动原生 TabBar ↔ Sidebar GPU 液态形变）──
+                    // ── 2a. 平板 / 折叠屏 / 手机横屏顶部液态导航栏（同步避让挖孔与三键导航栏，防止与右上角操作簇碰撞）──
+                    if (useTabletLayout) {
                     BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxSize()
+                            .windowInsetsPadding(horizontalSafeInsets)
                             .zIndex(0.6f),
                     ) {
                         val tabPreferredWidth = minOf(
@@ -2307,24 +2370,35 @@ fun MainScreen(
                                 )
                                 .graphicsLayer {
                                     val p = playerExpandAnim.value.coerceIn(0f, 1f)
-                                    alpha = (1f - p * 2.4f).coerceIn(0f, 1f)
+                                    // 侧边栏处于 SplitView 无顶栏页时直接强制透明，彻底杜绝切页首帧幽灵顶栏闪现
+                                    val hiddenBehindOpenSidebar = adaptiveNavigation.sidebarExpanded && !showsTopTabs
+                                    alpha = if (hiddenBehindOpenSidebar) 0f else (1f - p * 2.4f).coerceIn(0f, 1f)
                                     translationY = (-14).dp.toPx() * p
                                 },
                         ) {
                             // Host 必须常驻（active=true），不能包在 AnimatedVisibility 里面：
                             // 进入「离线下载」等无顶栏页面时如果 tabHosts 归零，侧边栏的
                             // TabBar↔Sidebar 液态形变会被强制 snap，看起来就是顶栏突然缩进侧边栏。
+                            // 侧边栏已展开时顶部 TabBar 本就隐没于侧边栏内，显隐切页不播淡出/淡入，防止幽灵顶栏闪现。
                             GlasmioAdaptiveTabBarHost(active = true) {
                                 androidx.compose.animation.AnimatedVisibility(
                                     visible = showsTopTabs,
-                                    enter = fadeIn(tween(180)) + scaleIn(
-                                        initialScale = 0.94f,
-                                        animationSpec = SpringPresets.liquidDroplet(),
-                                    ),
-                                    exit = fadeOut(tween(140)) + scaleOut(
-                                        targetScale = 0.94f,
-                                        animationSpec = tween(140, easing = FastOutLinearInEasing),
-                                    ),
+                                    enter = if (adaptiveNavigation.sidebarExpanded) {
+                                        EnterTransition.None
+                                    } else {
+                                        fadeIn(tween(180)) + scaleIn(
+                                            initialScale = 0.94f,
+                                            animationSpec = SpringPresets.liquidDroplet(),
+                                        )
+                                    },
+                                    exit = if (adaptiveNavigation.sidebarExpanded) {
+                                        ExitTransition.None
+                                    } else {
+                                        fadeOut(tween(140)) + scaleOut(
+                                            targetScale = 0.94f,
+                                            animationSpec = tween(140, easing = FastOutLinearInEasing),
+                                        )
+                                    },
                                 ) {
                                     GlasmioTabBar(
                                         items = navigationTabs,
@@ -2333,6 +2407,9 @@ fun MainScreen(
                                         onReselect = { key ->
                                             if (key is Screen.Search) {
                                                 searchRefocusNonce++
+                                            } else if (key == Screen.Library) {
+                                                librarySection = null
+                                                selectMainTab(key)
                                             } else {
                                                 selectMainTab(key)
                                             }
@@ -2355,6 +2432,7 @@ fun MainScreen(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }
@@ -2483,7 +2561,10 @@ fun MainScreen(
                         },
                         onVerticalDragEnd = { totalDragDownPx, velocityY ->
                             val travel = (rootHostSize.height.toFloat() * 0.62f).coerceAtLeast(320f)
-                            val thresholdPx = with(density) { 128.dp.toPx() }
+                            val thresholdPx = minOf(
+                                with(density) { 128.dp.toPx() },
+                                rootHostSize.height.toFloat() * 0.24f,
+                            ).coerceAtLeast(with(density) { 64.dp.toPx() })
                             val shouldCollapse = totalDragDownPx >= thresholdPx || velocityY >= 850f
                             val flingVelocity = (-velocityY / travel).coerceIn(-6f, 6f)
                             pendingFlingVelocity = flingVelocity
@@ -2528,7 +2609,7 @@ fun MainScreen(
                 val heroArtBoundsRoot = miniArtworkBoundsInRoot
                 if (isPlayerTransitioning && heroArtBoundsRoot != null && playbackState.currentAlbumUrl.isNotBlank()) {
                     val host = hostRect()
-                    val useImmersiveHero = !useTabletLayout &&
+                    val useImmersiveHero = !useTabletLayout && !isCompactLandscape &&
                         (isPlayerImmersiveCover || (isFullScreenPlayerOpen && fullBleedStaticCover))
                     val miniArtCornerDp = if (useTabletLayout) 7.dp else IanMiniPlayerArtworkCornerRadius
                     if (useImmersiveHero) {
@@ -2590,9 +2671,25 @@ fun MainScreen(
                             )
                         }
                     } else {
-                        val fallbackSizePx = (host.width * 0.76f).coerceAtMost(with(density) { 310.dp.toPx() })
-                        val fallbackLeft = (host.width - fallbackSizePx) / 2f
-                        val fallbackTop = (host.height * 0.14f).coerceAtLeast(with(density) { 88.dp.toPx() })
+                        val fallbackSizePx = when {
+                            isCompactLandscape -> with(density) { 116.dp.toPx() }
+                            useTabletLayout -> (host.width * 0.34f).coerceIn(
+                                with(density) { 180.dp.toPx() },
+                                with(density) { 300.dp.toPx() },
+                            )
+                            else -> (host.width * 0.76f).coerceAtMost(with(density) { 310.dp.toPx() })
+                        }
+                        val fallbackLeft = when {
+                            isCompactLandscape -> with(density) { 36.dp.toPx() }
+                            useTabletLayout -> ((host.width * 0.42f - fallbackSizePx) / 2f)
+                                .coerceAtLeast(with(density) { 28.dp.toPx() })
+                            else -> (host.width - fallbackSizePx) / 2f
+                        }
+                        val fallbackTop = if (isCompactLandscape) {
+                            (host.height * 0.16f).coerceAtLeast(with(density) { 36.dp.toPx() })
+                        } else {
+                            (host.height * 0.14f).coerceAtLeast(with(density) { 88.dp.toPx() })
+                        }
                         val fallbackDst = Rect(
                             left = fallbackLeft,
                             top = fallbackTop,
@@ -2713,7 +2810,11 @@ fun MainScreen(
                         },
                         radioMode = radioMode,
                         onToggleRadioMode = { musicPlayerViewModel.toggleRadioMode() },
-                        onDownloadClick = { musicPlayerViewModel.downloadCurrentTrack() },
+                        onDownloadClick = {
+                            musicPlayerViewModel.buildCurrentTrackSong()?.let { track ->
+                                triggerSongDownload(listOf(track))
+                            }
+                        },
                     )
                 }
 
@@ -2824,6 +2925,7 @@ fun MainScreen(
                     val toplistGroups = (homeUiState as? HomeUiState.Success)?.toplistGroups.orEmpty()
                     com.ianmusica.android.ui.browse.AllToplistsSheet(
                         groups = toplistGroups,
+                        isLoading = homeUiState is HomeUiState.Loading,
                         onSelectToplist = { tl ->
                             navigateTo(Screen.ToplistDetail(tl.id, tl.title, tl.coverUrl))
                         },
@@ -2922,12 +3024,17 @@ fun MainScreen(
 
                 lyricPosterLines?.takeIf { it.isNotEmpty() }?.let { posterLines ->
                     val albumPalette by musicPlayerViewModel.albumPaletteFlow.collectAsStateWithLifecycle()
+                    val posterLyricSettings by musicPlayerViewModel.lyricSettingsFlow.collectAsStateWithLifecycle(
+                        initialValue = com.ianmusica.android.domain.LyricSettings(),
+                    )
                     LyricPosterSheet(
                         lines = posterLines,
                         songTitle = playbackState.currentTitle,
                         songArtist = playbackState.currentArtist,
                         coverUrl = playbackState.currentAlbumUrl,
                         albumPalette = albumPalette,
+                        lyricFontPreset = posterLyricSettings.fontPreset,
+                        customFontPath = posterLyricSettings.customFontPath,
                         onDismiss = { lyricPosterLines = null },
                     )
                 }
@@ -2953,6 +3060,31 @@ fun MainScreen(
                         },
                     )
                 }
+
+                pendingDownloadSongs?.let { songsToDownload ->
+                    val singleKnownQualities = remember(songsToDownload) {
+                        if (songsToDownload.size == 1) {
+                            musicPlayerViewModel.availableQualitiesFor(songsToDownload.first().id)?.toSet()
+                        } else null
+                    }
+                    com.ianmusica.android.ui.components.DownloadQualitySheet(
+                        songs = songsToDownload,
+                        deviceOutputChannels = musicPlayerViewModel.currentOutputChannels(),
+                        knownAvailableQualities = singleKnownQualities,
+                        onDismiss = { pendingDownloadSongs = null },
+                        onSelectQuality = { quality, rememberAsDefault ->
+                            if (rememberAsDefault) {
+                                musicPlayerViewModel.saveDownloadQuality(quality.prefKey)
+                            }
+                            songsToDownload.forEach { song ->
+                                musicPlayerViewModel.downloadSong(song, preferredQuality = quality)
+                            }
+                            if (songsToDownload.size > 1) {
+                                AppToastManager.show(batchDownloadStartedText)
+                            }
+                        },
+                    )
+                }
             }
 
             // ── 圣诞限定全屏氛围特效：本地 12/24–12/25 自动飘雪、光斑与圣诞老人雪橇；到期自动消失，不拦截触摸 ──
@@ -2962,7 +3094,21 @@ fun MainScreen(
 
             AppToastHost(
                 backdrop = modalSheetBackdrop,
-                modifier = Modifier.zIndex(5f),
+                topOffset = when {
+                    isSearchRoute && useTabletLayout && !adaptiveNavigation.sidebarExpanded ->
+                        if (isCompactLandscape) 106.dp else 124.dp
+                    isCompactLandscape -> 54.dp
+                    else -> 68.dp
+                },
+                modifier = Modifier
+                    .zIndex(5f)
+                    .then(
+                        if (useTabletLayout && !isFullScreenPlayerOpen) {
+                            Modifier.windowInsetsPadding(LocalGlasmioSidebarInsets.current)
+                        } else {
+                            Modifier
+                        },
+                    ),
             )
         }
     }

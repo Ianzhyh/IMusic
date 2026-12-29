@@ -200,7 +200,10 @@ class AlbumArtistViewModel @Inject constructor(
             if (latest.detail.id != singermid) return@launch
             artistMvPage = targetPage
             val merged = if (nextPage) {
-                (latest.mvs + result.items).distinctBy { it.vid }
+                val seen = HashSet<String>(latest.mvs.size * 2)
+                for (m in latest.mvs) seen.add(m.vid)
+                val fresh = result.items.filter { seen.add(it.vid) }
+                if (fresh.isEmpty()) latest.mvs else latest.mvs + fresh
             } else {
                 result.items
             }
@@ -275,7 +278,10 @@ class AlbumArtistViewModel @Inject constructor(
             }
             val latest = _singerPlazaState.value
             if (latest.area != cur.area || latest.sex != cur.sex || latest.genre != cur.genre) return@launch
-            val merged = (latest.items + result.items).distinctBy { it.id }
+            val seen = HashSet<String>(latest.items.size * 2)
+            for (s in latest.items) seen.add(s.id)
+            val fresh = result.items.filter { seen.add(it.id) }
+            val merged = if (fresh.isEmpty()) latest.items else latest.items + fresh
             _singerPlazaState.value = latest.copy(
                 items = merged,
                 total = maxOf(latest.total, result.total),
@@ -386,7 +392,10 @@ class AlbumArtistViewModel @Inject constructor(
             } else {
                 artistPage = page
                 val merged = if (nextPage) {
-                    (latest.songs + songs).distinctBy { it.id }
+                    val seen = HashSet<String>(latest.songs.size * 2)
+                    for (s in latest.songs) seen.add(s.id)
+                    val fresh = songs.filter { seen.add(it.id) }
+                    if (fresh.isEmpty()) latest.songs else latest.songs + fresh
                 } else {
                     songs
                 }

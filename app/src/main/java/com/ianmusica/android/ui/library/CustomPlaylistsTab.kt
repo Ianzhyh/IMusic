@@ -132,10 +132,10 @@ internal fun LazyListScope.customPlaylistsItems(
                     ) {
                         GlassSurface(
                             onClick = onCreateClick,
-                            emphasis = GlassEmphasis.Regular,
+                            emphasis = GlassEmphasis.Prominent,
                             style = GlassSurfaceStyle.Navigation,
                             shape = Capsule(),
-                            navigationSurfaceColor = colors.accent.copy(alpha = 0.22f),
+                            navigationSurfaceColor = colors.accent,
                             backdrop = emptyBackdrop,
                             nativeNavigationFlex = true,
                             modifier = Modifier.height(44.dp),
@@ -145,12 +145,12 @@ internal fun LazyListScope.customPlaylistsItems(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                SfIcon("plus", null, tint = colors.accent, size = 14.dp)
+                                SfIcon("plus", null, tint = Color.White, size = 14.dp)
                                 Text(
                                     text = stringResource(R.string.lib_new_playlist),
                                     style = IosTypography.subheadline,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = colors.accent,
+                                    color = Color.White,
                                     maxLines = 1,
                                     softWrap = false,
                                 )
@@ -207,10 +207,10 @@ internal fun LazyListScope.customPlaylistsItems(
             ) {
                 GlassSurface(
                     onClick = onCreateClick,
-                    emphasis = GlassEmphasis.Regular,
+                    emphasis = GlassEmphasis.Prominent,
                     style = GlassSurfaceStyle.Navigation,
                     shape = Capsule(),
-                    navigationSurfaceColor = colors.accent.copy(alpha = 0.22f),
+                    navigationSurfaceColor = colors.accent,
                     backdrop = actionBackdrop,
                     nativeNavigationFlex = true,
                     modifier = Modifier
@@ -221,12 +221,12 @@ internal fun LazyListScope.customPlaylistsItems(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        SfIcon("plus", null, tint = colors.accent, size = 14.dp)
+                        SfIcon("plus", null, tint = Color.White, size = 14.dp)
                         Text(
                             text = stringResource(R.string.lib_new_playlist),
                             style = IosTypography.subheadline,
                             fontWeight = FontWeight.SemiBold,
-                            color = colors.accent,
+                            color = Color.White,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             softWrap = false,

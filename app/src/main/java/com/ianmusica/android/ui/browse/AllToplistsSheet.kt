@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Text
@@ -58,11 +59,15 @@ fun AllToplistsSheet(
     groups: List<ToplistGroup>,
     onSelectToplist: (ToplistPreview) -> Unit,
     onDismiss: () -> Unit,
+    isLoading: Boolean = false,
 ) {
     val sheetState = rememberGlasmioSheetState(skipPartiallyExpanded = false)
     val colors = LocalGlassColors.current
     val widthSizeClass = rememberWindowWidthSizeClass()
     val columns = if (shouldUseTabletLayout(widthSizeClass)) 4 else 2
+    val shimmerProgress = if (isLoading && groups.isEmpty()) {
+        com.ianmusica.android.ui.components.rememberShimmerProgress()
+    } else null
 
     IanBottomSheet(
         onDismissRequest = onDismiss,
@@ -70,7 +75,46 @@ fun AllToplistsSheet(
         skipPartiallyExpanded = false,
         title = stringResource(R.string.browse_all_toplists_title),
     ) {
-        if (groups.isEmpty()) {
+        if (isLoading && groups.isEmpty()) {
+            androidx.compose.runtime.CompositionLocalProvider(
+                com.ianmusica.android.ui.components.LocalShimmerProgress provides shimmerProgress,
+            ) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    userScrollEnabled = false,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    repeat(2) { gIdx ->
+                        item(key = "tl_skel_hdr_$gIdx") {
+                            com.ianmusica.android.ui.components.SkeletonBox(
+                                modifier = Modifier
+                                    .padding(top = if (gIdx == 0) 2.dp else 10.dp)
+                                    .width(96.dp)
+                                    .height(20.dp),
+                            )
+                        }
+                        items(2, key = { "tl_skel_${gIdx}_$it" }) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(IanHomeCardSpacing),
+                            ) {
+                                repeat(columns) {
+                                    com.ianmusica.android.ui.components.SkeletonSquareCard(
+                                        cornerRadius = 14.dp,
+                                        imageBottomGap = 6.dp,
+                                        titleLines = 1,
+                                        titleMinHeight = 18.dp,
+                                        showSubtitle = true,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (groups.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()

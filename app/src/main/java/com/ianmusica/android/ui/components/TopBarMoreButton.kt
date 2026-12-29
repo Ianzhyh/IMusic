@@ -97,14 +97,14 @@ val LocalTopBarMenuTracker = compositionLocalOf<TopBarMenuOpenTracker?> { null }
  * - 向上明显回滑（位移 > 28px）：水滴弹性吐出恢复功能胶囊（28px 滞回防指尖抬起微抖误展开）。
  */
 @Composable
-fun rememberTopBarActionsCollapsed(
+fun rememberTopBarActionsCollapsedState(
     listState: LazyListState,
     disabled: Boolean = false,
-): Boolean {
-    var collapsed by remember(listState) { mutableStateOf(false) }
+): androidx.compose.runtime.State<Boolean> {
+    val collapsed = remember(listState) { mutableStateOf(false) }
     LaunchedEffect(listState, disabled) {
         if (disabled) {
-            collapsed = false
+            collapsed.value = false
             return@LaunchedEffect
         }
         var lastIndex = listState.firstVisibleItemIndex
@@ -113,22 +113,28 @@ fun rememberTopBarActionsCollapsed(
             .collect { (index, offset) ->
                 val nearTop = index == 0 && offset < 28
                 if (nearTop) {
-                    collapsed = false
+                    collapsed.value = false
                 } else {
                     val movedDown = index > lastIndex || (index == lastIndex && offset - lastOffset > 16)
                     val movedUp = index < lastIndex || (index == lastIndex && lastOffset - offset > 28)
                     if (movedDown && (index > 0 || offset > 48)) {
-                        collapsed = true
+                        collapsed.value = true
                     } else if (movedUp) {
-                        collapsed = false
+                        collapsed.value = false
                     }
                 }
                 lastIndex = index
                 lastOffset = offset
             }
     }
-    return if (disabled) false else collapsed
+    return collapsed
 }
+
+@Composable
+fun rememberTopBarActionsCollapsed(
+    listState: LazyListState,
+    disabled: Boolean = false,
+): Boolean = rememberTopBarActionsCollapsedState(listState, disabled).value
 
 /**
  * 主 Tab 原生液态玻璃顶栏操作簇（与 `PlaylistDetailTemplate` 歌单详情顶栏 100% 同构 + 保留下滑缩进头像球 Q 弹动效）：
@@ -151,8 +157,31 @@ fun LiquidDropletTopBarCluster(
     orbSize: Dp = 44.dp,
     secondaryContent: @Composable RowScope.() -> Unit,
 ) {
+    val state = remember { mutableStateOf(collapsed) }
+    state.value = collapsed
+    LiquidDropletTopBarCluster(
+        collapsedState = state,
+        avatarUrl = avatarUrl,
+        onAvatarClick = onAvatarClick,
+        secondarySlotCount = secondarySlotCount,
+        modifier = modifier,
+        orbSize = orbSize,
+        secondaryContent = secondaryContent,
+    )
+}
+
+@Composable
+fun LiquidDropletTopBarCluster(
+    collapsedState: androidx.compose.runtime.State<Boolean>,
+    avatarUrl: String?,
+    onAvatarClick: () -> Unit,
+    secondarySlotCount: Int,
+    modifier: Modifier = Modifier,
+    orbSize: Dp = 44.dp,
+    secondaryContent: @Composable RowScope.() -> Unit,
+) {
     val menuTracker = remember { TopBarMenuOpenTracker() }
-    val effectiveCollapsed = collapsed && !menuTracker.hasActiveMenu
+    val effectiveCollapsed = collapsedState.value && !menuTracker.hasActiveMenu
 
     val previousTabSlots = LocalPreviousTopBarSlotCount.current
     val slotBounce = remember { Animatable(if (previousTabSlots != null && previousTabSlots != secondarySlotCount) 0f else 1f) }

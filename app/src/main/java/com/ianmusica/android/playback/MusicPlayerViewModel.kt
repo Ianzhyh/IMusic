@@ -171,6 +171,13 @@ class MusicPlayerViewModel internal constructor(
     val showPhoneticFlow = appPreferences.showPhoneticFlow
     val phoneticPositionFlow = appPreferences.phoneticPositionFlow
     val audioQualityFlow = appPreferences.audioQualityFlow
+    val downloadQualityFlow = appPreferences.downloadQualityFlow
+
+    fun saveDownloadQuality(qualityKey: String) {
+        viewModelScope.launch {
+            appPreferences.saveDownloadQuality(qualityKey)
+        }
+    }
 
     /**
      * 当前歌曲实际支持的音质档位。
@@ -792,7 +799,6 @@ class MusicPlayerViewModel internal constructor(
         // 健康判定 + A-B 区间复读 + 切歌平滑淡入淡出包络（共用一条 positionFlow 零多余协程）。
         viewModelScope.launch {
             var lastCheckedAtMs = 0L
-            var lastAppliedFade = 1f
             currentPositionMs.collect { position ->
                 val state = _uiState.value
                 // 1. A-B 区间复读回跳
@@ -802,15 +808,15 @@ class MusicPlayerViewModel internal constructor(
                     seekTo(abStart)
                     return@collect
                 }
-                // 2. 切歌平滑淡入淡出包络
+                // 2. 切歌平滑淡入淡出包络（直接与真实 trackFadeMultiplier 比对，杜绝与 onMediaItemTransition 脱节导致整首卡在 -22dB）
                 val fadeSec = appPreferences.crossfadeSecondsStateFlow.value
                 val nextFade = if (fadeSec > 0 && state.isPlaying && state.durationMs > 0L) {
                     computeCrossfadeGain(position, state.durationMs, fadeSec)
                 } else {
                     1f
                 }
-                if (kotlin.math.abs(nextFade - lastAppliedFade) > 0.015f || (nextFade == 1f && lastAppliedFade != 1f)) {
-                    lastAppliedFade = nextFade
+                val currentApplied = trackFadeMultiplier
+                if (kotlin.math.abs(nextFade - currentApplied) > 0.015f || (nextFade == 1f && currentApplied != 1f)) {
                     trackFadeMultiplier = nextFade
                     applyEffectiveVolume()
                 }
@@ -1211,10 +1217,21 @@ class MusicPlayerViewModel internal constructor(
                 recordTrackPlayOnce(currentItem)
             }
             // 切歌必须回到该曲自己的默认档位，不能沿用上一首手动指定的 FLAC/320k 目标；同时清空 A-B 复读并保持倍速。
+            // 仅在真正从上一曲连续切入新曲且进度位于曲首淡入窗内时才启用 0.08f 淡入，
+            // 冷启动/恢复播放首曲绝不压低音量（根治首曲卡死 -22 dB）。
             if (targetSongmid != previousSongmid) {
                 activeQualityOverride = null
                 clearAbLoop()
-                trackFadeMultiplier = if (appPreferences.crossfadeSecondsStateFlow.value > 0) 0.08f else 1f
+                val fadeSec = appPreferences.crossfadeSecondsStateFlow.value
+                val curPosMs = mediaController?.currentPosition?.coerceAtLeast(0L) ?: 0L
+                val isPlayingNow = mediaController?.isPlaying == true || mediaController?.playWhenReady == true
+                trackFadeMultiplier = if (
+                    isPlayingNow && shouldApplyInitialCrossfadeDuck(previousSongmid, targetSongmid, fadeSec, curPosMs)
+                ) {
+                    0.08f
+                } else {
+                    1f
+                }
                 applyEffectiveVolume()
                 if (kotlin.math.abs(activePlaybackSpeed - 1.0f) > 0.01f) {
                     runCatching { mediaController?.setPlaybackSpeed(activePlaybackSpeed) }
@@ -2420,14 +2437,17 @@ class MusicPlayerViewModel internal constructor(
         AppToastManager.show("已添加到播放队列")
     }
 
-    /** 下载指定歌曲到本地离线曲库。 */
-    fun downloadSong(song: com.ianmusica.android.domain.Song) {
+    /** 下载指定歌曲到本地离线曲库（支持指定音质 [preferredQuality]）。 */
+    fun downloadSong(
+        song: com.ianmusica.android.domain.Song,
+        preferredQuality: AudioQuality? = null,
+    ) {
         if (song.id.isBlank()) return
         if (songDownloadManager.isDownloading(song.id)) {
             AppToastManager.show("该歌曲正在下载中")
             return
         }
-        songDownloadManager.download(song)
+        songDownloadManager.download(song, preferredQuality)
     }
 
     /**
@@ -2682,29 +2702,29 @@ class MusicPlayerViewModel internal constructor(
     }
     // ---- 离线下载 ----
 
-    /** 下载当前播放曲目。 */
-    fun downloadCurrentTrack() {
+    /** 构造当前正在播放曲目的 [Song] 快照（供下载音质选择弹层复用）。 */
+    fun buildCurrentTrackSong(): Song? {
         val current = _uiState.value
-        if (current.currentSongmid.isEmpty()) return
-        if (songDownloadManager.isDownloading(current.currentSongmid)) {
-            AppToastManager.show("该歌曲正在下载中")
-            return
-        }
+        if (current.currentSongmid.isEmpty()) return null
         val activeIndex = mediaController?.currentMediaItemIndex ?: current.currentIndex
         val activeItem = queueManager.playlist.value.getOrNull(activeIndex)
             ?.takeIf { it.songmid == current.currentSongmid }
-        songDownloadManager.download(
-            com.ianmusica.android.domain.Song(
-                id = current.currentSongmid,
-                title = current.currentTitle,
-                artist = current.currentArtist,
-                albumUrl = current.currentAlbumUrl,
-                mediaMid = activeItem?.mediaMid.orEmpty(),
-                artistId = activeItem?.artistId ?: current.currentArtistId,
-                albumId = activeItem?.albumId ?: current.currentAlbumId,
-                albumName = activeItem?.albumName ?: current.currentAlbumName,
-            )
+        return Song(
+            id = current.currentSongmid,
+            title = current.currentTitle,
+            artist = current.currentArtist,
+            albumUrl = current.currentAlbumUrl,
+            mediaMid = activeItem?.mediaMid.orEmpty(),
+            artistId = activeItem?.artistId ?: current.currentArtistId,
+            albumId = activeItem?.albumId ?: current.currentAlbumId,
+            albumName = activeItem?.albumName ?: current.currentAlbumName,
         )
+    }
+
+    /** 下载当前播放曲目（支持指定音质 [preferredQuality]）。 */
+    fun downloadCurrentTrack(preferredQuality: AudioQuality? = null) {
+        val song = buildCurrentTrackSong() ?: return
+        downloadSong(song, preferredQuality)
     }
 
     /** 当前曲目是否已下载。 */
@@ -3129,6 +3149,22 @@ class MusicPlayerViewModel internal constructor(
         private const val QUEUE_UNDO_WINDOW_MS = 6_000L
     }
 }
+
+/**
+ * 判断切歌瞬间是否应当施加淡入起始低电平：
+ * - 仅当用户开启了切歌淡入淡出（`crossfadeSeconds > 0`）、确实是从上一首真正切到另一首（非冷启动/恢复首曲）、
+ *   且当前播放位置处于曲首淡入窗口内时才返回 `true`，彻底避免首首歌或断点续播被压到 `-22 dB`。
+ */
+internal fun shouldApplyInitialCrossfadeDuck(
+    previousSongmid: String,
+    targetSongmid: String,
+    crossfadeSeconds: Int,
+    currentPositionMs: Long,
+): Boolean =
+    crossfadeSeconds > 0 &&
+        previousSongmid.isNotBlank() &&
+        previousSongmid != targetSongmid &&
+        currentPositionMs < crossfadeSeconds.coerceIn(1, 8) * 1000L
 
 /**
  * 切歌平滑淡入淡出音量包络（纯函数，JVM 单测友好）：

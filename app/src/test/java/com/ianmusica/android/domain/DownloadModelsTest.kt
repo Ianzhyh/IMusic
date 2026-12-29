@@ -114,4 +114,58 @@ class DownloadModelsTest {
         assertEquals(original, original.withLocalFileIfDownloaded(""))
         assertEquals(original, original.withLocalFileIfDownloaded("   "))
     }
+
+    // -------------------------------------------------- 自选下载音质
+
+    @Test
+    fun `下载音质策略解析支持每次询问、跟随播放与固定档位按声道裁剪`() {
+        assertEquals(
+            com.ianmusica.android.ui.components.DirectDownloadDecision.Ask,
+            com.ianmusica.android.ui.components.resolveDirectDownloadPreference(null, 2),
+        )
+        assertEquals(
+            com.ianmusica.android.ui.components.DirectDownloadDecision.Ask,
+            com.ianmusica.android.ui.components.resolveDirectDownloadPreference(
+                com.ianmusica.android.data.AppPreferences.DOWNLOAD_QUALITY_ASK,
+                2,
+            ),
+        )
+        assertEquals(
+            com.ianmusica.android.ui.components.DirectDownloadDecision.FollowPlayback,
+            com.ianmusica.android.ui.components.resolveDirectDownloadPreference(
+                com.ianmusica.android.data.AppPreferences.DOWNLOAD_QUALITY_FOLLOW_PLAYBACK,
+                2,
+            ),
+        )
+        assertEquals(
+            com.ianmusica.android.ui.components.DirectDownloadDecision.Fixed(AudioQuality.LOSSLESS),
+            com.ianmusica.android.ui.components.resolveDirectDownloadPreference(AudioQuality.LOSSLESS.prefKey, 2),
+        )
+        // 2 声道设备选 7.1 时应安全裁剪到不高于 7.1 的最高支持档位（全景声 5.1）
+        val clamped = com.ianmusica.android.ui.components.resolveDirectDownloadPreference(
+            AudioQuality.ATMOS_71.prefKey,
+            deviceOutputChannels = 2,
+        )
+        assertTrue(clamped is com.ianmusica.android.ui.components.DirectDownloadDecision.Fixed)
+        assertFalse((clamped as com.ianmusica.android.ui.components.DirectDownloadDecision.Fixed).quality == AudioQuality.ATMOS_71)
+    }
+
+    @Test
+    fun `下载音质候选按高到低排序并过滤 2 声道不支持的 7_1 档位`() {
+        val stereoOptions = com.ianmusica.android.ui.components.resolveDownloadQualityOptions(
+            deviceOutputChannels = 2,
+            knownAvailable = null,
+        )
+        assertFalse("2 声道设备不应展示 7.1 空间音频", AudioQuality.ATMOS_71 in stereoOptions)
+        assertTrue(stereoOptions.first().level >= stereoOptions.last().level)
+
+        val probedOnly = com.ianmusica.android.ui.components.resolveDownloadQualityOptions(
+            deviceOutputChannels = 2,
+            knownAvailable = setOf(AudioQuality.STANDARD, AudioQuality.LOSSLESS),
+        )
+        assertEquals(listOf(AudioQuality.LOSSLESS, AudioQuality.STANDARD), probedOnly)
+        probedOnly.forEach { q ->
+            assertTrue(com.ianmusica.android.ui.components.downloadQualitySpecLabel(q).isNotBlank())
+        }
+    }
 }

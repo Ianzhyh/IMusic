@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -76,7 +77,7 @@ import com.ianmusica.android.ui.components.TopBarPillMoreMenuSlot
 import com.ianmusica.android.ui.components.adaptiveGridColumns
 import com.ianmusica.android.ui.components.adaptiveHorizontalPaddingDp
 import com.ianmusica.android.ui.components.homeArtworkBorder
-import com.ianmusica.android.ui.components.rememberTopBarActionsCollapsed
+import com.ianmusica.android.ui.components.rememberTopBarActionsCollapsedState
 import com.ianmusica.android.ui.components.rememberWindowWidthSizeClass
 import com.ianmusica.android.ui.components.shouldUseTabletLayout
 import com.ianmusica.android.ui.listen.CategorySearchState
@@ -144,6 +145,8 @@ fun BrowsePage(
     toplists: List<ToplistPreview>,
     newAlbums: List<AlbumPreview> = emptyList(),
     hotSingers: List<ArtistPreview> = emptyList(),
+    isLoading: Boolean = false,
+    isLoadingSingers: Boolean = false,
     onArtistClick: (ArtistPreview) -> Unit = {},
     onAlbumClick: (AlbumPreview) -> Unit = {},
     onOpenSingerPlaza: () -> Unit = {},
@@ -162,27 +165,26 @@ fun BrowsePage(
     modifier: Modifier = Modifier,
 ) {
     val widthSizeClass = rememberWindowWidthSizeClass()
+    val settledWindowWidthDp = com.ianmusica.android.ui.components.rememberSettledContentWidthDp()
     val useTabletLayout = shouldUseTabletLayout(widthSizeClass)
-    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val isCompactLandscape = com.ianmusica.android.ui.components.rememberIsCompactLandscape()
     val horizontalPadding = maxOf(IanHomeRowHorizontalPadding, adaptiveHorizontalPaddingDp(widthSizeClass).dp)
-    // 平板列数按**内容可用宽度**（整窗扣侧栏、扣左右内边距）计算，卡片宽度另有上限，
-    // 避免原先"整窗宽 ÷ 列数"导致卡片随屏宽线性拉大（纯拉伸）。
-    val sidebarWidthDp = with(LocalDensity.current) {
-        LocalGlasmioSidebarInsets.current.getLeft(this, LayoutDirection.Ltr).toDp().value.toInt()
+    // 使用稳态内容可用宽度（已扣除分栏侧边栏与左右边距），彻底杜绝侧边栏开关动画期间 120Hz 全页重组
+    val contentWidthDp = (settledWindowWidthDp - horizontalPadding.value.toInt() * 2).coerceAtLeast(320)
+    val effectiveHeroTablet = contentWidthDp >= 560
+    val heroTargetCount = when {
+        contentWidthDp >= 900 -> 3
+        contentWidthDp >= 560 -> 2
+        else -> 1
     }
-    val contentWidthDp = (screenWidthDp - sidebarWidthDp - horizontalPadding.value.toInt() * 2)
-        .coerceAtLeast(320)
-    // MeiloX 平板密度：封面卡约 155dp，列数随内容宽度增长（最多 8 列），
-    // 不再用 3 列大卡把平板留白拉得很稀。
     val gridSpacingDp = IanHomeCardSpacing.value.toInt()
-    val gridColumns = if (useTabletLayout) {
+    val gridColumns = if (effectiveHeroTablet) {
         ((contentWidthDp + gridSpacingDp) / (BROWSE_TABLET_CARD_TARGET_DP + gridSpacingDp))
             .coerceIn(2, 8)
     } else {
-        adaptiveGridColumns(widthSizeClass)
+        2
     }
-    // 平板卡片按列数平分内容宽度并封顶，避免超宽屏继续线性拉大。
-    val gridCardWidth = if (useTabletLayout) {
+    val gridCardWidth = if (effectiveHeroTablet) {
         ((contentWidthDp - gridSpacingDp * (gridColumns - 1)) / gridColumns)
             .coerceAtMost(BROWSE_TABLET_CARD_MAX_DP)
             .dp
@@ -191,7 +193,10 @@ fun BrowsePage(
     }
     var selectedCategory by remember { mutableStateOf<DiscoverCategory?>(null) }
     val browseListState = rememberLazyListState()
-    val collapseTopActions = rememberTopBarActionsCollapsed(browseListState)
+    val collapseTopActionsState = rememberTopBarActionsCollapsedState(browseListState)
+    val needsShimmer = (selectedCategory != null && categorySearchState is CategorySearchState.Loading) ||
+        (selectedCategory == null && ((isLoading && playlists.isEmpty() && toplists.isEmpty()) || (isLoadingSingers && hotSingers.isEmpty())))
+    val shimmerProgress = if (needsShimmer) com.ianmusica.android.ui.components.rememberShimmerProgress() else null
 
     val browseTitle = stringResource(R.string.nav_browse)
     val allCategoriesLabel = stringResource(R.string.browse_all_categories)
@@ -220,6 +225,9 @@ fun BrowsePage(
         }
     }
 
+    androidx.compose.runtime.CompositionLocalProvider(
+        com.ianmusica.android.ui.components.LocalShimmerProgress provides shimmerProgress,
+    ) {
     IanPinnedListPage(
         title = browseTitle,
         listState = browseListState,
@@ -231,7 +239,7 @@ fun BrowsePage(
         modifier = modifier,
         actions = {
             LiquidDropletTopBarCluster(
-                collapsed = collapseTopActions,
+                collapsedState = collapseTopActionsState,
                 avatarUrl = userAvatarUrl,
                 onAvatarClick = onNavigateToAccount,
                 secondarySlotCount = 1,
@@ -277,15 +285,34 @@ fun BrowsePage(
         if (activeCategory != null) {
             when {
                 categorySearchState is CategorySearchState.Loading -> {
-                    item(key = "cat_loading", contentType = "loading") {
-                        Box(
+                    item(key = "cat_loading_hero", contentType = "loading_hero") {
+                        DiscoverHeroSkeleton(
+                            heroCount = heroTargetCount,
+                            useTabletLayout = effectiveHeroTablet,
+                            compactLandscape = isCompactLandscape,
+                            horizontalPadding = horizontalPadding,
+                        )
+                    }
+                    item(key = "cat_loading_grid_hdr", contentType = "loading_hdr") {
+                        com.ianmusica.android.ui.components.SkeletonBox(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .height(160.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            IanProgressIndicator(color = colors.accent)
-                        }
+                                .padding(horizontal = horizontalPadding)
+                                .width(116.dp)
+                                .height(22.dp),
+                        )
+                    }
+                    items(2, key = { "cat_loading_grid_$it" }, contentType = { "loading_grid_row" }) {
+                        DiscoverGridSkeletonRow(
+                            columns = gridColumns,
+                            cardWidth = gridCardWidth,
+                            horizontalPadding = horizontalPadding,
+                        )
+                    }
+                    items(5, key = { "cat_loading_song_$it" }, contentType = { "loading_song_row" }) { idx ->
+                        com.ianmusica.android.ui.components.SkeletonSongRow(
+                            horizontalPadding = horizontalPadding,
+                            showDivider = idx < 4,
+                        )
                     }
                 }
 
@@ -333,14 +360,15 @@ fun BrowsePage(
 
                 else -> {
                     if (categoryPlaylists.isNotEmpty()) {
-                        val catHeroCount = if (useTabletLayout && categoryPlaylists.size >= 2) 2 else 1
+                        val catHeroCount = minOf(heroTargetCount, categoryPlaylists.size)
                         val catHeroes = categoryPlaylists.take(catHeroCount)
                         val featuredEyebrow = "${activeCategory.name} · $featuredLabel"
                         item(key = "cat_featured_hero_${activeCategory.id}", contentType = "featured_hero") {
                             DiscoverHeroSection(
                                 heroPlaylists = catHeroes,
                                 eyebrowLabel = featuredEyebrow,
-                                useTabletLayout = useTabletLayout,
+                                useTabletLayout = effectiveHeroTablet,
+                                compactLandscape = isCompactLandscape,
                                 horizontalPadding = horizontalPadding,
                                 onPlaylistClick = onPlaylistClick,
                             )
@@ -437,24 +465,106 @@ fun BrowsePage(
                     }
                 }
             }
+        } else if (isLoading && playlists.isEmpty() && toplists.isEmpty()) {
+            // ── 全站发现首屏 1:1 骨架屏（杜绝冷启动大片空白与异步插入跳动）──
+            item(key = "browse_all_skel_hero", contentType = "loading_hero") {
+                DiscoverHeroSkeleton(
+                    heroCount = heroTargetCount,
+                    useTabletLayout = effectiveHeroTablet,
+                    compactLandscape = isCompactLandscape,
+                    horizontalPadding = horizontalPadding,
+                )
+            }
+            item(key = "browse_all_skel_singers_hdr", contentType = "loading_hdr") {
+                com.ianmusica.android.ui.components.SkeletonBox(
+                    modifier = Modifier.padding(horizontal = horizontalPadding).width(96.dp).height(22.dp),
+                )
+            }
+            item(key = "browse_all_skel_singers_row", contentType = "loading_singers") {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth().glasmioHorizontalEdgeToEdge().swipeBackExcluded(),
+                    userScrollEnabled = false,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    contentPadding = glasmioHorizontalContentPadding(PaddingValues(horizontal = horizontalPadding)),
+                ) {
+                    items(if (effectiveHeroTablet) 9 else 5) {
+                        com.ianmusica.android.ui.components.SkeletonAvatarCard(
+                            modifier = Modifier.width(if (effectiveHeroTablet) 96.dp else 82.dp),
+                        )
+                    }
+                }
+            }
+            item(key = "browse_all_skel_toplists_hdr", contentType = "loading_hdr") {
+                com.ianmusica.android.ui.components.SkeletonBox(
+                    modifier = Modifier.padding(horizontal = horizontalPadding).width(84.dp).height(22.dp),
+                )
+            }
+            item(key = "browse_all_skel_toplists_row", contentType = "loading_toplists") {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth().glasmioHorizontalEdgeToEdge().swipeBackExcluded(),
+                    userScrollEnabled = false,
+                    horizontalArrangement = Arrangement.spacedBy(IanHomeCardSpacing),
+                    contentPadding = glasmioHorizontalContentPadding(PaddingValues(horizontal = horizontalPadding)),
+                ) {
+                    items(if (effectiveHeroTablet) 6 else 3) {
+                        com.ianmusica.android.ui.components.SkeletonBox(
+                            modifier = Modifier.size(if (effectiveHeroTablet) 186.dp else 164.dp),
+                            shape = ContinuousRoundedRectangle(14.dp),
+                        )
+                    }
+                }
+            }
+            item(key = "browse_all_skel_grid_hdr", contentType = "loading_hdr") {
+                com.ianmusica.android.ui.components.SkeletonBox(
+                    modifier = Modifier.padding(horizontal = horizontalPadding).width(108.dp).height(22.dp),
+                )
+            }
+            items(2, key = { "browse_all_skel_grid_$it" }, contentType = { "loading_grid_row" }) {
+                DiscoverGridSkeletonRow(
+                    columns = gridColumns,
+                    cardWidth = gridCardWidth,
+                    horizontalPadding = horizontalPadding,
+                )
+            }
         } else {
-            // ── MeiloX 发现首屏：编辑精选大画幅主视觉卡（平板并排双卡铺满宽屏）──
-            val mainHeroCount = if (useTabletLayout && playlists.size >= 2) 2 else if (playlists.isNotEmpty()) 1 else 0
+            // ── 发现首屏：主视觉卡（手机 1 / 平板 2~3）+ 热门歌手 + 排行榜 + 新碟 + 精选歌单网格 ──
+            val mainHeroCount = minOf(heroTargetCount, playlists.size)
             if (mainHeroCount > 0) {
                 val mainHeroes = playlists.take(mainHeroCount)
                 item(key = "discover_featured_hero", contentType = "featured_hero") {
                     DiscoverHeroSection(
                         heroPlaylists = mainHeroes,
                         eyebrowLabel = featuredLabel,
-                        useTabletLayout = useTabletLayout,
+                        useTabletLayout = effectiveHeroTablet,
+                        compactLandscape = isCompactLandscape,
                         horizontalPadding = horizontalPadding,
                         onPlaylistClick = onPlaylistClick,
                     )
                 }
             }
 
-            // ── 热门歌手横滑栏（直连 music.musichallSinger.SingerList.GetSingerListIndex）──
-            if (hotSingers.isNotEmpty()) {
+            // ── 热门歌手横滑栏（加载期呈现等高圆形头像骨架，杜绝异步到达后整页下移 175dp 跳动）──
+            if (hotSingers.isEmpty() && isLoadingSingers) {
+                item(key = "hot_singers_skel_hdr", contentType = "loading_hdr") {
+                    com.ianmusica.android.ui.components.SkeletonBox(
+                        modifier = Modifier.padding(horizontal = horizontalPadding).width(96.dp).height(22.dp),
+                    )
+                }
+                item(key = "hot_singers_skel_row", contentType = "loading_singers") {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth().glasmioHorizontalEdgeToEdge().swipeBackExcluded(),
+                        userScrollEnabled = false,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        contentPadding = glasmioHorizontalContentPadding(PaddingValues(horizontal = horizontalPadding)),
+                    ) {
+                        items(if (effectiveHeroTablet) 9 else 5) {
+                            com.ianmusica.android.ui.components.SkeletonAvatarCard(
+                                modifier = Modifier.width(if (effectiveHeroTablet) 96.dp else 82.dp),
+                            )
+                        }
+                    }
+                }
+            } else if (hotSingers.isNotEmpty()) {
                 item(key = "hot_singers_header", contentType = "section_header") {
                     Row(
                         modifier = Modifier
@@ -707,6 +817,108 @@ fun BrowsePage(
             }
         }
     }
+    }
+}
+
+@Composable
+private fun DiscoverHeroSkeleton(
+    heroCount: Int,
+    useTabletLayout: Boolean,
+    compactLandscape: Boolean = false,
+    horizontalPadding: Dp,
+) {
+    val shape = ContinuousRoundedRectangle(22.dp)
+    val heroGap = if (compactLandscape) 12.dp else 16.dp
+    if (useTabletLayout && heroCount >= 3) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = horizontalPadding),
+            horizontalArrangement = Arrangement.spacedBy(heroGap),
+        ) {
+            com.ianmusica.android.ui.components.SkeletonBox(
+                modifier = Modifier
+                    .weight(1.7f)
+                    .heightIn(min = if (compactLandscape) 168.dp else 240.dp, max = if (compactLandscape) 204.dp else 300.dp)
+                    .aspectRatio(if (compactLandscape) 1.85f else 1.35f),
+                shape = shape,
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(heroGap),
+            ) {
+                repeat(2) {
+                    com.ianmusica.android.ui.components.SkeletonBox(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = if (compactLandscape) 78.dp else 112.dp, max = if (compactLandscape) 96.dp else 142.dp)
+                            .aspectRatio(2.1f),
+                        shape = shape,
+                    )
+                }
+            }
+        }
+    } else if (useTabletLayout && heroCount == 2) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = horizontalPadding),
+            horizontalArrangement = Arrangement.spacedBy(heroGap),
+        ) {
+            repeat(2) {
+                com.ianmusica.android.ui.components.SkeletonBox(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = if (compactLandscape) 136.dp else 176.dp, max = if (compactLandscape) 186.dp else 260.dp)
+                        .aspectRatio(if (compactLandscape) 1.95f else 1.65f),
+                    shape = shape,
+                )
+            }
+        }
+    } else {
+        com.ianmusica.android.ui.components.SkeletonBox(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = horizontalPadding)
+                .then(
+                    if (useTabletLayout) {
+                        Modifier.heightIn(min = if (compactLandscape) 144.dp else 196.dp, max = if (compactLandscape) 190.dp else 280.dp)
+                    } else {
+                        Modifier
+                    },
+                )
+                .aspectRatio(if (useTabletLayout) 1.85f else 1.12f),
+            shape = shape,
+        )
+    }
+}
+
+@Composable
+private fun DiscoverGridSkeletonRow(
+    columns: Int,
+    cardWidth: Dp,
+    horizontalPadding: Dp,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = horizontalPadding),
+        horizontalArrangement = Arrangement.spacedBy(
+            IanHomeCardSpacing,
+            if (cardWidth.isSpecified) Alignment.Start else Alignment.CenterHorizontally,
+        ),
+    ) {
+        repeat(columns) {
+            com.ianmusica.android.ui.components.SkeletonSquareCard(
+                cornerRadius = 16.dp,
+                imageBottomGap = 7.dp,
+                titleLines = 2,
+                titleMinHeight = 38.dp,
+                showSubtitle = false,
+                modifier = if (cardWidth.isSpecified) Modifier.width(cardWidth) else Modifier.weight(1f),
+            )
+        }
+    }
 }
 
 @Composable
@@ -741,29 +953,31 @@ private fun DiscoverHeroSection(
     heroPlaylists: List<PlaylistPreview>,
     eyebrowLabel: String,
     useTabletLayout: Boolean,
+    compactLandscape: Boolean = false,
     horizontalPadding: Dp,
     onPlaylistClick: (String, String, String) -> Unit,
 ) {
+    val heroGap = if (compactLandscape) 12.dp else 16.dp
     if (useTabletLayout && heroPlaylists.size >= 3) {
         // 平板：左主卡（宽幅）+ 右侧两张竖卡
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = horizontalPadding),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(heroGap),
         ) {
             FeaturedDiscoverCard(
                 playlist = heroPlaylists[0],
                 eyebrowLabel = eyebrowLabel,
-                aspectRatio = 1.35f,
+                aspectRatio = if (compactLandscape) 1.85f else 1.35f,
                 onClick = { onPlaylistClick(heroPlaylists[0].id, heroPlaylists[0].title, heroPlaylists[0].coverUrl) },
                 modifier = Modifier
                     .weight(1.7f)
-                    .heightIn(max = 300.dp),
+                    .heightIn(max = if (compactLandscape) 204.dp else 300.dp),
             )
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(heroGap),
             ) {
                 heroPlaylists.drop(1).take(2).forEach { playlist ->
                     FeaturedDiscoverCard(
@@ -771,7 +985,7 @@ private fun DiscoverHeroSection(
                         eyebrowLabel = eyebrowLabel,
                         aspectRatio = 2.1f,
                         onClick = { onPlaylistClick(playlist.id, playlist.title, playlist.coverUrl) },
-                        modifier = Modifier.heightIn(max = 142.dp),
+                        modifier = Modifier.heightIn(max = if (compactLandscape) 96.dp else 142.dp),
                     )
                 }
             }
@@ -781,17 +995,17 @@ private fun DiscoverHeroSection(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = horizontalPadding),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(heroGap),
         ) {
             heroPlaylists.take(2).forEach { playlist ->
                 FeaturedDiscoverCard(
                     playlist = playlist,
                     eyebrowLabel = eyebrowLabel,
-                    aspectRatio = 1.65f,
+                    aspectRatio = if (compactLandscape) 1.95f else 1.65f,
                     onClick = { onPlaylistClick(playlist.id, playlist.title, playlist.coverUrl) },
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(max = 260.dp),
+                        .heightIn(min = if (compactLandscape) 136.dp else 176.dp, max = if (compactLandscape) 186.dp else 260.dp),
                 )
             }
         }
@@ -804,7 +1018,7 @@ private fun DiscoverHeroSection(
             onClick = { onPlaylistClick(playlist.id, playlist.title, playlist.coverUrl) },
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (useTabletLayout) Modifier.heightIn(max = 280.dp) else Modifier)
+                .then(if (useTabletLayout) Modifier.heightIn(max = if (compactLandscape) 190.dp else 280.dp) else Modifier)
                 .padding(horizontal = horizontalPadding),
         )
     }

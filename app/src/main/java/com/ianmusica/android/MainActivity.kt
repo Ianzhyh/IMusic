@@ -25,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ianmusica.android.data.AppPreferences
@@ -43,6 +44,9 @@ import javax.inject.Inject
 /** 允许全屏播放页或彩色深色页临时覆盖状态栏深浅图标。 */
 val LocalStatusBarDarkSetter = staticCompositionLocalOf<(Boolean?) -> Unit> { {} }
 
+/** 允许全屏横屏沉浸舞台临时隐藏顶部状态栏与底部小白条（边缘轻滑可随时呼出，切回竖屏自动恢复）。 */
+val LocalImmersiveSystemBarsSetter = staticCompositionLocalOf<(Boolean) -> Unit> { {} }
+
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
   @Inject lateinit var appPreferences: AppPreferences
@@ -52,6 +56,19 @@ class MainActivity : ComponentActivity() {
   private val pendingShareTextFlow = MutableStateFlow<String?>(null)
   private val pendingClipboardShareFlow = MutableStateFlow<String?>(null)
   private var lastPromptedClipText: String? = null
+  private var immersiveSystemBarsActive: Boolean = false
+
+  private fun applyImmersiveSystemBars(hidden: Boolean) {
+    immersiveSystemBarsActive = hidden
+    val controller = WindowInsetsControllerCompat(window, window.decorView)
+    controller.systemBarsBehavior =
+      WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    if (hidden) {
+      controller.hide(WindowInsetsCompat.Type.systemBars())
+    } else {
+      controller.show(WindowInsetsCompat.Type.systemBars())
+    }
+  }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -109,6 +126,9 @@ class MainActivity : ComponentActivity() {
             window.isNavigationBarContrastEnforced = false
           }
         }
+        if (immersiveSystemBarsActive) {
+          applyImmersiveSystemBars(true)
+        }
         onDispose {}
       }
 
@@ -144,8 +164,12 @@ class MainActivity : ComponentActivity() {
       val glassAppearance = remember(glassEffectMode) { glassEffectMode.toGlassAppearance() }
 
       val setStatusBarDark = remember { { override: Boolean? -> statusBarDarkOverride = override } }
+      val setImmersiveSystemBars = remember(window) {
+        { hidden: Boolean -> applyImmersiveSystemBars(hidden) }
+      }
       CompositionLocalProvider(
         LocalStatusBarDarkSetter provides setStatusBarDark,
+        LocalImmersiveSystemBarsSetter provides setImmersiveSystemBars,
         LocalGlasmioRealtimeSheetGlass provides realtimeSheetGlass,
       ) {
         IanMusicTheme(
@@ -186,6 +210,9 @@ class MainActivity : ComponentActivity() {
   override fun onWindowFocusChanged(hasFocus: Boolean) {
     super.onWindowFocusChanged(hasFocus)
     if (hasFocus) {
+      if (immersiveSystemBarsActive) {
+        applyImmersiveSystemBars(true)
+      }
       checkClipboardForShareLink()
     }
   }
@@ -215,6 +242,9 @@ class MainActivity : ComponentActivity() {
   override fun onResume() {
     super.onResume()
     requestHighRefreshRate()
+    if (immersiveSystemBarsActive) {
+      applyImmersiveSystemBars(true)
+    }
     floatingLyricsManager.recheckPermissionAndSync()
   }
 

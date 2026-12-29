@@ -28,6 +28,9 @@ class LyricSettingsTest {
         assertTrue(s.longToneEnabled)
         assertTrue(s.autoFollowEnabled)
         assertEquals(LyricStyle.KARAOKE, s.style)
+        assertEquals(LyricFontPreset.APPLE, s.fontPreset)
+        assertEquals("", s.customFontPath)
+        assertEquals("", s.customFontName)
     }
 
     @Test
@@ -77,6 +80,9 @@ class LyricSettingsTest {
     fun `JSON 往返保持全部字段`() {
         val original = LyricSettings(
             style = LyricStyle.JELLY,
+            fontPreset = LyricFontPreset.CUSTOM,
+            customFontPath = "/data/user/0/app/files/fonts/pingfang.ttf",
+            customFontName = "PingFangSC-Semibold.ttf",
             fontScale = 1.2f,
             activeSizeSp = 30f,
             inactiveSizeSp = 18f,
@@ -116,6 +122,14 @@ class LyricSettingsTest {
     fun `未知样式键回落到卡拉 OK`() {
         assertEquals(LyricStyle.KARAOKE, LyricStyle.fromKey("nope"))
         assertEquals(LyricStyle.JELLY, LyricStyle.fromKey("jelly"))
+        assertEquals(LyricFontPreset.APPLE, LyricFontPreset.fromKey("unknown"))
+        assertEquals(LyricFontPreset.SYSTEM, LyricFontPreset.fromKey("system"))
+        assertEquals(LyricFontPreset.CUSTOM, LyricFontPreset.fromKey("custom"))
+        // 自定义字体路径为空时自动安全回落苹果体
+        assertEquals(
+            LyricFontPreset.APPLE,
+            LyricSettings(fontPreset = LyricFontPreset.CUSTOM, customFontPath = "   ").sanitized().fontPreset,
+        )
     }
 
     @Test

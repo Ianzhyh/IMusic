@@ -46,13 +46,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -96,10 +99,15 @@ import com.ianmusica.android.ui.components.IanHomeRowHorizontalPadding
 import com.ianmusica.android.ui.components.IanPinnedListPage
 import com.ianmusica.android.ui.components.IosPushAnimatedContent
 import com.ianmusica.android.ui.components.LiquidDropletPresence
+import com.ianmusica.android.ui.components.LocalShimmerProgress
+import com.ianmusica.android.ui.components.SkeletonChatBubbles
+import com.ianmusica.android.ui.components.SkeletonGroupedListCard
 import com.ianmusica.android.ui.components.SpringPresets
+import com.ianmusica.android.ui.components.TabletReadableMaxWidthDp
 import com.ianmusica.android.ui.components.adaptiveHorizontalPaddingDp
 import com.ianmusica.android.ui.components.homeArtworkBorder
 import com.ianmusica.android.ui.components.iosSwipeBack
+import com.ianmusica.android.ui.components.rememberShimmerProgress
 import com.ianmusica.android.ui.components.rememberWindowWidthSizeClass
 import com.ianmusica.android.ui.components.songListDividerColor
 import com.kyant.capsule.ContinuousRoundedRectangle
@@ -116,6 +124,7 @@ import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
 import io.github.neoruaa.glasmio.glass.trackBackdropPosition
 import io.github.neoruaa.glasmio.icons.SfIcon
+import io.github.neoruaa.glasmio.scaffold.LocalGlasmioSidebarInsets
 import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonRole
 import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonSpec
 import io.github.neoruaa.glasmio.ui.GlasmioAlertDialog
@@ -769,7 +778,18 @@ internal fun DislikeManagementSubPage(
                 label = "DislikeCategorySwitch",
             ) { category ->
                 val items = overview.itemsFor(category)
-                if (items.isEmpty()) {
+                if (isLoading && items.isEmpty()) {
+                    val shimmerProgress = rememberShimmerProgress()
+                    CompositionLocalProvider(LocalShimmerProgress provides shimmerProgress) {
+                        SkeletonGroupedListCard(
+                            rowCount = 5,
+                            leadingSize = 40.dp,
+                            leadingCircle = category == DislikeCategory.ARTISTS,
+                            leadingCornerRadius = 8.dp,
+                            showTrailingPill = true,
+                        )
+                    }
+                } else if (items.isEmpty()) {
                     DislikeEmptyState(category = category)
                 } else {
                     Column {
@@ -1035,14 +1055,14 @@ internal fun AccountSocialSubPage(
         }
 
         if (isLoading && users.isEmpty()) {
-            item(key = "social-loading") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(180.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    com.ianmusica.android.ui.components.IanProgressIndicator(color = colors.accent)
+            item(key = "social-loading", contentType = "social_skeleton") {
+                val shimmerProgress = rememberShimmerProgress()
+                CompositionLocalProvider(LocalShimmerProgress provides shimmerProgress) {
+                    SkeletonGroupedListCard(
+                        rowCount = 6,
+                        leadingSize = 44.dp,
+                        leadingCircle = true,
+                    )
                 }
             }
         } else if (users.isEmpty()) {
@@ -1258,14 +1278,16 @@ internal fun AccountFriendRankSubPage(
         }
 
         if (isLoading && snapshot.entries.isEmpty() && tasks.isEmpty()) {
-            item(key = "friend-rank-loading") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(180.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    com.ianmusica.android.ui.components.IanProgressIndicator(color = colors.accent)
+            item(key = "friend-rank-loading", contentType = "friend_rank_skeleton") {
+                val shimmerProgress = rememberShimmerProgress()
+                CompositionLocalProvider(LocalShimmerProgress provides shimmerProgress) {
+                    SkeletonGroupedListCard(
+                        rowCount = 6,
+                        leadingSize = 42.dp,
+                        leadingCircle = true,
+                        showRankSlot = true,
+                        showTrailingPill = true,
+                    )
                 }
             }
         } else {
@@ -1563,11 +1585,18 @@ internal fun AccountPrivateMessagesSubPage(
         selectedSessionFallback = null
     }
 
+    // 关键：IosPushAnimatedContent 的 targetState 必须绑定稳定的会话 key（String?），
+    // 绝不能绑定会随发送消息更新 previewText/timestampSec 的 PrivateMessageSessionSummary 实例，
+    // 否则每次发消息都会触发一次莫名其妙的退场切屏动画！
     IosPushAnimatedContent(
-        targetState = selectedSession,
+        targetState = selectedSessionKey,
         isForward = { initial, target -> initial == null && target != null },
         label = "PrivateMessageThreadTransition",
-    ) { active ->
+    ) { activeKey ->
+        val active = remember(activeKey, sessions, selectedSessionFallback) {
+            val key = activeKey ?: return@remember null
+            sessions.firstOrNull { "${it.sessionId}|${it.userId}" == key } ?: selectedSessionFallback
+        }
         if (active != null) {
             val threadListState = rememberLazyListState()
             val context = LocalContext.current
@@ -1594,10 +1623,27 @@ internal fun AccountPrivateMessagesSubPage(
                 }
             }
 
-            // 加载或发送新消息后自动滚到最新一条
-            LaunchedEffect(activeMessages.size) {
+            // 加载、发送新消息或呼出键盘时自动平滑滚到最新一条（IME 仅在 snapshotFlow 观察，零组合期重组）
+            val latestMessages by rememberUpdatedState(activeMessages)
+            val imeInsets = WindowInsets.ime
+            val localDensity = androidx.compose.ui.platform.LocalDensity.current
+            LaunchedEffect(activeMessages.size, activeMessages.lastOrNull()?.id) {
                 if (activeMessages.isNotEmpty()) {
-                    threadListState.animateScrollToItem(activeMessages.lastIndex)
+                    val lastIdx = activeMessages.lastIndex
+                    val lastVisible = threadListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                    val nearBottom = lastVisible < 0 || lastIdx - lastVisible <= 3
+                    if (nearBottom) {
+                        threadListState.animateScrollToItem(lastIdx)
+                    }
+                }
+            }
+            LaunchedEffect(imeInsets, localDensity) {
+                var wasOpen = false
+                snapshotFlow { imeInsets.getBottom(localDensity) > 0 }.collect { open ->
+                    if (open && !wasOpen && latestMessages.isNotEmpty()) {
+                        threadListState.animateScrollToItem(latestMessages.lastIndex)
+                    }
+                    wasOpen = open
                 }
             }
 
@@ -1630,14 +1676,19 @@ internal fun AccountPrivateMessagesSubPage(
                         modifier = Modifier.iosSwipeBack(enabled = true, onBack = closeThread),
                     ) {
                     if (isLoading && activeMessages.isEmpty()) {
-                        item(key = "pm-thread-loading") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(180.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                com.ianmusica.android.ui.components.IanProgressIndicator(color = colors.accent)
+                        item(key = "pm-thread-loading", contentType = "pm_thread_skeleton") {
+                            val shimmerProgress = rememberShimmerProgress()
+                            CompositionLocalProvider(LocalShimmerProgress provides shimmerProgress) {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentAlignment = Alignment.TopCenter,
+                                ) {
+                                    SkeletonChatBubbles(
+                                        modifier = Modifier
+                                            .widthIn(max = TabletReadableMaxWidthDp.dp)
+                                            .fillMaxWidth(),
+                                    )
+                                }
                             }
                         }
                     } else if (activeMessages.isEmpty()) {
@@ -1747,10 +1798,17 @@ internal fun AccountPrivateMessagesSubPage(
                                             .padding(vertical = 4.dp),
                                     )
                                 }
-                                BoxWithConstraints(
+                                Box(
                                     modifier = Modifier.fillMaxWidth(),
+                                    contentAlignment = Alignment.TopCenter,
+                                ) {
+                                BoxWithConstraints(
+                                    modifier = Modifier
+                                        .widthIn(max = TabletReadableMaxWidthDp.dp)
+                                        .fillMaxWidth(),
                                     contentAlignment = if (msg.isSelf) Alignment.CenterEnd else Alignment.CenterStart,
                                 ) {
+                                    val bubbleMaxWidth = minOf(maxWidth * 0.80f, 520.dp)
                                     GlasmioMessageContextMenu(
                                         outgoing = msg.isSelf,
                                         expanded = expandedMessageKey == rowKey,
@@ -1763,7 +1821,7 @@ internal fun AccountPrivateMessagesSubPage(
                                         anchor = {
                                             GlasmioMessageBubble(
                                                 outgoing = msg.isSelf,
-                                                modifier = Modifier.widthIn(max = maxWidth * 0.80f),
+                                                modifier = Modifier.widthIn(max = bubbleMaxWidth),
                                                 showTail = showTail,
                                             ) {
                                                 val bubbleTextColor = LocalGlassContentColor.current
@@ -1790,22 +1848,30 @@ internal fun AccountPrivateMessagesSubPage(
                                         },
                                     )
                                 }
+                                }
                             }
                         }
                     }
                 }
                 }
 
-                // 底部 iOS 26 液态玻璃私信输入栏（布局期自动取 max(IME, navigationBars)，贴紧键盘或手势条，零浮空、零背板自采样环）
-                Row(
+                // 底部 iOS 26 液态玻璃私信输入栏（布局期同步扣除分栏侧边栏与键盘/手势条，宽屏居中对齐可读列宽）
+                Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
+                        .windowInsetsPadding(LocalGlasmioSidebarInsets.current)
                         .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
                         .padding(horizontal = horizontalPadding, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
+                    Row(
+                        modifier = Modifier
+                            .widthIn(max = TabletReadableMaxWidthDp.dp)
+                            .fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                     GlassSurface(
                         backdrop = composerBackdrop,
                         shape = Capsule(),
@@ -1867,6 +1933,7 @@ internal fun AccountPrivateMessagesSubPage(
                             }
                         }
                     }
+                    }
                 }
             }
         } else {
@@ -1899,14 +1966,14 @@ internal fun AccountPrivateMessagesSubPage(
                 },
             ) {
                 if (isLoading && sessions.isEmpty()) {
-                    item(key = "pm-sessions-loading") {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(180.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            com.ianmusica.android.ui.components.IanProgressIndicator(color = colors.accent)
+                    item(key = "pm-sessions-loading", contentType = "pm_sessions_skeleton") {
+                        val shimmerProgress = rememberShimmerProgress()
+                        CompositionLocalProvider(LocalShimmerProgress provides shimmerProgress) {
+                            SkeletonGroupedListCard(
+                                rowCount = 6,
+                                leadingSize = 48.dp,
+                                leadingCircle = true,
+                            )
                         }
                     }
                 } else if (sessions.isEmpty()) {
@@ -1939,7 +2006,7 @@ internal fun AccountPrivateMessagesSubPage(
                                 Column(modifier = Modifier.fillMaxWidth()) {
                                     if (index > 0) {
                                         HorizontalDivider(
-                                            modifier = Modifier.padding(start = 70.dp, end = 16.dp),
+                                            modifier = Modifier.padding(horizontal = 16.dp),
                                             thickness = 0.5.dp,
                                             color = songListDividerColor(),
                                         )

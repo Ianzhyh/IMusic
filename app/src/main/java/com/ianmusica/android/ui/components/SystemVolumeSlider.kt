@@ -150,8 +150,9 @@ fun AppVolumeSlider(
                     alpha = railAlphaState.value.coerceIn(0f, 1f)
                 },
         ) {
+            if (size.width <= 1f || size.height <= 1f) return@Canvas
             val displayedFraction = (dragFraction ?: currentVolumeState.value).coerceIn(0f, 1f)
-            val trackHeight = thicknessState.value.toPx().coerceIn(1f, size.height)
+            val trackHeight = thicknessState.value.toPx().coerceIn(1f, size.height.coerceAtLeast(1f))
             val top = (size.height - trackHeight) / 2f
             val radius = trackHeight / 2f
             val activeWidth = size.width * displayedFraction

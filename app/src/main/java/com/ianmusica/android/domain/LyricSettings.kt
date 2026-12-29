@@ -20,6 +20,23 @@ enum class LyricStyle(val key: String) {
 }
 
 /**
+ * 全端歌词字体预设：
+ * - [APPLE]（默认）：内置苹果风格光学可变无衬线体（Inter Display/Text + Apple Music 紧凑字距与字重精调，中文顺滑衔接系统黑体）；
+ * - [SYSTEM]：跟随当前安卓设备系统默认无衬线字体；
+ * - [CUSTOM]：用户从本机导入的自定义 `.ttf` / `.otf` 字体（如苹方 `PingFang SC` / `SF Pro`，文件丢失时自动安全回退至 [APPLE]）。
+ */
+enum class LyricFontPreset(val key: String) {
+    APPLE("apple"),
+    SYSTEM("system"),
+    CUSTOM("custom");
+
+    companion object {
+        fun fromKey(key: String?): LyricFontPreset =
+            entries.firstOrNull { it.key == key } ?: APPLE
+    }
+}
+
+/**
  * 注音 / 音译排布位置：
  * - [AUTO]（默认）：智能适配 —— 日语歌词自动逐字顶标（Ruby），粤语/韩语等与翻译一致行下显示；
  * - [BELOW_LINE]：统一与翻译一致放在主歌词下方，保持主歌词原字距与清爽节奏；
@@ -36,12 +53,33 @@ enum class LyricPhoneticPosition(val key: String) {
     }
 }
 
-/** 播放器背景样式（对齐 MeiloX 多样式体系）。 */
+/** 播放器背景样式（含 7 套 Paper Design / AMLL GPU 流光着色器与原有经典/虚化/漫反射/极光样式）。 */
 enum class PlayerBackgroundStyle(val key: String) {
-    /** MeiloX 同款 AGSL 流光网格（AMLL 色彩预处理 + 三轨道流光 + 歌词态柔化）。 */
+    /** 经典 3 轨道 AGSL 流光网格（普通播放页默认）。 */
     MESH("mesh"),
 
-    /** MeiloX Ambient 同款四色球 100dp 流体柔光。 */
+    /** AMLL OkLab 感知均匀丝绸流体 GPU 着色器（全屏/横屏默认，无发浊混色 + 光波）。 */
+    AMLL_ISOLATION("amll_isolation"),
+
+    /** 同心声波光环 GPU 着色器（左右涟漪光波 + 封面温润渐变）。 */
+    PAPER_ECHO_RINGS("paper_echo_rings"),
+
+    /** 柔光自适应浅彩 GPU 着色器（保留封面真实明度与柔和浅彩，亮封面清透通亮）。 */
+    PAPER_SOFT_PASTEL("paper_soft_pastel"),
+
+    /** Paper Design 6 色有机扭曲与中心漩涡 GPU 着色器（AMLL LAB K-Means++ 取色）。 */
+    PAPER_MESH("paper_mesh"),
+
+    /** Paper Design 5 色极坐标放射圣光射线 GPU 着色器。 */
+    PAPER_GOD_RAYS("paper_god_rays"),
+
+    /** Paper Design 4 团有机液态 Blob + 胶片微粒渐变 GPU 着色器。 */
+    PAPER_GRAIN("paper_grain"),
+
+    /** Paper Design 双相循环极坐标 FBM 彩色流烟光环 GPU 着色器。 */
+    PAPER_SMOKE_RING("paper_smoke_ring"),
+
+    /** 四色球 100dp 漫反射流体柔光。 */
     AMBIENT("ambient"),
 
     /** 全屏封面深度虚化（封面高斯模糊 + 呼吸漂移 + 可读性暗角）。 */
@@ -53,8 +91,16 @@ enum class PlayerBackgroundStyle(val key: String) {
     /** 经典深邃（静态封面主色暗调渐变，极致专注歌词与省电）。 */
     CLASSIC("classic"),
 
-    /** Apple Music 风格动态封面（循环播放 QQ 音乐动态封面视频，无动效时平滑回退封面虚化）。 */
+    /** 旧版动态封面配置键（现已解耦为独立开关，读取时自动平滑回迁至流光网格）。 */
     DYNAMIC_COVER("dynamic_cover");
+
+    /** 是否属于新一代 Paper Design / AMLL 高颜值 GPU 着色器族。 */
+    val isPaperAmllShader: Boolean
+        get() = when (this) {
+            PAPER_MESH, AMLL_ISOLATION, PAPER_ECHO_RINGS, PAPER_SOFT_PASTEL,
+            PAPER_GOD_RAYS, PAPER_GRAIN, PAPER_SMOKE_RING -> true
+            else -> false
+        }
 
     companion object {
         fun fromKey(key: String?): PlayerBackgroundStyle =
@@ -70,6 +116,15 @@ enum class PlayerBackgroundStyle(val key: String) {
  */
 data class LyricSettings(
     val style: LyricStyle = LyricStyle.KARAOKE,
+
+    /** 歌词字体预设（默认苹果体，可切系统默认或导入本地苹方/自定义 .ttf/.otf）。 */
+    val fontPreset: LyricFontPreset = LyricFontPreset.APPLE,
+
+    /** 已导入的自定义歌词字体私有沙盒路径（位于 `filesDir/fonts/`）。 */
+    val customFontPath: String = "",
+
+    /** 已导入的自定义歌词字体展示名（如 `PingFangSC-Semibold.ttf`）。 */
+    val customFontName: String = "",
 
     /** 全局字号缩放，作用于当前行 / 非当前行 / 翻译三档。 */
     val fontScale: Float = 1f,
@@ -187,25 +242,40 @@ data class LyricSettings(
     /**
      * 白名单钳制。所有入口（JSON 反序列化 / 设置页滑块）都先过这里。
      */
-    fun sanitized(): LyricSettings = copy(
-        fontScale = fontScale.coerceIn(MIN_FONT_SCALE, MAX_FONT_SCALE),
-        activeSizeSp = activeSizeSp.coerceIn(MIN_ACTIVE_SP, MAX_ACTIVE_SP),
-        inactiveSizeSp = inactiveSizeSp.coerceIn(MIN_INACTIVE_SP, MAX_INACTIVE_SP),
-        translationSizeSp = translationSizeSp.coerceIn(MIN_TRANSLATION_SP, MAX_TRANSLATION_SP),
-        activeWeight = snapWeight(activeWeight),
-        inactiveWeight = snapWeight(inactiveWeight),
-        translationWeight = snapWeight(translationWeight),
-        lineHeightEm = lineHeightEm.coerceIn(MIN_LINE_HEIGHT_EM, MAX_LINE_HEIGHT_EM),
-        inactiveBrightness = inactiveBrightness.coerceIn(MIN_INACTIVE_BRIGHTNESS, MAX_INACTIVE_BRIGHTNESS),
-        inactiveScale = inactiveScale.coerceIn(MIN_INACTIVE_SCALE, MAX_INACTIVE_SCALE),
-        blurDelta = blurDelta.coerceIn(MIN_BLUR_DELTA, MAX_BLUR_DELTA),
-        offsetDp = offsetDp.coerceIn(MIN_OFFSET_DP, MAX_OFFSET_DP),
-        readingPosition = readingPosition.coerceIn(MIN_READING_POSITION, MAX_READING_POSITION)
-    )
+    fun sanitized(): LyricSettings {
+        val cleanPath = customFontPath.trim().take(MAX_FONT_PATH_LEN)
+        val cleanName = customFontName.trim().take(MAX_FONT_NAME_LEN)
+        val effectivePreset = if (fontPreset == LyricFontPreset.CUSTOM && cleanPath.isEmpty()) {
+            LyricFontPreset.APPLE
+        } else {
+            fontPreset
+        }
+        return copy(
+            fontPreset = effectivePreset,
+            customFontPath = cleanPath,
+            customFontName = cleanName,
+            fontScale = fontScale.coerceIn(MIN_FONT_SCALE, MAX_FONT_SCALE),
+            activeSizeSp = activeSizeSp.coerceIn(MIN_ACTIVE_SP, MAX_ACTIVE_SP),
+            inactiveSizeSp = inactiveSizeSp.coerceIn(MIN_INACTIVE_SP, MAX_INACTIVE_SP),
+            translationSizeSp = translationSizeSp.coerceIn(MIN_TRANSLATION_SP, MAX_TRANSLATION_SP),
+            activeWeight = snapWeight(activeWeight),
+            inactiveWeight = snapWeight(inactiveWeight),
+            translationWeight = snapWeight(translationWeight),
+            lineHeightEm = lineHeightEm.coerceIn(MIN_LINE_HEIGHT_EM, MAX_LINE_HEIGHT_EM),
+            inactiveBrightness = inactiveBrightness.coerceIn(MIN_INACTIVE_BRIGHTNESS, MAX_INACTIVE_BRIGHTNESS),
+            inactiveScale = inactiveScale.coerceIn(MIN_INACTIVE_SCALE, MAX_INACTIVE_SCALE),
+            blurDelta = blurDelta.coerceIn(MIN_BLUR_DELTA, MAX_BLUR_DELTA),
+            offsetDp = offsetDp.coerceIn(MIN_OFFSET_DP, MAX_OFFSET_DP),
+            readingPosition = readingPosition.coerceIn(MIN_READING_POSITION, MAX_READING_POSITION)
+        )
+    }
 
     fun toJson(): String = JSONObject().apply {
         put("schemaVersion", CURRENT_SCHEMA_VERSION)
         put("style", style.key)
+        put("fontPreset", fontPreset.key)
+        put("customFontPath", customFontPath)
+        put("customFontName", customFontName)
         put("fontScale", fontScale.toDouble())
         put("activeSizeSp", activeSizeSp.toDouble())
         put("inactiveSizeSp", inactiveSizeSp.toDouble())
@@ -258,6 +328,8 @@ data class LyricSettings(
 
         const val MIN_READING_POSITION = 0.08f
         const val MAX_READING_POSITION = 0.45f
+        const val MAX_FONT_PATH_LEN = 512
+        const val MAX_FONT_NAME_LEN = 128
 
         /** 字重只能落在 Material 的离散档位上，避免出现 651 这种无字体的值。 */
         val WEIGHT_STEPS = listOf(400, 500, 600, 700, 800, 900)
@@ -326,6 +398,9 @@ data class LyricSettings(
 
                 LyricSettings(
                     style = LyricStyle.fromKey(o.optString("style", LyricStyle.KARAOKE.key)),
+                    fontPreset = LyricFontPreset.fromKey(o.optString("fontPreset", LyricFontPreset.APPLE.key)),
+                    customFontPath = o.optString("customFontPath", ""),
+                    customFontName = o.optString("customFontName", ""),
                     fontScale = o.optDouble("fontScale", 1.0).toFloat(),
                     activeSizeSp = activeSizeSp,
                     inactiveSizeSp = inactiveSizeSp,

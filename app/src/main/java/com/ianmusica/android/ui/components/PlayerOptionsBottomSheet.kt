@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,9 +42,11 @@ import coil.compose.AsyncImage
 import com.ianmusica.android.ui.components.IanAsyncImage
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.AudioQuality
+import com.ianmusica.android.domain.PlayerBackgroundStyle
 import com.ianmusica.android.domain.SongQualityAvailability
 import com.ianmusica.android.playback.MusicPlayerViewModel
 import com.ianmusica.android.playback.PlaybackUiState
+import com.ianmusica.android.ui.lyrics.FullscreenShaderStyle
 import com.ianmusica.android.utils.TimeUtils
 import com.kyant.capsule.ContinuousRoundedRectangle
 import io.github.neoruaa.glasmio.core.IosTypography
@@ -58,8 +61,47 @@ import io.github.neoruaa.glasmio.ui.GlasmioSwitch
 import io.github.neoruaa.glasmio.ui.rememberGlasmioSheetState
 import kotlinx.coroutines.launch
 
+/** 设置页与播放页「更多」弹窗共用的常规播放页背景样式选项列表（默认流光网格居首 + 7 套 GPU 着色器 + 原有样式）。 */
+@Composable
+fun rememberPlayerBackgroundOptions(): List<Pair<PlayerBackgroundStyle, String>> = listOf(
+    PlayerBackgroundStyle.MESH to stringResource(R.string.appearance_background_mesh),
+    PlayerBackgroundStyle.AMLL_ISOLATION to stringResource(R.string.fullscreen_shader_isolation),
+    PlayerBackgroundStyle.PAPER_ECHO_RINGS to stringResource(R.string.fullscreen_shader_echo_rings),
+    PlayerBackgroundStyle.PAPER_SOFT_PASTEL to stringResource(R.string.fullscreen_shader_soft_pastel),
+    PlayerBackgroundStyle.PAPER_MESH to stringResource(R.string.fullscreen_shader_mesh),
+    PlayerBackgroundStyle.PAPER_GOD_RAYS to stringResource(R.string.fullscreen_shader_god_rays),
+    PlayerBackgroundStyle.PAPER_GRAIN to stringResource(R.string.fullscreen_shader_grain),
+    PlayerBackgroundStyle.PAPER_SMOKE_RING to stringResource(R.string.fullscreen_shader_smoke_ring),
+    PlayerBackgroundStyle.AMBIENT to stringResource(R.string.appearance_background_ambient),
+    PlayerBackgroundStyle.COVER_BLUR to stringResource(R.string.appearance_background_cover_blur),
+    PlayerBackgroundStyle.AURORA to stringResource(R.string.appearance_background_aurora),
+    PlayerBackgroundStyle.CLASSIC to stringResource(R.string.appearance_background_classic),
+)
+
+/** 设置页「全屏歌词背景」独立选项列表（7 套 GPU 动态着色器，默认 AMLL OkLab 丝绸居首）。 */
+@Composable
+fun rememberFullscreenShaderOptions(): List<Pair<FullscreenShaderStyle, String>> = listOf(
+    FullscreenShaderStyle.AMLL_ISOLATION to stringResource(R.string.fullscreen_shader_isolation),
+    FullscreenShaderStyle.ECHO_RINGS to stringResource(R.string.fullscreen_shader_echo_rings),
+    FullscreenShaderStyle.SOFT_PASTEL to stringResource(R.string.fullscreen_shader_soft_pastel),
+    FullscreenShaderStyle.MESH_GRADIENT to stringResource(R.string.fullscreen_shader_mesh),
+    FullscreenShaderStyle.GOD_RAYS to stringResource(R.string.fullscreen_shader_god_rays),
+    FullscreenShaderStyle.GRAIN_GRADIENT to stringResource(R.string.fullscreen_shader_grain),
+    FullscreenShaderStyle.SMOKE_RING to stringResource(R.string.fullscreen_shader_smoke_ring),
+)
+
+/** 解析当前 [PlayerBackgroundStyle] 对应的展示标签（兼容旧版 `DYNAMIC_COVER` 回迁）。 */
+fun resolvePlayerBackgroundLabel(
+    style: PlayerBackgroundStyle,
+    options: List<Pair<PlayerBackgroundStyle, String>>,
+): String {
+    val normalized = if (style == PlayerBackgroundStyle.DYNAMIC_COVER) PlayerBackgroundStyle.MESH else style
+    return options.firstOrNull { it.first == normalized }?.second
+        ?: options.firstOrNull()?.second.orEmpty()
+}
+
 /**
- * 播放器更多选项弹窗（纯 Glasmio 分组列表，音质选择采用原地展开的液体玻璃弹出菜单 [GlasmioMenu]）。
+ * 播放器更多选项弹窗（纯 Glasmio 分组列表，音质与背景选择均采用原地展开的液体玻璃弹出菜单 [GlasmioMenu]）。
  */
 @Composable
 fun PlayerOptionsBottomSheet(
@@ -84,11 +126,25 @@ fun PlayerOptionsBottomSheet(
     val sheetState = rememberGlasmioSheetState(skipPartiallyExpanded = false)
     var qualityMenuExpanded by remember { mutableStateOf(false) }
     var speedMenuExpanded by remember { mutableStateOf(false) }
+    var backgroundMenuExpanded by remember { mutableStateOf(false) }
+    val backgroundOptions = rememberPlayerBackgroundOptions()
+    val currentBackgroundStyle by viewModel.playerBackgroundStyleFlow.collectAsStateWithLifecycle(
+        initialValue = PlayerBackgroundStyle.MESH,
+    )
+    val normalizedBackgroundStyle = if (currentBackgroundStyle == PlayerBackgroundStyle.DYNAMIC_COVER) {
+        PlayerBackgroundStyle.MESH
+    } else {
+        currentBackgroundStyle
+    }
+    val activeBackgroundLabel = resolvePlayerBackgroundLabel(normalizedBackgroundStyle, backgroundOptions)
     val coroutineScope = rememberCoroutineScope()
     val appPreferences = viewModel.appPreferences
     val context = LocalContext.current
     val colors = LocalGlassColors.current
     val savedQualityStr by viewModel.audioQualityFlow.collectAsStateWithLifecycle(initialValue = "high")
+    val savedDownloadQualityStr by viewModel.downloadQualityFlow.collectAsStateWithLifecycle(
+        initialValue = com.ianmusica.android.data.AppPreferences.DOWNLOAD_QUALITY_ASK,
+    )
     val isAutoQuality = AudioQuality.isAutoPreference(savedQualityStr)
     val currentQuality = AudioQuality.clampToDeviceCapability(
         AudioQuality.fromPrefKey(savedQualityStr),
@@ -308,13 +364,29 @@ fun PlayerOptionsBottomSheet(
                         showDisclosure = true,
                     )
                 }
+                val downloadHintLabel = when (savedDownloadQualityStr) {
+                    com.ianmusica.android.data.AppPreferences.DOWNLOAD_QUALITY_ASK ->
+                        stringResource(R.string.download_quality_pick_short)
+                    com.ianmusica.android.data.AppPreferences.DOWNLOAD_QUALITY_FOLLOW_PLAYBACK ->
+                        stringResource(R.string.download_quality_follow_playback)
+                    else -> AudioQuality.fromPrefKeyOrNull(savedDownloadQualityStr)?.label
+                        ?: stringResource(R.string.download_quality_pick_short)
+                }
                 GlasmioListRow(
                     title = stringResource(R.string.player_download),
                     leading = {
                         SfIcon("arrow.down.circle", null, tint = colors.accent, size = 19.dp)
                     },
+                    trailing = {
+                        Text(
+                            text = downloadHintLabel,
+                            style = IosTypography.footnote,
+                            color = colors.secondaryContent,
+                            maxLines = 1,
+                        )
+                    },
                     showTopSeparator = true,
-                    showDisclosure = false,
+                    showDisclosure = savedDownloadQualityStr == com.ianmusica.android.data.AppPreferences.DOWNLOAD_QUALITY_ASK,
                     onClick = {
                         onDismiss()
                         onDownloadClick()
@@ -703,6 +775,60 @@ fun PlayerOptionsBottomSheet(
                     )
                 }
                 GlasmioListRow(
+                    title = stringResource(R.string.player_options_background_title),
+                    leading = {
+                        SfIcon("paintpalette", null, tint = colors.accent, size = 19.dp)
+                    },
+                    showTopSeparator = true,
+                    showDisclosure = false,
+                    onClick = { backgroundMenuExpanded = true },
+                    trailing = {
+                        GlasmioMenu(
+                            expanded = backgroundMenuExpanded,
+                            onExpandedChange = { backgroundMenuExpanded = it },
+                            itemCount = backgroundOptions.size,
+                            exportChildBackdrop = false,
+                            anchor = { onOpen ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.clickable(
+                                        interactionSource = null,
+                                        indication = null,
+                                        role = Role.Button,
+                                        onClick = onOpen,
+                                    ),
+                                ) {
+                                    Text(
+                                        text = activeBackgroundLabel,
+                                        style = IosTypography.body,
+                                        color = colors.secondaryContent,
+                                    )
+                                    SfIcon(
+                                        systemName = "chevron.up.chevron.down",
+                                        contentDescription = null,
+                                        tint = colors.tertiaryContent,
+                                        size = 13.dp,
+                                    )
+                                }
+                            },
+                        ) { _, close ->
+                            backgroundOptions.forEach { (bgStyle, label) ->
+                                GlasmioMenuItem(
+                                    title = label,
+                                    checked = normalizedBackgroundStyle == bgStyle,
+                                    onClick = {
+                                        close()
+                                        coroutineScope.launch {
+                                            appPreferences.savePlayerBackgroundStyle(bgStyle)
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    },
+                )
+                GlasmioListRow(
                     title = stringResource(R.string.settings_quality_selection),
                     leading = {
                         SfIcon("waveform", null, tint = colors.accent, size = 19.dp)
@@ -1049,12 +1175,30 @@ fun SongRelationsBottomSheet(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
             if (isLoading && isEmpty) {
-                Text(
-                    text = stringResource(R.string.song_relations_loading),
-                    style = IosTypography.subheadline,
-                    color = colors.secondaryContent,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 24.dp),
-                )
+                val shimmerProgress = rememberShimmerProgress()
+                CompositionLocalProvider(LocalShimmerProgress provides shimmerProgress) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        SkeletonBox(modifier = Modifier.width(84.dp).height(14.dp))
+                        SkeletonGroupedListCard(
+                            rowCount = 4,
+                            leadingSize = 36.dp,
+                            leadingCircle = false,
+                            leadingCornerRadius = 8.dp,
+                        )
+                        SkeletonBox(modifier = Modifier.width(96.dp).height(14.dp))
+                        SkeletonGroupedListCard(
+                            rowCount = 3,
+                            leadingSize = 36.dp,
+                            leadingCircle = false,
+                            leadingCornerRadius = 8.dp,
+                        )
+                    }
+                }
                 return@Column
             }
 

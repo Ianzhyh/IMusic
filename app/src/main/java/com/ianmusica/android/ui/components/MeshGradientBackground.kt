@@ -480,12 +480,14 @@ private fun AmbientBlurMeshFallback(
                     // 0.25x 降采样光斑离屏模糊：100dp 超大半径模糊视觉完全一致，模糊像素降至 1/16
                     val dsW = ceil(w * 0.25f).toInt().coerceAtLeast(1)
                     val dsH = ceil(h * 0.25f).toInt().coerceAtLeast(1)
-                    val blurRadiusPx = (100.dp.toPx() * 0.25f).coerceAtLeast(1f)
-                    blurLayer.renderEffect = RenderEffect.createBlurEffect(
-                        blurRadiusPx,
-                        blurRadiusPx,
-                        Shader.TileMode.MIRROR,
-                    ).asComposeRenderEffect()
+                    if (blurLayer.renderEffect == null) {
+                        val blurRadiusPx = (100.dp.toPx() * 0.25f).coerceAtLeast(1f)
+                        blurLayer.renderEffect = RenderEffect.createBlurEffect(
+                            blurRadiusPx,
+                            blurRadiusPx,
+                            Shader.TileMode.MIRROR,
+                        ).asComposeRenderEffect()
+                    }
                     blurLayer.record(this, layoutDirection, IntSize(dsW, dsH)) {
                         val dw = dsW.toFloat()
                         val dh = dsH.toFloat()

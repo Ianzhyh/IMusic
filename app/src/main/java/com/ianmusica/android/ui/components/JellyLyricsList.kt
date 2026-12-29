@@ -389,6 +389,18 @@ private fun LyricItem(
     // 当前行明显更大；其余行统一一个字号，距离造成的层次交给 alpha（绘制期，零成本）
     val fontSize = if (isCurrentLine) ACTIVE_LYRIC_SP else INACTIVE_LYRIC_SP
     val translationFontSize = if (isCurrentLine) ACTIVE_TRANS_SP else INACTIVE_TRANS_SP
+    val displayFont = com.ianmusica.android.ui.lyrics.rememberResolvedLyricFontFamily(
+        preset = settings.fontPreset,
+        customFontPath = settings.customFontPath,
+        isDisplay = true,
+    )
+    val bodyFont = com.ianmusica.android.ui.lyrics.rememberResolvedLyricFontFamily(
+        preset = settings.fontPreset,
+        customFontPath = settings.customFontPath,
+        isDisplay = false,
+    )
+    val mainTracking = com.ianmusica.android.ui.lyrics.LyricTypography.mainLetterSpacing(settings.fontPreset)
+    val fontFeatures = com.ianmusica.android.ui.lyrics.LyricTypography.fontFeatureSettings(settings.fontPreset)
 
     Box(
         modifier = Modifier
@@ -417,8 +429,10 @@ private fun LyricItem(
                 Text(
                     text = line.roma,
                     style = IanMusicTypography.Caption1.copy(
+                        fontFamily = bodyFont,
                         fontWeight = FontWeight.Medium,
                         fontSize = if (isCurrentLine) 12.sp else 11.sp,
+                        fontFeatureSettings = fontFeatures,
                     ),
                     color = Color.White.copy(alpha = if (isCurrentLine) 0.68f else 0.42f),
                     textAlign = TextAlign.Start,
@@ -433,14 +447,20 @@ private fun LyricItem(
                     normalColor    = normalColor,
                     fontSize       = fontSize,
                     fontWeight     = settings.activeFontWeight,
+                    fontFamily     = displayFont,
+                    letterSpacing  = mainTracking,
+                    fontFeatureSettings = fontFeatures,
                     onSeekTo       = onSeekTo
                 )
             } else {
                 Text(
                     text  = line.text,
                     style = IanMusicTypography.Title2.copy(
+                        fontFamily = displayFont,
                         fontWeight = settings.inactiveFontWeight,
                         fontSize   = fontSize,
+                        letterSpacing = mainTracking,
+                        fontFeatureSettings = fontFeatures,
                         textMotion = TextMotion.Animated
                     ),
                     color     = Color.White,
@@ -452,8 +472,10 @@ private fun LyricItem(
                 Text(
                     text  = line.trans,
                     style = IanMusicTypography.Subheadline.copy(
+                        fontFamily = bodyFont,
                         fontWeight = settings.translationFontWeight,
-                        fontSize   = translationFontSize
+                        fontSize   = translationFontSize,
+                        fontFeatureSettings = fontFeatures,
                     ),
                     color     = Color.White.copy(alpha = if (isCurrentLine) 0.72f else 0.38f),
                     textAlign = TextAlign.Start
@@ -464,8 +486,10 @@ private fun LyricItem(
                 Text(
                     text  = line.roma,
                     style = IanMusicTypography.Subheadline.copy(
+                        fontFamily = bodyFont,
                         fontWeight = settings.translationFontWeight,
-                        fontSize   = translationFontSize
+                        fontSize   = translationFontSize,
+                        fontFeatureSettings = fontFeatures,
                     ),
                     color     = Color.White.copy(alpha = if (isCurrentLine) 0.72f else 0.38f),
                     textAlign = TextAlign.Start
@@ -490,12 +514,18 @@ fun CurrentLyricLine(
     normalColor: Color,
     fontSize: androidx.compose.ui.unit.TextUnit,
     fontWeight: FontWeight = FontWeight.Medium,
+    fontFamily: androidx.compose.ui.text.font.FontFamily = androidx.compose.ui.text.font.FontFamily.Default,
+    letterSpacing: androidx.compose.ui.unit.TextUnit = androidx.compose.ui.unit.TextUnit.Unspecified,
+    fontFeatureSettings: String? = null,
     onSeekTo: (Long) -> Unit
 ) {
     val chars = line.chars
     val textStyle = IanMusicTypography.Title1.copy(
+        fontFamily = fontFamily,
         fontWeight = fontWeight,
         fontSize   = fontSize,
+        letterSpacing = letterSpacing,
+        fontFeatureSettings = fontFeatureSettings,
         textMotion = TextMotion.Animated
     )
 

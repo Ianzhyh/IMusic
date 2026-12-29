@@ -14,17 +14,30 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
-/** MV 页 UI 状态。 */
+/** MV 页 UI 状态（Loading/Failed 携带当前筛选条件，切筛选时不发生控件复位闪烁）。 */
 sealed interface MvUiState {
-    data object Loading : MvUiState
+    val area: Int
+    val version: Int
+    val order: Int
 
-    data class Failed(val message: String) : MvUiState
+    data class Loading(
+        override val area: Int = MvFilter.AREA_ALL,
+        override val version: Int = MvFilter.VERSION_ALL,
+        override val order: Int = MvFilter.ORDER_HOT,
+    ) : MvUiState
+
+    data class Failed(
+        val message: String,
+        override val area: Int = MvFilter.AREA_ALL,
+        override val version: Int = MvFilter.VERSION_ALL,
+        override val order: Int = MvFilter.ORDER_HOT,
+    ) : MvUiState
 
     data class Success(
         val items: List<MvPreview>,
-        val area: Int,
-        val version: Int,
-        val order: Int,
+        override val area: Int,
+        override val version: Int,
+        override val order: Int,
         val page: Int,
         /** 本页返回满额则可能还有下一页；空页或不足一页即到底。 */
         val hasMore: Boolean,
@@ -64,7 +77,7 @@ class MvViewModel @Inject constructor(
         private const val PAGE_SIZE = 20
     }
 
-    private val _state = MutableStateFlow<MvUiState>(MvUiState.Loading)
+    private val _state = MutableStateFlow<MvUiState>(MvUiState.Loading())
     val state: StateFlow<MvUiState> = _state.asStateFlow()
 
     private val _playerState = MutableStateFlow<MvPlayerUiState?>(null)
@@ -99,7 +112,7 @@ class MvViewModel @Inject constructor(
         val reqVersion = newVersion
         val reqOrder = newOrder
         val reqEuin = activeEncryptUin
-        _state.value = MvUiState.Loading
+        _state.value = MvUiState.Loading(area = reqArea, version = reqVersion, order = reqOrder)
         reloadJob = viewModelScope.launch {
             try {
                 val list = if (reqOrder == MvFilter.ORDER_FAVORITES) {
@@ -122,7 +135,12 @@ class MvViewModel @Inject constructor(
                 throw e
             } catch (error: Exception) {
                 if (area == reqArea && version == reqVersion && order == reqOrder) {
-                    _state.value = MvUiState.Failed(error.message.orEmpty())
+                    _state.value = MvUiState.Failed(
+                        message = error.message.orEmpty(),
+                        area = reqArea,
+                        version = reqVersion,
+                        order = reqOrder,
+                    )
                 }
             }
         }

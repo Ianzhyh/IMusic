@@ -151,7 +151,7 @@ class MusicRepository @Inject constructor(
         ensureSystemPlaylistsInitialized()
         val id = _favoritesPlaylistId.value
         db.withTransaction {
-            val existing = dao.getSongsInPlaylist(id).map { it.songmid }.toSet()
+            val existing = dao.getSongmidsInPlaylist(id).toHashSet()
             val toInsert = items
                 .filter { it.songmid.isNotBlank() && it.songmid !in existing }
                 .distinctBy { it.songmid }
@@ -192,7 +192,7 @@ class MusicRepository @Inject constructor(
             } else {
                 emptySet()
             }
-            val existingIds = dao.getSongsInPlaylist(id).map { it.songmid }.toSet()
+            val existingIds = dao.getSongmidsInPlaylist(id).toHashSet()
             val toRemove = existingIds.filter { mid ->
                 !LocalTrackIds.isLocalTrackId(mid) &&
                     mid !in cloudIds &&

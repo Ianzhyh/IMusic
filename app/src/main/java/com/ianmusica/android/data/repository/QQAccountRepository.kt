@@ -1319,12 +1319,19 @@ class QQAccountRepository private constructor(
         }
     }
 
-    /** 拉取单个私信会话内的消息列表。 */
+    private var activePrivateSessionKey: String = ""
+
+    /** 拉取单个私信会话内的消息列表（同会话下拉刷新时保留现有消息不闪烁清空）。 */
     fun loadPrivateMessages(sessionId: String, userId: String) {
         if (!jsonParser.isLoggedIn()) return
+        val key = "$sessionId|$userId"
+        val switchingSession = key != activePrivateSessionKey
+        activePrivateSessionKey = key
         scope.launch {
             _isLoadingMessages.value = true
-            _activeSessionMessages.value = emptyList()
+            if (switchingSession) {
+                _activeSessionMessages.value = emptyList()
+            }
             try {
                 _activeSessionMessages.value = cloudProtocol.fetchPrivateMessages(sessionId, userId, size = 40)
             } finally {
@@ -1468,6 +1475,7 @@ class QQAccountRepository private constructor(
         _friendListenRank.value = FriendListenRankSnapshot()
         _soundPowerTasks.value = emptyList()
         _isLoadingFriendRank.value = false
+        activePrivateSessionKey = ""
         _privateSessions.value = emptyList()
         _activeSessionMessages.value = emptyList()
         _isLoadingMessages.value = false

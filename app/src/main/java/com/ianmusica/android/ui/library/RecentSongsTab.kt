@@ -184,10 +184,10 @@ internal fun LibraryPlayActionRow(
         ) {
             GlassSurface(
                 onClick = onPlayAll,
-                emphasis = GlassEmphasis.Regular,
+                emphasis = GlassEmphasis.Prominent,
                 style = GlassSurfaceStyle.Navigation,
                 shape = Capsule(),
-                navigationSurfaceColor = colors.accent.copy(alpha = 0.22f),
+                navigationSurfaceColor = colors.accent,
                 backdrop = actionBackdrop,
                 nativeNavigationFlex = true,
                 modifier = Modifier
@@ -198,12 +198,12 @@ internal fun LibraryPlayActionRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    SfIcon("play.fill", null, tint = colors.accent, size = 14.dp)
+                    SfIcon("play.fill", null, tint = androidx.compose.ui.graphics.Color.White, size = 14.dp)
                     Text(
                         text = stringResource(R.string.browse_play_all),
                         style = IosTypography.subheadline,
                         fontWeight = FontWeight.SemiBold,
-                        color = colors.accent,
+                        color = androidx.compose.ui.graphics.Color.White,
                         maxLines = 1,
                         softWrap = false,
                     )

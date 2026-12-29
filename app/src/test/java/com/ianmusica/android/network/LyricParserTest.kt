@@ -343,4 +343,24 @@ class LyricParserTest {
         assertEquals(1, result.size)
         assertEquals("zong sing hoeng hei guai ga di sun hou", result[0].roma)
     }
+
+    @Test
+    fun `parse - 乱序翻译时间戳经二分查找仍精准匹配最近行`() {
+        val qrc = """
+            [1000,1000]First(1000,1000)
+            [5000,1000]Second(5000,1000)
+            [9000,1000]Third(9000,1000)
+        """.trimIndent()
+        val trans = """
+            [00:09.05]第三行翻译
+            [00:01.02]第一行翻译
+            [00:04.95]第二行翻译
+        """.trimIndent()
+
+        val result = parser.parse(qrcRaw = qrc, lyricRaw = null, transRaw = trans, romaRaw = null)
+        assertEquals(3, result.size)
+        assertEquals("第一行翻译", result[0].trans)
+        assertEquals("第二行翻译", result[1].trans)
+        assertEquals("第三行翻译", result[2].trans)
+    }
 }

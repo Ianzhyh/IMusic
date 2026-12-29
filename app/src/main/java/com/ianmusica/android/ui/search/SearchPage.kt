@@ -21,17 +21,22 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
@@ -102,11 +107,16 @@ import com.ianmusica.android.ui.components.IanPinnedListPage
 import com.ianmusica.android.ui.components.IanProgressIndicator
 import com.ianmusica.android.ui.components.IanSmallArtworkLoadingSize
 import com.ianmusica.android.ui.components.LiquidDropletPresence
+import com.ianmusica.android.ui.components.LocalShimmerProgress
+import com.ianmusica.android.ui.components.SkeletonBox
+import com.ianmusica.android.ui.components.SkeletonSongRow
 import com.ianmusica.android.ui.components.SongListItem
 import com.ianmusica.android.ui.components.SongMoreMenuButton
 import com.ianmusica.android.ui.components.SpringPresets
 import com.ianmusica.android.ui.components.adaptiveHorizontalPaddingDp
 import com.ianmusica.android.ui.components.homeArtworkBorder
+import com.ianmusica.android.ui.components.rememberSettledContentWidthDp
+import com.ianmusica.android.ui.components.rememberShimmerProgress
 import com.ianmusica.android.ui.components.rememberWindowWidthSizeClass
 import com.ianmusica.android.ui.components.shouldUseTabletLayout
 import com.ianmusica.android.ui.components.songListDividerColor
@@ -227,20 +237,26 @@ fun SearchPage(
     val keyboard = LocalSoftwareKeyboardController.current
     val widthSizeClass = rememberWindowWidthSizeClass()
     val useTabletLayout = shouldUseTabletLayout(widthSizeClass)
+    val isCompactLandscape = com.ianmusica.android.ui.components.rememberIsCompactLandscape()
     val sidebarExpanded = LocalGlasmioSidebarExpanded.current
     val sidebarInsets = LocalGlasmioSidebarInsets.current
     // 分栏侧边栏展开时，左侧 GlasmioSidebarSearchField 已常驻承接输入，右侧不重复渲染顶部搜索胶囊
     val sidebarHostedSearch = useTabletLayout && sidebarExpanded && isSplitSidebar
     val showTabletTopSearchBar = useTabletLayout && !sidebarHostedSearch
     val horizontalPadding = maxOf(IanHomeRowHorizontalPadding, adaptiveHorizontalPaddingDp(widthSizeClass).dp)
+    val availableWidthDp = rememberSettledContentWidthDp()
+    val categoryColumns = computeSearchCategoryColumns(availableWidthDp)
 
     val listState = rememberLazyListState()
     val focusRequester = remember { FocusRequester() }
     var queryField by remember { mutableStateOf(TextFieldValue(uiState.query, TextRange(uiState.query.length))) }
 
-    // 仅在展示平板顶部搜索胶囊时自动聚焦，避免分栏侧边栏模式下抢走左侧侧边栏搜索框焦点
-    LaunchedEffect(showTabletTopSearchBar, focusRequestKey) {
-        if (showTabletTopSearchBar && (uiState.query.isBlank() || focusRequestKey > 0)) {
+    // 仅在展示平板顶部搜索胶囊时自动聚焦，避免分栏侧边栏模式下抢走左侧侧边栏搜索框焦点；
+    // 侧边栏展开接管搜索时主动清除右侧残留焦点，避免幽灵输入焦点。
+    LaunchedEffect(showTabletTopSearchBar, sidebarHostedSearch, focusRequestKey) {
+        if (sidebarHostedSearch) {
+            focusManager.clearFocus()
+        } else if (showTabletTopSearchBar && (uiState.query.isBlank() || focusRequestKey > 0)) {
             delay(160L)
             runCatching {
                 focusRequester.requestFocus()
@@ -302,13 +318,13 @@ fun SearchPage(
     // - 平板 TopTabs 态：状态栏 → TabBar（6dp + 44dp）→ 顶部搜索胶囊（50dp）→ 列表；
     // - 平板分栏侧边栏态 & 手机端：大标题「搜索」直接位于状态栏下方，消除顶部死空白。
     val tabletTabBarReserve = 6.dp + GlasmioTabBarDefaults.Height
-    val tabletSearchBarTopGap = 10.dp
+    val tabletSearchBarTopGap = if (isCompactLandscape) 6.dp else 10.dp
     val tabletSearchBarHeight = PhoneSearchBarExpandedHeight
     val tabletSearchBarTop = statusBarTop + tabletTabBarReserve + tabletSearchBarTopGap
     val listTopPadding = if (showTabletTopSearchBar) {
-        tabletSearchBarTop + tabletSearchBarHeight + 12.dp
+        tabletSearchBarTop + tabletSearchBarHeight + if (isCompactLandscape) 8.dp else 12.dp
     } else {
-        statusBarTop + 20.dp
+        statusBarTop + if (isCompactLandscape) 12.dp else 20.dp
     }
     // 平板：搜索输入框位于顶部或侧边栏，列表尾部不预留手机底部悬浮条高度
     val listBottomPadding = if (useTabletLayout) {
@@ -317,14 +333,7 @@ fun SearchPage(
         PhoneSearchBarExpandedHeight + searchBarRestBottomPadding + miniPlayerReserve + 16.dp
     }
 
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        val sidebarInsetDp = with(density) {
-            (sidebarInsets.getLeft(density, layoutDirection) +
-                sidebarInsets.getRight(density, layoutDirection)).toDp()
-        }
-        val availableWidthDp = (maxWidth - sidebarInsetDp).value.toInt().coerceAtLeast(320)
-        val categoryColumns = computeSearchCategoryColumns(availableWidthDp)
-
+    Box(modifier = modifier.fillMaxSize()) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -566,14 +575,10 @@ fun SearchPage(
 
                     when {
                         uiState.isLoading -> {
-                            item(key = "search-loading", contentType = "loading") {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(220.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    IanProgressIndicator(color = colors.accent)
+                            item(key = "search-loading-${uiState.searchType.name}", contentType = "loading") {
+                                val shimmerProgress = rememberShimmerProgress()
+                                CompositionLocalProvider(LocalShimmerProgress provides shimmerProgress) {
+                                    SearchTypeLoadingSkeleton(searchType = uiState.searchType)
                                 }
                             }
                         }
@@ -727,6 +732,11 @@ fun SearchPage(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .windowInsetsPadding(sidebarInsets)
+                .windowInsetsPadding(
+                    WindowInsets.displayCutout
+                        .union(WindowInsets.navigationBars)
+                        .only(WindowInsetsSides.Horizontal),
+                )
                 .padding(top = tabletSearchBarTop),
         ) {
             TabletSearchBar(
@@ -1526,6 +1536,159 @@ private fun formatSearchPlayCount(count: Long): String = when {
 private fun formatSearchMvDuration(seconds: Int): String {
     val safe = seconds.coerceAtLeast(0)
     return String.format(java.util.Locale.US, "%02d:%02d", safe / 60, safe % 60)
+}
+
+/** 按当前搜索维度 1:1 匹配真实结果行几何形态的加载骨架屏（零跳转高度落差）。 */
+@Composable
+private fun SearchTypeLoadingSkeleton(searchType: SearchType) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        when (searchType) {
+            SearchType.SONG -> repeat(8) { idx ->
+                SkeletonSongRow(
+                    showDivider = idx < 7,
+                    titleWidthFraction = if (idx % 2 == 0) 0.62f else 0.48f,
+                    subtitleWidthFraction = if (idx % 2 == 0) 0.36f else 0.44f,
+                )
+            }
+
+            SearchType.ARTIST -> repeat(7) { idx ->
+                Column(Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 66.dp)
+                            .padding(horizontal = IanHomeRowHorizontalPadding, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SkeletonBox(modifier = Modifier.size(50.dp), shape = CircleShape)
+                        Spacer(Modifier.width(12.dp))
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            SkeletonBox(modifier = Modifier.fillMaxWidth(if (idx % 2 == 0) 0.42f else 0.56f).height(14.dp))
+                            SkeletonBox(modifier = Modifier.fillMaxWidth(0.30f).height(11.dp))
+                        }
+                    }
+                    if (idx < 6) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 78.dp, end = IanHomeRowHorizontalPadding),
+                            thickness = 0.5.dp,
+                            color = songListDividerColor(),
+                        )
+                    }
+                }
+            }
+
+            SearchType.ALBUM, SearchType.PLAYLIST -> {
+                val shape = remember { ContinuousRoundedRectangle(8.dp) }
+                repeat(7) { idx ->
+                    Column(Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 66.dp)
+                                .padding(horizontal = IanHomeRowHorizontalPadding, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            SkeletonBox(modifier = Modifier.size(50.dp), shape = shape)
+                            Spacer(Modifier.width(12.dp))
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                SkeletonBox(modifier = Modifier.fillMaxWidth(if (idx % 2 == 0) 0.58f else 0.70f).height(14.dp))
+                                SkeletonBox(modifier = Modifier.fillMaxWidth(0.38f).height(11.dp))
+                            }
+                        }
+                        if (idx < 6) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(start = 78.dp, end = IanHomeRowHorizontalPadding),
+                                thickness = 0.5.dp,
+                                color = songListDividerColor(),
+                            )
+                        }
+                    }
+                }
+            }
+
+            SearchType.MV -> {
+                val shape = remember { ContinuousRoundedRectangle(10.dp) }
+                repeat(6) { idx ->
+                    Column(Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 68.dp)
+                                .padding(horizontal = IanHomeRowHorizontalPadding, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            SkeletonBox(modifier = Modifier.width(92.dp).height(52.dp), shape = shape)
+                            Spacer(Modifier.width(12.dp))
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                SkeletonBox(modifier = Modifier.fillMaxWidth(if (idx % 2 == 0) 0.68f else 0.52f).height(14.dp))
+                                SkeletonBox(modifier = Modifier.fillMaxWidth(0.42f).height(11.dp))
+                            }
+                        }
+                        if (idx < 5) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(start = 120.dp, end = IanHomeRowHorizontalPadding),
+                                thickness = 0.5.dp,
+                                color = songListDividerColor(),
+                            )
+                        }
+                    }
+                }
+            }
+
+            SearchType.LYRIC -> {
+                val coverShape = remember { ContinuousRoundedRectangle(8.dp) }
+                val snippetShape = remember { ContinuousRoundedRectangle(10.dp) }
+                repeat(5) { idx ->
+                    Column(Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = IanHomeRowHorizontalPadding, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                SkeletonBox(modifier = Modifier.size(46.dp), shape = coverShape)
+                                Spacer(Modifier.width(12.dp))
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    SkeletonBox(modifier = Modifier.fillMaxWidth(0.56f).height(14.dp))
+                                    SkeletonBox(modifier = Modifier.fillMaxWidth(0.36f).height(11.dp))
+                                }
+                            }
+                            SkeletonBox(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 58.dp)
+                                    .height(52.dp),
+                                shape = snippetShape,
+                            )
+                        }
+                        if (idx < 4) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(start = 74.dp, end = IanHomeRowHorizontalPadding),
+                                thickness = 0.5.dp,
+                                color = songListDividerColor(),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /**

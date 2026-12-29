@@ -368,9 +368,11 @@ fun calculateBalancedLines(
         val startIndex = breaks[currentIndex]
         val lineSyllables = syllableLayouts.subList(startIndex, currentIndex)
         val trimmedLine = trimDisplayLineTrailingSpaces(lineSyllables, textMeasurer, style)
-        lines.add(0, trimmedLine)
+        // O(1) 尾部追加 + 结尾 O(L) 原地反转，消除旧版 add(0, ...) 的 O(L²) 数组搬移
+        lines.add(trimmedLine)
         currentIndex = startIndex
     }
+    lines.reverse()
 
     return lines
 }
@@ -430,32 +432,51 @@ fun calculateStaticLineLayout(
         }
     }
 
-    val animInfoByWord = mutableMapOf<Int, WordAnimationInfo>()
-    val charOffsetsBySyllable = mutableMapOf<SyllableLayout, Int>()
+    val animInfoByWord = HashMap<Int, WordAnimationInfo>(layoutsByWord.size)
+    val pivotByWord = HashMap<Int, Offset>(layoutsByWord.size)
+    val charOffsetsBySyllable = HashMap<SyllableLayout, Int>()
 
+    // 单趟 O(S) 预计算每个词的 pivot 与动画边界，彻底消灭内层 O(sum(wordLen²)) 重复 minOf/maxOf
     layoutsByWord.forEach { (wordId, layouts) ->
-        if (layouts.first().useAwesomeAnimation) {
-            animInfoByWord[wordId] = WordAnimationInfo(
-                wordStartTime = layouts.minOf { it.syllable.start }.toLong(),
-                wordEndTime = layouts.maxOf { it.syllable.end }.toLong(),
-                wordContent = layouts.joinToString("") { it.syllable.content })
-            var runningCharOffset = 0
-            layouts.forEach { layout ->
+        var minX = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxBottomY = Float.NEGATIVE_INFINITY
+        var minStart = Int.MAX_VALUE
+        var maxEnd = Int.MIN_VALUE
+        val useAwesome = layouts.first().useAwesomeAnimation
+        val contentBuilder = if (useAwesome) StringBuilder() else null
+        var runningCharOffset = 0
+
+        for (layout in layouts) {
+            if (layout.position.x < minX) minX = layout.position.x
+            val right = layout.position.x + layout.width
+            if (right > maxX) maxX = right
+            val bottom = layout.position.y + layout.textLayoutResult.size.height
+            if (bottom > maxBottomY) maxBottomY = bottom
+
+            if (useAwesome) {
+                if (layout.syllable.start < minStart) minStart = layout.syllable.start
+                if (layout.syllable.end > maxEnd) maxEnd = layout.syllable.end
                 charOffsetsBySyllable[layout] = runningCharOffset
-                runningCharOffset += layout.syllable.content.length
+                val text = layout.syllable.content
+                contentBuilder!!.append(text)
+                runningCharOffset += text.length
             }
+        }
+        pivotByWord[wordId] = Offset(x = (minX + maxX) / 2f, y = maxBottomY)
+        if (useAwesome) {
+            animInfoByWord[wordId] = WordAnimationInfo(
+                wordStartTime = minStart.toLong(),
+                wordEndTime = maxEnd.toLong(),
+                wordContent = contentBuilder!!.toString(),
+            )
         }
     }
 
     return positionedLines.map { line ->
         line.map { positionedLayout ->
-            val wordLayouts = layoutsByWord.getValue(positionedLayout.wordId)
-            val minX = wordLayouts.minOf { it.position.x }
-            val maxX = wordLayouts.maxOf { it.position.x + it.width }
-            val bottomY = wordLayouts.maxOf { it.position.y + it.textLayoutResult.size.height }
-
             positionedLayout.copy(
-                wordPivot = Offset(x = (minX + maxX) / 2f, y = bottomY),
+                wordPivot = pivotByWord.getValue(positionedLayout.wordId),
                 wordAnimInfo = animInfoByWord[positionedLayout.wordId],
                 charOffsetInWord = charOffsetsBySyllable[positionedLayout] ?: 0
             )

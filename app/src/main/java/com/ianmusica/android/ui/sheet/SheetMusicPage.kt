@@ -8,9 +8,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -31,9 +33,14 @@ import com.ianmusica.android.domain.SheetMusic
 import com.ianmusica.android.ui.components.IanAsyncImage
 import com.ianmusica.android.ui.components.IanHomeRowHorizontalPadding
 import com.ianmusica.android.ui.components.IanPinnedListPage
-import com.ianmusica.android.ui.components.IanProgressIndicator
+import com.ianmusica.android.ui.components.LocalShimmerProgress
+import com.ianmusica.android.ui.components.SkeletonGroupedListCard
+import com.ianmusica.android.ui.components.TabletReadableMaxWidthDp
+import com.ianmusica.android.ui.components.adaptiveHorizontalPaddingDp
 import com.ianmusica.android.ui.components.homeArtworkBorder
 import com.ianmusica.android.ui.components.iosSwipeBack
+import com.ianmusica.android.ui.components.rememberShimmerProgress
+import com.ianmusica.android.ui.components.rememberWindowWidthSizeClass
 import com.kyant.capsule.ContinuousRoundedRectangle
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassColors
@@ -70,6 +77,10 @@ fun SheetMusicPage(
     val colors = LocalGlassColors.current
     val listState = rememberLazyListState()
     val thumbShape = remember { ContinuousRoundedRectangle(10.dp) }
+    val horizontalPadding = maxOf(
+        IanHomeRowHorizontalPadding,
+        adaptiveHorizontalPaddingDp(rememberWindowWidthSizeClass()).dp,
+    )
 
     IanPinnedListPage(
         title = stringResource(R.string.sheet_music_title),
@@ -78,7 +89,7 @@ fun SheetMusicPage(
         onNavigateBack = onBack,
         bottomPadding = bottomPadding,
         horizontalContentPadding = 0.dp,
-        largeTitleHorizontalPadding = IanHomeRowHorizontalPadding,
+        largeTitleHorizontalPadding = horizontalPadding,
         backgroundColor = if (colors.isDark) colors.groupedBackground else Color.White,
         modifier = modifier.iosSwipeBack(enabled = true, onBack = onBack),
         isRefreshing = false,
@@ -102,14 +113,25 @@ fun SheetMusicPage(
         },
     ) {
         when (val s = state) {
-            is SheetMusicUiState.Loading -> item(key = "sheet-loading") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 80.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    IanProgressIndicator(color = colors.content, size = 26.dp)
+            is SheetMusicUiState.Loading -> item(key = "sheet-loading", contentType = "sheet_skeleton") {
+                val shimmerProgress = rememberShimmerProgress()
+                CompositionLocalProvider(LocalShimmerProgress provides shimmerProgress) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = horizontalPadding, vertical = 12.dp),
+                        contentAlignment = Alignment.TopCenter,
+                    ) {
+                        SkeletonGroupedListCard(
+                            rowCount = 5,
+                            leadingSize = 48.dp,
+                            leadingCircle = false,
+                            leadingCornerRadius = 10.dp,
+                            modifier = Modifier
+                                .widthIn(max = TabletReadableMaxWidthDp.dp)
+                                .fillMaxWidth(),
+                        )
+                    }
                 }
             }
 
@@ -133,17 +155,32 @@ fun SheetMusicPage(
 
             is SheetMusicUiState.Success -> {
                 item(key = "sheet-section-header") {
-                    GlasmioSectionTitle(
-                        title = stringResource(R.string.sheet_music_count_header, s.sheets.size),
-                        modifier = Modifier.padding(horizontal = IanHomeRowHorizontalPadding),
-                    )
-                }
-                item(key = "sheet-grouped-list") {
-                    GlasmioGroupedList(
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = IanHomeRowHorizontalPadding),
+                            .padding(horizontal = horizontalPadding),
+                        contentAlignment = Alignment.TopCenter,
                     ) {
+                        GlasmioSectionTitle(
+                            title = stringResource(R.string.sheet_music_count_header, s.sheets.size),
+                            modifier = Modifier
+                                .widthIn(max = TabletReadableMaxWidthDp.dp)
+                                .fillMaxWidth(),
+                        )
+                    }
+                }
+                item(key = "sheet-grouped-list") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = horizontalPadding),
+                        contentAlignment = Alignment.TopCenter,
+                    ) {
+                        GlasmioGroupedList(
+                            modifier = Modifier
+                                .widthIn(max = TabletReadableMaxWidthDp.dp)
+                                .fillMaxWidth(),
+                        ) {
                         s.sheets.forEachIndexed { index, sheet ->
                             val meta = buildList {
                                 sheet.instrumentType.trim().takeIf { it.isNotEmpty() }?.let(::add)
@@ -186,6 +223,7 @@ fun SheetMusicPage(
                                 },
                             )
                         }
+                    }
                     }
                 }
             }

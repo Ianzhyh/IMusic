@@ -29,6 +29,17 @@ class StreamResolver @Inject constructor(
         )
     }
 
+    suspend fun resolveForDownload(
+        songmid: String,
+        mediaMid: String? = null,
+        preferredQuality: com.ianmusica.android.domain.AudioQuality? = null,
+    ): StreamUrlCacheRepository.ResolvedDownloadStream? =
+        streamUrlCacheRepository.resolveForDownload(
+            songmid = songmid,
+            mediaMid = mediaMid,
+            preferredQuality = preferredQuality,
+        )
+
     fun isPlaceholderUri(uri: String): Boolean {
         return uri.startsWith(PlaybackConstants.PLACEHOLDER_URI_SCHEME)
     }

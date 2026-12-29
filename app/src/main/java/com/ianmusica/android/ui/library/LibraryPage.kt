@@ -86,21 +86,26 @@ import com.ianmusica.android.ui.components.IanHomeRowHorizontalPadding
 import com.ianmusica.android.ui.components.IanPinnedListPage
 import com.ianmusica.android.ui.components.IosPushAnimatedContent
 import com.ianmusica.android.ui.components.LiquidDropletTopBarCluster
+import com.ianmusica.android.ui.components.LocalShimmerProgress
 import com.ianmusica.android.ui.components.LocalTopBarMenuTracker
 import com.ianmusica.android.ui.components.LocalTopBarRightMenuTargetBounds
+import com.ianmusica.android.ui.components.SkeletonAvatarCard
+import com.ianmusica.android.ui.components.SkeletonBox
+import com.ianmusica.android.ui.components.SkeletonSquareCard
 import com.ianmusica.android.ui.components.SpringPresets
 import com.ianmusica.android.ui.components.TopBarPillIconSlot
 import com.ianmusica.android.ui.components.TopBarPillMoreMenuSlot
-import com.ianmusica.android.ui.components.adaptiveGridColumns
 import com.ianmusica.android.ui.components.adaptiveHorizontalPaddingDp
 import com.ianmusica.android.ui.components.homeArtworkBorder
 import com.ianmusica.android.ui.components.iosSwipeBack
 import com.ianmusica.android.ui.components.liquidPressFeedback
 import com.ianmusica.android.ui.components.rememberSelectionState
-import com.ianmusica.android.ui.components.rememberTopBarActionsCollapsed
+import com.ianmusica.android.ui.components.rememberSettledContentWidthDp
+import com.ianmusica.android.ui.components.rememberShimmerProgress
+import com.ianmusica.android.ui.components.rememberTopBarActionsCollapsedState
 import com.ianmusica.android.ui.components.rememberWindowWidthSizeClass
-import com.ianmusica.android.ui.components.shouldUseDualPaneDetail
 import com.ianmusica.android.ui.components.songListDividerColor
+import com.ianmusica.android.ui.components.tabletGridColumns
 import com.kyant.capsule.ContinuousRoundedRectangle
 import com.kyant.shapes.Capsule
 import io.github.neoruaa.glasmio.core.IosTypography
@@ -259,14 +264,14 @@ fun LibraryPage(
         favoriteSelection.exit()
     }
     val rootListState = rememberLazyListState()
-    val collapseTopActions = rememberTopBarActionsCollapsed(rootListState)
+    val collapseTopActionsState = rememberTopBarActionsCollapsedState(rootListState)
     val focusManager = LocalFocusManager.current
     val colors = LocalGlassColors.current
     val blurBackdrop = LocalBlurBackdrop.current
     val widthSizeClass = rememberWindowWidthSizeClass()
-    val screenWidthDp = LocalConfiguration.current.screenWidthDp
-    val useTabletBento = shouldUseDualPaneDetail(screenWidthDp)
-    val gridColumns = if (screenWidthDp >= 1080) 5 else adaptiveGridColumns(widthSizeClass)
+    val contentWidthDp = rememberSettledContentWidthDp()
+    val useTabletBento = contentWidthDp >= 720
+    val gridColumns = tabletGridColumns(contentWidthDp)
     val horizontalPadding = maxOf(IanHomeRowHorizontalPadding, adaptiveHorizontalPaddingDp(widthSizeClass).dp)
     val surfaceBackground = if (colors.isDark) colors.groupedBackground else Color.White
 
@@ -419,7 +424,7 @@ fun LibraryPage(
                 onRefresh = { libraryViewModel.syncCloudNow() },
                 actions = {
                     LiquidDropletTopBarCluster(
-                        collapsed = collapseTopActions,
+                        collapsedState = collapseTopActionsState,
                         avatarUrl = userProfile?.avatarUrl,
                         onAvatarClick = onNavigateToAccount,
                         secondarySlotCount = 2,
@@ -496,7 +501,7 @@ fun LibraryPage(
             ) {
                 // ── 类目层级列表（平板 >= 720dp 自适应多列 Bento 卡片；手机保留原版垂直列表）──
                 if (useTabletBento) {
-                    val bentoCols = if (screenWidthDp >= 1040) 3 else 2
+                    val bentoCols = if (contentWidthDp >= 960) 3 else 2
                     val bentoRows = categoryEntries.chunked(bentoCols)
                     itemsIndexed(
                         items = bentoRows,
@@ -575,7 +580,35 @@ fun LibraryPage(
                     }
                 }
 
-                if (galleryTiles.isEmpty()) {
+                if (galleryTiles.isEmpty() && isSyncingCloud && userProfile != null) {
+                    item(key = "lib-gallery-loading", contentType = "lib_gallery_skeleton") {
+                        val shimmerProgress = rememberShimmerProgress()
+                        CompositionLocalProvider(LocalShimmerProgress provides shimmerProgress) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = horizontalPadding),
+                                verticalArrangement = Arrangement.spacedBy(16.dp),
+                            ) {
+                                repeat(2) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(IanHomeCardSpacing),
+                                    ) {
+                                        repeat(gridColumns) {
+                                            SkeletonSquareCard(
+                                                cornerRadius = 16.dp,
+                                                titleLines = 1,
+                                                showSubtitle = true,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if (galleryTiles.isEmpty()) {
                     item(key = "lib-gallery-starter") {
                         Row(
                             modifier = Modifier
@@ -819,15 +852,25 @@ fun LibraryPage(
                                 SfIcon(symbol = SfSymbol.Search, contentDescription = searchDesc)
                             }
                             if (activeSection == LibrarySection.PLAYLISTS) {
+                                val createMenuAnchor = rememberGlasmioMenuAnchorState()
+                                var createMenuBounds by remember { mutableStateOf<Rect?>(null) }
                                 GlasmioMenu(
                                     expanded = showCreateMenu,
                                     onExpandedChange = { showCreateMenu = it },
                                     itemCount = 2,
                                     backdrop = blurBackdrop,
+                                    menuAnchorState = createMenuAnchor,
+                                    externalAnchorBounds = createMenuBounds,
                                     anchor = { onOpen ->
                                         GlasmioIconButton(
                                             onClick = onOpen,
                                             nativeNavigationFlex = true,
+                                            modifier = Modifier
+                                                .glasmioMenuAnchor(createMenuAnchor, onOpenMenu = onOpen)
+                                                .onGloballyPositioned { coords ->
+                                                    val b = coords.boundsInWindow()
+                                                    if (!b.isEmpty) createMenuBounds = b
+                                                },
                                         ) {
                                             SfIcon("plus", newPlaylistLabel, size = 19.dp)
                                         }
@@ -872,10 +915,12 @@ fun LibraryPage(
                             customPlaylists = unifiedPlaylists.unmergedLocal,
                             cloudCreated = unifiedPlaylists.createdCloud,
                             cloudCollected = unifiedPlaylists.collectedCloud,
+                            isSyncing = isSyncingCloud && userProfile != null,
                             filterTab = playlistFilterTab,
                             onFilterTabChange = { playlistFilterTab = it },
                             query = trimmedQuery,
                             columns = gridColumns,
+                            horizontalPadding = horizontalPadding,
                             onCreateClick = { showCreatePlaylistDialog = true },
                             onImportClick = { showImportDialog = true },
                             onLocalPlaylistClick = { onNavigateToPlaylist(it.id, it.name) },
@@ -894,8 +939,10 @@ fun LibraryPage(
                         LibrarySection.ALBUMS -> cloudAlbumsItems(
                             albums = cloudAlbums,
                             isLoggedIn = userProfile != null,
+                            isSyncing = isSyncingCloud,
                             query = trimmedQuery,
                             columns = gridColumns,
+                            horizontalPadding = horizontalPadding,
                             onAlbumClick = { onNavigateToAlbum(it.albumMid, it.name, it.coverUrl) },
                             onLoginClick = onNavigateToAccount,
                         )
@@ -903,7 +950,10 @@ fun LibraryPage(
                         LibrarySection.ARTISTS -> cloudArtistsItems(
                             artists = cloudArtists,
                             isLoggedIn = userProfile != null,
+                            isSyncing = isSyncingCloud,
                             query = trimmedQuery,
+                            columns = gridColumns,
+                            horizontalPadding = horizontalPadding,
                             onArtistClick = { onNavigateToArtist(it.singerMid, it.name, it.avatarUrl) },
                             onLoginClick = onNavigateToAccount,
                         )
@@ -1330,10 +1380,12 @@ private fun LazyListScope.unifiedPlaylistsItems(
     customPlaylists: List<PlaylistCard>,
     cloudCreated: List<CloudPlaylist>,
     cloudCollected: List<CloudPlaylist>,
+    isSyncing: Boolean,
     filterTab: Int,
     onFilterTabChange: (Int) -> Unit,
     query: String,
     columns: Int,
+    horizontalPadding: Dp,
     onCreateClick: () -> Unit,
     onImportClick: () -> Unit,
     onLocalPlaylistClick: (PlaylistCard) -> Unit,
@@ -1353,7 +1405,7 @@ private fun LazyListScope.unifiedPlaylistsItems(
             onSelected = onFilterTabChange,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = IanHomeRowHorizontalPadding, vertical = 4.dp),
+                .padding(horizontal = horizontalPadding, vertical = 4.dp),
         )
     }
 
@@ -1369,6 +1421,37 @@ private fun LazyListScope.unifiedPlaylistsItems(
     val filtered = if (query.isBlank()) allTiles else {
         val q = query.lowercase()
         allTiles.filter { it.title.lowercase().contains(q) || it.subtitle.lowercase().contains(q) }
+    }
+
+    if (filtered.isEmpty() && isSyncing && query.isBlank()) {
+        item(key = "pl-loading", contentType = "pl_skeleton") {
+            val shimmerProgress = rememberShimmerProgress()
+            CompositionLocalProvider(LocalShimmerProgress provides shimmerProgress) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = horizontalPadding, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    repeat(2) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(IanHomeCardSpacing),
+                        ) {
+                            repeat(columns) {
+                                SkeletonSquareCard(
+                                    cornerRadius = 16.dp,
+                                    titleLines = 1,
+                                    showSubtitle = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
     }
 
     if (filtered.isEmpty()) {
@@ -1407,10 +1490,10 @@ private fun LazyListScope.unifiedPlaylistsItems(
                     ) {
                         GlassSurface(
                             onClick = onCreateClick,
-                            emphasis = GlassEmphasis.Regular,
+                            emphasis = GlassEmphasis.Prominent,
                             style = GlassSurfaceStyle.Navigation,
                             shape = Capsule(),
-                            navigationSurfaceColor = colors.accent.copy(alpha = 0.22f),
+                            navigationSurfaceColor = colors.accent,
                             backdrop = emptyBackdrop,
                             nativeNavigationFlex = true,
                             modifier = Modifier.height(40.dp),
@@ -1419,7 +1502,7 @@ private fun LazyListScope.unifiedPlaylistsItems(
                                 text = stringResource(R.string.lib_new_playlist),
                                 style = IosTypography.footnote,
                                 fontWeight = FontWeight.SemiBold,
-                                color = colors.accent,
+                                color = Color.White,
                                 maxLines = 1,
                                 softWrap = false,
                                 modifier = Modifier.padding(horizontal = 14.dp),
@@ -1456,13 +1539,14 @@ private fun LazyListScope.unifiedPlaylistsItems(
     itemsIndexed(
         items = rows,
         key = { idx, row -> "pl_grid_${row.first().stableKey}_$idx" },
+        contentType = { _, _ -> "pl_grid_row" },
     ) { _, row ->
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
-                    start = IanHomeRowHorizontalPadding,
-                    end = IanHomeRowHorizontalPadding,
+                    start = horizontalPadding,
+                    end = horizontalPadding,
                     top = 6.dp,
                     bottom = 10.dp,
                 ),
@@ -1500,14 +1584,46 @@ private fun LazyListScope.unifiedPlaylistsItems(
 private fun LazyListScope.cloudAlbumsItems(
     albums: List<CloudAlbum>,
     isLoggedIn: Boolean,
+    isSyncing: Boolean,
     query: String,
     columns: Int,
+    horizontalPadding: Dp,
     onAlbumClick: (CloudAlbum) -> Unit,
     onLoginClick: () -> Unit,
 ) {
     val filtered = if (query.isBlank()) albums else {
         val q = query.lowercase()
         albums.filter { it.name.lowercase().contains(q) || it.artist.lowercase().contains(q) }
+    }
+    if (filtered.isEmpty() && isSyncing && isLoggedIn && query.isBlank()) {
+        item(key = "albums-loading", contentType = "albums_skeleton") {
+            val shimmerProgress = rememberShimmerProgress()
+            CompositionLocalProvider(LocalShimmerProgress provides shimmerProgress) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = horizontalPadding, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    repeat(2) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(IanHomeCardSpacing),
+                        ) {
+                            repeat(columns) {
+                                SkeletonSquareCard(
+                                    cornerRadius = 16.dp,
+                                    titleLines = 1,
+                                    showSubtitle = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
     }
     if (filtered.isEmpty()) {
         item(key = "albums-empty") {
@@ -1528,13 +1644,14 @@ private fun LazyListScope.cloudAlbumsItems(
     itemsIndexed(
         items = rows,
         key = { idx, row -> "alb_grid_${row.first().stableKey}_$idx" },
+        contentType = { _, _ -> "alb_grid_row" },
     ) { _, row ->
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
-                    start = IanHomeRowHorizontalPadding,
-                    end = IanHomeRowHorizontalPadding,
+                    start = horizontalPadding,
+                    end = horizontalPadding,
                     top = 6.dp,
                     bottom = 10.dp,
                 ),
@@ -1554,12 +1671,15 @@ private fun LazyListScope.cloudAlbumsItems(
     }
 }
 
-// ── Level 2: 关注歌手 ──
+// ── Level 2: 关注歌手（手机端清晰列表，平板端响应圆形画廊网格）──
 
 private fun LazyListScope.cloudArtistsItems(
     artists: List<CloudArtist>,
     isLoggedIn: Boolean,
+    isSyncing: Boolean,
     query: String,
+    columns: Int,
+    horizontalPadding: Dp,
     onArtistClick: (CloudArtist) -> Unit,
     onLoginClick: () -> Unit,
 ) {
@@ -1567,6 +1687,63 @@ private fun LazyListScope.cloudArtistsItems(
         val q = query.lowercase()
         artists.filter { it.name.lowercase().contains(q) }
     }
+    val useGrid = columns >= 3
+    val artistColumns = if (columns >= 5) 5 else columns.coerceAtLeast(3)
+
+    if (filtered.isEmpty() && isSyncing && isLoggedIn && query.isBlank()) {
+        item(key = "artists-loading", contentType = "artists_skeleton") {
+            val shimmerProgress = rememberShimmerProgress()
+            CompositionLocalProvider(LocalShimmerProgress provides shimmerProgress) {
+                if (useGrid) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = horizontalPadding, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(18.dp),
+                    ) {
+                        repeat(2) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            ) {
+                                repeat(artistColumns) {
+                                    SkeletonAvatarCard(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        repeat(7) { idx ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = horizontalPadding, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                SkeletonBox(modifier = Modifier.size(54.dp), shape = CircleShape)
+                                Spacer(Modifier.width(14.dp))
+                                SkeletonBox(
+                                    modifier = Modifier
+                                        .fillMaxWidth(if (idx % 2 == 0) 0.44f else 0.58f)
+                                        .height(15.dp),
+                                )
+                            }
+                            if (idx < 6) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(start = horizontalPadding + 68.dp),
+                                    thickness = 0.5.dp,
+                                    color = songListDividerColor(),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
     if (filtered.isEmpty()) {
         item(key = "artists-empty") {
             CloudSyncEmptyState(
@@ -1582,9 +1759,74 @@ private fun LazyListScope.cloudArtistsItems(
         }
         return
     }
+    if (useGrid) {
+        val rows = filtered.chunked(artistColumns)
+        itemsIndexed(
+            items = rows,
+            key = { idx, row -> "artist_grid_${row.first().singerMid}_$idx" },
+            contentType = { _, _ -> "artist_grid_row" },
+        ) { _, row ->
+            val colors = LocalGlassColors.current
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = horizontalPadding, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                row.forEach { artist ->
+                    val interaction = remember { MutableInteractionSource() }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .liquidPressFeedback(interaction, pressedScale = 0.95f)
+                            .clickable(
+                                interactionSource = interaction,
+                                indication = null,
+                                role = Role.Button,
+                            ) { onArtistClick(artist) },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(1f)
+                                .clip(CircleShape)
+                                .background(colors.secondaryContent.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
+                                .homeArtworkBorder(CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (artist.avatarUrl.isNotBlank()) {
+                                IanAsyncImage(
+                                    model = artist.avatarUrl,
+                                    contentDescription = null,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = ContentScale.Crop,
+                                )
+                            } else {
+                                SfIcon("music.mic", null, tint = colors.tertiaryContent, size = 28.dp)
+                            }
+                        }
+                        Text(
+                            text = artist.name,
+                            style = IosTypography.subheadline,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.content,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+                repeat(artistColumns - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+        return
+    }
     itemsIndexed(
         items = filtered,
         key = { idx, artist -> "artist_${artist.singerMid}_$idx" },
+        contentType = { _, _ -> "artist_list_row" },
     ) { index, artist ->
         val colors = LocalGlassColors.current
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -1592,7 +1834,7 @@ private fun LazyListScope.cloudArtistsItems(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable(role = Role.Button) { onArtistClick(artist) }
-                    .padding(horizontal = IanHomeRowHorizontalPadding, vertical = 10.dp),
+                    .padding(horizontal = horizontalPadding, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
@@ -1633,7 +1875,7 @@ private fun LazyListScope.cloudArtistsItems(
             }
             if (index < filtered.lastIndex) {
                 HorizontalDivider(
-                    modifier = Modifier.padding(start = IanHomeRowHorizontalPadding + 68.dp),
+                    modifier = Modifier.padding(start = horizontalPadding + 68.dp),
                     thickness = 0.5.dp,
                     color = songListDividerColor(),
                 )

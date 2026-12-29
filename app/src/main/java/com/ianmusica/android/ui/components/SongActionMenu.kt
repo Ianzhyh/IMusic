@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -19,7 +20,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -31,8 +32,6 @@ import com.ianmusica.android.domain.Song
 import com.ianmusica.android.domain.toPlaylistItem
 import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
-import io.github.neoruaa.glasmio.glass.glasmioMenuAnchor
-import io.github.neoruaa.glasmio.glass.rememberGlasmioMenuAnchorState
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.icons.SfSymbol
 import io.github.neoruaa.glasmio.ui.GlasmioCascadingMenu
@@ -64,8 +63,11 @@ class SongActionsHost(
      * 避免在菜单展开时再发一次网络请求。
      */
     val onOpenSheetMusic: ((Song) -> Unit)? = null,
-    val favoriteSongmids: Set<String> = emptySet(),
-)
+    private val favoriteSongmidsState: State<Set<String>> = mutableStateOf(emptySet()),
+) {
+    /** 延后按需读取红心集合，确保切换红心不改变 [SongActionsHost] 实例引用，避免全列表所有歌曲行级联重组。 */
+    val favoriteSongmids: Set<String> get() = favoriteSongmidsState.value
+}
 
 val LocalSongActions = compositionLocalOf<SongActionsHost?> { null }
 
@@ -89,7 +91,6 @@ fun SongMoreMenuButton(
     var expanded by remember { mutableStateOf(false) }
     var anchorBounds by remember { mutableStateOf<Rect?>(null) }
     val coordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
-    val menuAnchorState = rememberGlasmioMenuAnchorState()
     val moreDesc = stringResource(R.string.track_more_actions)
 
     fun openMenu() {
@@ -98,13 +99,14 @@ fun SongMoreMenuButton(
         expanded = true
     }
 
+    // 仅在 layout placement 记录坐标引用（零逐帧 onGloballyPositioned / 零空闲协程与菜单引擎开销），
+    // 点击展开时由 GlasmioCascadingMenu 按 anchorBounds 原生执行液态变形弹出
     Box(
         modifier = modifier
             .size(buttonSize)
-            .onGloballyPositioned { coords ->
+            .onPlaced { coords ->
                 coordsRef[0] = coords
             }
-            .glasmioMenuAnchor(menuAnchorState, onOpenMenu = ::openMenu)
             .clip(CircleShape)
             .clickable(
                 interactionSource = null,
@@ -334,7 +336,6 @@ fun SongMoreMenuButton(
                 expandedDescription = moreDesc,
                 collapsedDescription = moreDesc,
                 backdrop = backdrop,
-                menuAnchorState = menuAnchorState,
                 useAccentIcons = true,
                 onDismiss = { expanded = false },
             )

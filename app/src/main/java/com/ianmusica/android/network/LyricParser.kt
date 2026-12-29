@@ -13,6 +13,7 @@ class LyricParser @Inject constructor() {
         private const val ROMA_SYLLABLE_TOLERANCE_MS = 45L
         private const val MAX_HEADER_OFFSET_MS = 300_000L
         private val TIME_TAG_REGEX = Regex("""^\[\d+,\d+\].*""")
+        private val QRC_LINE_REGEX = Regex("""^\[(\d+),(\d+)\](.*)$""")
         private val META_CHECK_REGEX = Regex("""^\[\w+:.+\]$""")
         private val OFFSET_TAG_REGEX = Regex("""^\s*\[\s*offset\s*:\s*([+-]?\d+)\s*]\s*$""", RegexOption.IGNORE_CASE)
         private val LRC_TIME_REGEX = Regex("""\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?]""")
@@ -23,6 +24,56 @@ class LyricParser @Inject constructor() {
         )
         private val BASE64_LIKELY_REGEX = Regex("""^[A-Za-z0-9+/=\r\n]+$""")
         private val PUNCT_ONLY_REGEX = Regex("""^[\p{P}\p{S}\s]+$""")
+        private val DUET_TOGGLE_PREFIXES = setOf("男", "女", "m", "f", "male", "female", "boy", "girl", "合唱", "合")
+        private val DUET_RESET_PREFIXES = setOf("合", "合唱", "all", "duet")
+        private val INVALID_TRANS_CHARS = setOf('/', '-', ' ', '.', ',', '!', '?', '…')
+    }
+
+    /** 预排序原始数组翻译查找表：O(M log M) 构表一次，单次查询 O(log M) 零装箱零临时集合分配。 */
+    private class TranslationLookup(map: Map<Long, String>) {
+        private val keys: LongArray
+        private val values: Array<String>
+
+        init {
+            if (map.isEmpty()) {
+                keys = LongArray(0)
+                values = emptyArray()
+            } else {
+                val entries = map.entries.sortedBy { it.key }
+                keys = LongArray(entries.size) { entries[it].key }
+                values = Array(entries.size) { entries[it].value }
+            }
+        }
+
+        val isEmpty: Boolean get() = keys.isEmpty()
+
+        fun findNearest(timeMs: Long): String? {
+            if (keys.isEmpty()) return null
+            val pos = java.util.Arrays.binarySearch(keys, timeMs)
+            if (pos >= 0) return values[pos]
+            val ins = -(pos + 1)
+            var bestIdx = -1
+            var bestDiff = Long.MAX_VALUE
+            if (ins > 0) {
+                val diff = kotlin.math.abs(timeMs - keys[ins - 1])
+                if (diff < bestDiff) {
+                    bestDiff = diff
+                    bestIdx = ins - 1
+                }
+            }
+            if (ins < keys.size) {
+                val diff = kotlin.math.abs(keys[ins] - timeMs)
+                if (diff < bestDiff) {
+                    bestDiff = diff
+                    bestIdx = ins
+                }
+            }
+            return if (bestIdx >= 0 && bestDiff <= TRANSLATION_TOLERANCE_MS) values[bestIdx] else null
+        }
+
+        companion object {
+            val EMPTY = TranslationLookup(emptyMap())
+        }
     }
 
     private data class RomaSyllable(
@@ -53,15 +104,20 @@ class LyricParser @Inject constructor() {
         romaRaw: String? = null,
     ): List<LyricLine> {
         val transText = transRaw?.takeIf { it.isNotBlank() }?.let { decodePayloadText(it) }
+        val transLookup = if (transText.isNullOrBlank()) {
+            TranslationLookup.EMPTY
+        } else {
+            TranslationLookup(parseTranslations(transText))
+        }
         val romaText = romaRaw?.takeIf { it.isNotBlank() }?.let { decodePayloadText(it) }
         val romaLines = parseRomaLines(romaText)
         val qrcLines = if (!qrcRaw.isNullOrBlank()) {
-            parseAuto(decodePayloadText(qrcRaw), transText, romaLines)
+            parseAuto(decodePayloadText(qrcRaw), transLookup, romaLines)
         } else {
             emptyList()
         }
         val lrcLines = if (!lyricRaw.isNullOrBlank()) {
-            parseAuto(decodePayloadText(lyricRaw), transText, romaLines)
+            parseAuto(decodePayloadText(lyricRaw), transLookup, romaLines)
         } else {
             emptyList()
         }
@@ -109,12 +165,15 @@ class LyricParser @Inject constructor() {
 
     private fun parseAuto(
         content: String,
-        transText: String?,
+        transLookup: TranslationLookup,
         romaLines: List<ParsedRomaLine>,
     ): List<LyricLine> {
         if (content.isBlank()) return emptyList()
-        val qrcLines = parseQrcLyrics(content, transText, romaLines)
-        val lrcLines = parseLrcLyrics(content, transText, romaLines)
+        val qrcLines = parseQrcLyrics(content, transLookup, romaLines)
+        if (qrcLines.isNotEmpty() && qrcLines.any { !it.chars.isNullOrEmpty() }) {
+            return qrcLines
+        }
+        val lrcLines = parseLrcLyrics(content, transLookup, romaLines)
         return chooseRicherLyrics(qrcLines, lrcLines)
     }
 
@@ -128,10 +187,10 @@ class LyricParser @Inject constructor() {
     ): List<LyricLine> {
         if (baseLines.isEmpty() || transRaw.isNullOrBlank()) return baseLines
         val content = decodePayloadText(transRaw)
-        val transMap = parseTranslations(content)
-        if (transMap.isEmpty()) return baseLines
+        val transLookup = TranslationLookup(parseTranslations(content))
+        if (transLookup.isEmpty) return baseLines
         return baseLines.map { line ->
-            line.copy(trans = getNearestTrans(line.timeMs, transMap) ?: line.trans)
+            line.copy(trans = transLookup.findNearest(line.timeMs) ?: line.trans)
         }
     }
 
@@ -228,7 +287,7 @@ class LyricParser @Inject constructor() {
         val colonIdx = trimmed.indexOfFirst { it == '：' || it == ':' }
         if (colonIdx <= 0 || colonIdx > 6) return false
         val prefix = trimmed.substring(0, colonIdx).trim().lowercase()
-        return prefix in setOf("男", "女", "m", "f", "male", "female", "boy", "girl", "合唱", "合")
+        return prefix in DUET_TOGGLE_PREFIXES
     }
 
     private fun isDuetResetMarker(lineText: String): Boolean {
@@ -236,18 +295,17 @@ class LyricParser @Inject constructor() {
         val colonIdx = trimmed.indexOfFirst { it == '：' || it == ':' }
         if (colonIdx <= 0 || colonIdx > 6) return false
         val prefix = trimmed.substring(0, colonIdx).trim().lowercase()
-        return prefix in setOf("合", "合唱", "all", "duet")
+        return prefix in DUET_RESET_PREFIXES
     }
 
     private fun parseQrcLyrics(
         qrcText: String,
-        transText: String?,
+        transLookup: TranslationLookup,
         romaLines: List<ParsedRomaLine>,
     ): List<LyricLine> {
-        val transMap = parseTranslations(transText)
         val headerOffsetMs = extractHeaderOffsetMs(qrcText)
         val result = mutableListOf<LyricLine>()
-        val lineRegex = Regex("""^\[(\d+),(\d+)\](.*)$""")
+        val lineRegex = QRC_LINE_REGEX
 
         var currentRightAligned = false
         var lastLineStartMs = -1L
@@ -397,7 +455,7 @@ class LyricParser @Inject constructor() {
                     timeMs = effectiveStart,
                     text = text,
                     chars = alignedChars.ifEmpty { null },
-                    trans = getNearestTrans(effectiveStart, transMap),
+                    trans = transLookup.findNearest(effectiveStart),
                     roma = matchedRoma?.fullText?.takeIf { it.isNotBlank() },
                     endTimeMs = effectiveEnd,
                     isRightAligned = currentRightAligned,
@@ -407,26 +465,11 @@ class LyricParser @Inject constructor() {
         return result
     }
 
-    private fun getNearestTrans(timeMs: Long, transMap: Map<Long, String>): String? {
-        if (transMap.containsKey(timeMs)) return transMap[timeMs]
-        if (transMap.isEmpty()) return null
-        val sortedKeys = transMap.keys.sorted()
-        val insertionPoint = sortedKeys.binarySearch(timeMs).let { if (it < 0) -(it + 1) else it }
-
-        val candidates = mutableListOf<Long>()
-        if (insertionPoint > 0) candidates.add(sortedKeys[insertionPoint - 1])
-        if (insertionPoint < sortedKeys.size) candidates.add(sortedKeys[insertionPoint])
-
-        val nearest = candidates.minByOrNull { kotlin.math.abs(it - timeMs) } ?: return null
-        return if (kotlin.math.abs(nearest - timeMs) <= TRANSLATION_TOLERANCE_MS) transMap[nearest] else null
-    }
-
     private fun parseLrcLyrics(
         lyricText: String,
-        transText: String?,
+        transLookup: TranslationLookup,
         romaLines: List<ParsedRomaLine>,
     ): List<LyricLine> {
-        val transMap = parseTranslations(transText)
         val headerOffsetMs = extractHeaderOffsetMs(lyricText)
         data class LrcEvent(val timeMs: Long, val text: String)
         val events = mutableListOf<LrcEvent>()
@@ -471,7 +514,7 @@ class LyricParser @Inject constructor() {
                 LyricLine(
                     timeMs = ev.timeMs,
                     text = ev.text,
-                    trans = getNearestTrans(ev.timeMs, transMap),
+                    trans = transLookup.findNearest(ev.timeMs),
                     roma = findNearestRomaLine(ev.timeMs, romaLines)?.fullText?.takeIf { it.isNotBlank() },
                 )
             )
@@ -482,7 +525,7 @@ class LyricParser @Inject constructor() {
     private fun parseTranslations(transText: String?): Map<Long, String> {
         if (transText.isNullOrBlank()) return emptyMap()
         val result = mutableMapOf<Long, String>()
-        val qrcLineRegex = Regex("""^\[(\d+),(\d+)\](.*)$""")
+        val qrcLineRegex = QRC_LINE_REGEX
         val lrcTimeRegex = LRC_TIME_REGEX
 
         for (line in transText.lines()) {
@@ -528,7 +571,7 @@ class LyricParser @Inject constructor() {
         // QQ Music copyright notice line
         if (trimmed.contains("QQ音乐享有本翻译作品的著作权")) return true
         // Pure punctuation or symbols
-        if (trimmed.all { it in setOf('/', '-', ' ', '.', ',', '!', '?', '…') }) return true
+        if (trimmed.all { it in INVALID_TRANS_CHARS }) return true
         return false
     }
 
@@ -549,7 +592,7 @@ class LyricParser @Inject constructor() {
     private fun parseRomaLines(romaText: String?): List<ParsedRomaLine> {
         if (romaText.isNullOrBlank()) return emptyList()
         val headerOffsetMs = extractHeaderOffsetMs(romaText)
-        val qrcLineRegex = Regex("""^\[(\d+),(\d+)\](.*)$""")
+        val qrcLineRegex = QRC_LINE_REGEX
         val out = mutableListOf<ParsedRomaLine>()
 
         for (rawLine in romaText.lines()) {
@@ -650,17 +693,31 @@ class LyricParser @Inject constructor() {
         }
         if (eligibleIndices.isEmpty()) return chars
 
+        // 双方均按时间戳递增，采用单调双指针滑窗把 O(R × C) 压降至 O(R + C)
         val buckets = HashMap<Int, MutableList<String>>(eligibleIndices.size)
+        var leftPtr = 0
+        val eligCount = eligibleIndices.size
         for (roma in romaSyllables) {
             val token = roma.text.trim()
             if (token.isEmpty()) continue
             val romaMid = roma.startMs + (roma.durationMs / 2L)
+            val windowMin = minOf(roma.startMs, romaMid) - ROMA_SYLLABLE_TOLERANCE_MS
+            val windowMax = maxOf(roma.startMs, romaMid) + ROMA_SYLLABLE_TOLERANCE_MS
+
+            while (leftPtr < eligCount) {
+                val c = chars[eligibleIndices[leftPtr]]
+                val cEnd = c.startMs + c.durationMs.coerceAtLeast(1L)
+                if (cEnd < windowMin) leftPtr++ else break
+            }
+
             var bestIdx = -1
             var bestScore = Long.MAX_VALUE
-
-            for (charIdx in eligibleIndices) {
+            var scan = leftPtr
+            while (scan < eligCount) {
+                val charIdx = eligibleIndices[scan]
                 val c = chars[charIdx]
                 val cStart = c.startMs
+                if (cStart > windowMax) break
                 val cEnd = cStart + c.durationMs.coerceAtLeast(1L)
                 // 1) 精确起始命中优先级最高
                 if (kotlin.math.abs(roma.startMs - cStart) <= 12L) {
@@ -675,6 +732,7 @@ class LyricParser @Inject constructor() {
                         bestScore = dist
                         bestIdx = charIdx
                     }
+                    scan++
                     continue
                 }
                 // 3) 极小边界容差回退
@@ -686,6 +744,7 @@ class LyricParser @Inject constructor() {
                     bestScore = edgeDist + 10_000L
                     bestIdx = charIdx
                 }
+                scan++
             }
             if (bestIdx >= 0) {
                 buckets.getOrPut(bestIdx) { mutableListOf() }.add(token)

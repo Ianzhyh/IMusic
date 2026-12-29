@@ -162,12 +162,8 @@ fun QueueBottomSheet(
             }
         } else {
             val stableQueueKeys = remember(queue) {
-                val seen = HashMap<String, Int>(queue.size)
-                queue.map { item ->
-                    val base = item.songmid.ifBlank { "${item.title}_${item.artist}" }
-                    val count = seen.getOrDefault(base, 0)
-                    seen[base] = count + 1
-                    "${base}#$count"
+                buildStableReorderKeys(queue) { item ->
+                    item.songmid.ifBlank { "${item.title}_${item.artist}" }
                 }
             }
             val keyIndexMap = remember(stableQueueKeys) {
@@ -180,7 +176,9 @@ fun QueueBottomSheet(
             )
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .blockParentScrollWhileDragging(dragState),
                 contentPadding = PaddingValues(
                     top = sheetPadding.calculateTopPadding() + 4.dp,
                     bottom = sheetPadding.calculateBottomPadding() + 24.dp,
@@ -195,7 +193,7 @@ fun QueueBottomSheet(
                     QueueRow(
                         modifier = Modifier
                             .animateItem(
-                                placementSpec = SpringPresets.liquidSheet(),
+                                placementSpec = if (dragState.isItemActive(rowKey)) null else SpringPresets.liquidSheet(),
                             )
                             .dragReorderItem(dragState, rowKey),
                         item = item,
@@ -203,7 +201,7 @@ fun QueueBottomSheet(
                         dragState = dragState,
                         isPlaying = index == currentIndex,
                         editMode = editMode,
-                        showDivider = index < queue.lastIndex,
+                        showDivider = index < queue.lastIndex && !dragState.isItemActive(rowKey),
                         onClick = {
                             onPlayNext(index)
                             onDismiss()

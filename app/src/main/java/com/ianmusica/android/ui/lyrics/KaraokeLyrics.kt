@@ -361,7 +361,8 @@ fun KaraokeLyrics(
                 AppToastManager.show(maxSelectHint)
             }
         }
-        val accompanimentToMainMap = remember(lines) { lyricAccompanimentOwners(lines) }
+        val timelineIndex = remember(lines) { LyricTimelineIndex(lines) }
+    val accompanimentToMainMap = timelineIndex.accompanimentToMainMap
         val quietIntervals = remember(lines) { lyricQuietIntervals(lines, accompanimentToMainMap) }
         val motionBoundaries = remember(lines) { lyricMotionBoundaries(lines) }
         val hasKaraoke = remember(lines) { lines.any { it.hasTimedVocals() } }
@@ -382,7 +383,7 @@ fun KaraokeLyrics(
 
         val initialPos = remember { latestPosition().toSafeInt() }
         val listState = remember {
-            val initialIndex = lyricFocusLineIndex(lines, initialPos, accompanimentToMainMap)
+            val initialIndex = timelineIndex.focusLineIndex(initialPos)
             LazyListState(firstVisibleItemIndex = initialIndex)
         }
         val manualScroll = remember { LyricManualScrollState() }
@@ -400,44 +401,70 @@ fun KaraokeLyrics(
             }
         }
 
-        val activeStyle = remember(settings) {
+        val displayFontFamily = rememberResolvedLyricFontFamily(
+            preset = settings.fontPreset,
+            customFontPath = settings.customFontPath,
+            isDisplay = true,
+        )
+        val textFontFamily = rememberResolvedLyricFontFamily(
+            preset = settings.fontPreset,
+            customFontPath = settings.customFontPath,
+            isDisplay = false,
+        )
+        val mainTracking = LyricTypography.mainLetterSpacing(settings.fontPreset)
+        val subTracking = LyricTypography.secondaryLetterSpacing(settings.fontPreset)
+        val fontFeatures = LyricTypography.fontFeatureSettings(settings.fontPreset)
+
+        val activeStyle = remember(settings, displayFontFamily, mainTracking, fontFeatures) {
             TextStyle(
+                fontFamily = displayFontFamily,
                 fontSize = settings.activeSp.sp,
                 fontWeight = settings.activeFontWeight,
                 lineHeight = settings.lineHeightEm.em,
-                letterSpacing = (-0.01).em,
+                letterSpacing = mainTracking,
+                fontFeatureSettings = fontFeatures,
                 textMotion = TextMotion.Animated,
             )
         }
-        val accompanimentStyle = remember(settings) {
+        val accompanimentStyle = remember(settings, textFontFamily, subTracking, fontFeatures) {
             TextStyle(
+                fontFamily = textFontFamily,
                 fontSize = settings.translationSp.coerceAtLeast(16f).sp,
                 fontWeight = settings.inactiveFontWeight,
                 lineHeight = settings.lineHeightEm.em,
+                letterSpacing = subTracking,
+                fontFeatureSettings = fontFeatures,
                 textMotion = TextMotion.Animated,
             )
         }
-        val translationStyle = remember(settings) {
+        val translationStyle = remember(settings, textFontFamily, subTracking, fontFeatures) {
             TextStyle(
+                fontFamily = textFontFamily,
                 fontSize = settings.translationSp.sp,
                 fontWeight = settings.translationFontWeight,
                 lineHeight = 1.20.em,
+                letterSpacing = subTracking,
+                fontFeatureSettings = fontFeatures,
                 textMotion = TextMotion.Animated,
             )
         }
-        val phoneticStyle = remember(settings, effectivePhoneticPosition) {
+        val phoneticStyle = remember(settings, effectivePhoneticPosition, textFontFamily, fontFeatures) {
             if (effectivePhoneticPosition == LyricPhoneticPosition.BELOW_LINE) {
                 TextStyle(
+                    fontFamily = textFontFamily,
                     fontSize = (settings.translationSp * 0.94f).coerceIn(13f, 22f).sp,
                     fontWeight = settings.translationFontWeight,
                     lineHeight = 1.20.em,
+                    fontFeatureSettings = fontFeatures,
                     textMotion = TextMotion.Animated,
                 )
             } else {
                 TextStyle(
+                    fontFamily = textFontFamily,
                     fontSize = (settings.activeSp * 0.42f).coerceIn(11f, 15f).sp,
                     fontWeight = FontWeight.Medium,
                     letterSpacing = 0.01.em,
+                    fontFeatureSettings = fontFeatures,
                     textMotion = TextMotion.Animated,
                 )
             }
@@ -528,11 +555,11 @@ fun KaraokeLyrics(
             }
         }
 
-        val lyricsFocusState = remember(synced, accompanimentToMainMap, quietIntervals) {
+        val lyricsFocusState = remember(synced, timelineIndex, quietIntervals) {
             derivedStateOf {
                 val time = focusPosition
-                val activeIndices = activeMainLyricLineIndices(lines, time, accompanimentToMainMap)
-                val first = activeIndices.firstOrNull() ?: upcomingMainLyricLineIndex(lines, time)
+                val activeIndices = timelineIndex.activeMainIndices(time)
+                val first = activeIndices.firstOrNull() ?: timelineIndex.upcomingMainIndex(time)
                 LyricFocusState(first, activeIndices, lyricQuietIntervalAt(quietIntervals, time))
             }
         }
@@ -550,6 +577,7 @@ fun KaraokeLyrics(
                 .nestedScroll(nestedScrollConnection),
         ) {
             val density = LocalDensity.current
+            val lyricViewportWidthDp = maxWidth
             val flingBehavior = remember(density) { LyricFlingBehavior(with(density) { 5.dp.toPx() }) }
             val keepAliveZone = (maxHeight * 0.30f).coerceAtLeast(160.dp)
             val keepAliveZonePx = with(density) { keepAliveZone.roundToPx() }
@@ -953,6 +981,7 @@ fun KaraokeLyrics(
                                             precalculatedLayouts = precalculatedLayouts,
                                             textMeasurer = textMeasurer,
                                             horizontalPadding = 4.dp,
+                                            availableWidthDp = lyricViewportWidthDp,
                                         )
                                     }
                                 }
@@ -1215,10 +1244,16 @@ private fun PlayerLyricsLineItem(
                 scaleY = s
                 transformOrigin = TransformOrigin(if (isRightAligned) 1f else 0f, 1f)
                 this.blendMode = blendMode
-                // 纯净离屏 Alpha 表达远近明暗：在外层单一 BlendMode.Plus 下与 RGB 衰减数学等价且杜绝深灰闪帧
-                compositingStrategy = CompositingStrategy.Offscreen
-                alpha = brightnessState.value.coerceIn(0.08f, 1f)
-                renderEffect = cachedLyricBlurEffect(blurState.value)
+                val resolvedAlpha = brightnessState.value.coerceIn(0.08f, 1f)
+                val resolvedBlur = blurState.value
+                // 聚焦高亮行（alpha=1, blur=0, SrcOver）直出 Auto 省去大尺寸离屏 FBO，其余行保持 Offscreen 防深灰闪帧
+                compositingStrategy = if (blendMode != BlendMode.SrcOver || resolvedAlpha < 0.999f || resolvedBlur >= 0.01f) {
+                    CompositingStrategy.Offscreen
+                } else {
+                    CompositingStrategy.Auto
+                }
+                alpha = resolvedAlpha
+                renderEffect = cachedLyricBlurEffect(resolvedBlur)
             }
             .clip(LyricRowShape)
             .then(
@@ -1271,33 +1306,153 @@ private fun Long.toSafeInt(): Int =
     coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
 
 // -----------------------------------------------------------------------------
-// 歌词时间轴算法（internal 导出供单元测试直接验证）
+// 歌词时间轴算法（O(N) 预建索引 + O(log N) 二分查询 + O(1) 和声反查）
 // -----------------------------------------------------------------------------
 
+internal class LyricTimelineIndex(private val lines: List<ISyncedLine>) {
+    val accompanimentToMainMap: Map<Int, Int> = lyricAccompanimentOwners(lines)
+    private val ownerToAccompaniments: Map<Int, IntArray>
+    private val leftIndices: IntArray
+    private val leftStarts: IntArray
+    private val rightIndices: IntArray
+    private val rightStarts: IntArray
+    private val allMainIndices: IntArray
+    private val allMainStarts: IntArray
+
+    init {
+        val leftIdxList = ArrayList<Int>(lines.size)
+        val rightIdxList = ArrayList<Int>(lines.size / 4 + 1)
+        val allIdxList = ArrayList<Int>(lines.size)
+        for (i in lines.indices) {
+            val line = lines[i]
+            if (line is KaraokeLine.AccompanimentKaraokeLine) continue
+            allIdxList.add(i)
+            if ((line as? KaraokeLine)?.alignment == KaraokeAlignment.End) {
+                rightIdxList.add(i)
+            } else {
+                leftIdxList.add(i)
+            }
+        }
+        leftIndices = IntArray(leftIdxList.size) { leftIdxList[it] }
+        leftStarts = IntArray(leftIdxList.size) { lines[leftIdxList[it]].start }
+        rightIndices = IntArray(rightIdxList.size) { rightIdxList[it] }
+        rightStarts = IntArray(rightIdxList.size) { lines[rightIdxList[it]].start }
+        allMainIndices = IntArray(allIdxList.size) { allIdxList[it] }
+        allMainStarts = IntArray(allIdxList.size) { lines[allIdxList[it]].start }
+
+        val grouped = HashMap<Int, MutableList<Int>>()
+        for ((accIdx, owner) in accompanimentToMainMap) {
+            grouped.getOrPut(owner) { ArrayList(2) }.add(accIdx)
+        }
+        ownerToAccompaniments = grouped.mapValues { (_, list) -> IntArray(list.size) { list[it] } }
+    }
+
+    private fun latestAtOrBefore(indices: IntArray, starts: IntArray, positionMs: Int): Int {
+        if (starts.isEmpty() || positionMs < starts[0]) return -1
+        var lo = 0
+        var hi = starts.lastIndex
+        var ans = -1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            if (starts[mid] <= positionMs) {
+                ans = mid
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
+        }
+        return if (ans >= 0) indices[ans] else -1
+    }
+
+    fun latestMainIndices(positionMs: Int): List<Int> {
+        val left = latestAtOrBefore(leftIndices, leftStarts, positionMs)
+        val right = latestAtOrBefore(rightIndices, rightStarts, positionMs)
+        return when {
+            left < 0 && right < 0 -> emptyList()
+            left < 0 -> listOf(right)
+            right < 0 -> listOf(left)
+            left <= right -> listOf(left, right)
+            else -> listOf(right, left)
+        }
+    }
+
+    fun activeMainIndices(positionMs: Int): List<Int> {
+        val latest = latestMainIndices(positionMs)
+        if (latest.isEmpty()) return emptyList()
+        return latest.filter { index ->
+            if (positionMs < lines[index].effectiveMainEnd()) return@filter true
+            val accs = ownerToAccompaniments[index] ?: return@filter false
+            for (accIdx in accs) {
+                val acc = lines[accIdx]
+                if (positionMs >= acc.start && positionMs < acc.end) return@filter true
+            }
+            false
+        }
+    }
+
+    fun upcomingMainIndex(positionMs: Int): Int {
+        if (allMainStarts.isEmpty()) return 0
+        var lo = 0
+        var hi = allMainStarts.lastIndex
+        var ans = -1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            if (allMainStarts[mid] > positionMs) {
+                ans = mid
+                hi = mid - 1
+            } else {
+                lo = mid + 1
+            }
+        }
+        return if (ans >= 0) allMainIndices[ans] else allMainIndices.last()
+    }
+
+    fun focusLineIndex(positionMs: Int): Int =
+        activeMainIndices(positionMs).firstOrNull() ?: upcomingMainIndex(positionMs)
+}
+
+/** O(N) 双趟前向/后向扫描建立和声归属（替代旧 O(N × A) 重复扫描）。 */
 internal fun lyricAccompanimentOwners(lines: List<ISyncedLine>): Map<Int, Int> {
-    val mainIndices = lines.indices.filter { lines[it] !is KaraokeLine.AccompanimentKaraokeLine }
-    return buildMap {
-        lines.forEachIndexed { index, line ->
-            if (line !is KaraokeLine.AccompanimentKaraokeLine) return@forEachIndexed
-            val before = mainIndices.lastOrNull { it < index }
-            val after = mainIndices.firstOrNull { it > index }
+    if (lines.isEmpty()) return emptyMap()
+    val n = lines.size
+    val prevMain = IntArray(n) { -1 }
+    var lastMain = -1
+    for (i in 0 until n) {
+        if (lines[i] !is KaraokeLine.AccompanimentKaraokeLine) {
+            lastMain = i
+        } else {
+            prevMain[i] = lastMain
+        }
+    }
+    var nextMain = -1
+    val result = HashMap<Int, Int>()
+    for (i in n - 1 downTo 0) {
+        val line = lines[i]
+        if (line !is KaraokeLine.AccompanimentKaraokeLine) {
+            nextMain = i
+        } else {
+            val before = prevMain[i]
+            val after = nextMain
             val owner = when {
-                before == null -> after
-                after == null -> before
+                before < 0 -> after
+                after < 0 -> before
                 (line.start - lines[before].start).absoluteValue <=
                     (lines[after].start - line.start).absoluteValue -> before
                 else -> after
             }
-            if (owner != null) put(index, owner)
+            if (owner >= 0) result[i] = owner
         }
     }
+    return result
 }
 
 internal fun latestMainLyricLineIndices(lines: List<ISyncedLine>, positionMs: Int): List<Int> {
     var leftIndex = -1
     var rightIndex = -1
-    lines.forEachIndexed { index, line ->
-        if (line.start <= positionMs && line !is KaraokeLine.AccompanimentKaraokeLine) {
+    for (index in lines.indices) {
+        val line = lines[index]
+        if (line.start > positionMs) break
+        if (line !is KaraokeLine.AccompanimentKaraokeLine) {
             if ((line as? KaraokeLine)?.alignment == KaraokeAlignment.End) {
                 rightIndex = index
             } else {
@@ -1305,7 +1460,13 @@ internal fun latestMainLyricLineIndices(lines: List<ISyncedLine>, positionMs: In
             }
         }
     }
-    return listOf(leftIndex, rightIndex).filter { it >= 0 }.sorted()
+    return when {
+        leftIndex < 0 && rightIndex < 0 -> emptyList()
+        leftIndex < 0 -> listOf(rightIndex)
+        rightIndex < 0 -> listOf(leftIndex)
+        leftIndex <= rightIndex -> listOf(leftIndex, rightIndex)
+        else -> listOf(rightIndex, leftIndex)
+    }
 }
 
 internal fun activeMainLyricLineIndices(
@@ -1320,12 +1481,26 @@ internal fun activeMainLyricLineIndices(
 }
 
 internal fun upcomingMainLyricLineIndex(lines: List<ISyncedLine>, positionMs: Int): Int {
-    val nextIndex = lines.indexOfFirst {
-        it !is KaraokeLine.AccompanimentKaraokeLine && it.start > positionMs
+    if (lines.isEmpty()) return 0
+    var lo = 0
+    var hi = lines.lastIndex
+    var firstAfter = lines.size
+    while (lo <= hi) {
+        val mid = (lo + hi) ushr 1
+        if (lines[mid].start > positionMs) {
+            firstAfter = mid
+            hi = mid - 1
+        } else {
+            lo = mid + 1
+        }
     }
-    return if (nextIndex >= 0) nextIndex else lines.indexOfLast {
-        it !is KaraokeLine.AccompanimentKaraokeLine
-    }.coerceAtLeast(0)
+    for (i in firstAfter until lines.size) {
+        if (lines[i] !is KaraokeLine.AccompanimentKaraokeLine) return i
+    }
+    for (i in lines.lastIndex downTo 0) {
+        if (lines[i] !is KaraokeLine.AccompanimentKaraokeLine) return i
+    }
+    return 0
 }
 
 internal fun lyricFocusLineIndex(

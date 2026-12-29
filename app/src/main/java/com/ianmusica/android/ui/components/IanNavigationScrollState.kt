@@ -40,6 +40,7 @@ import io.github.neoruaa.glasmio.ui.NavigationBarSurfaceHeight as GlasmioNavigat
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
@@ -186,14 +187,27 @@ class IanNavigationScrollState internal constructor(initialCompact: Boolean) {
     var compactTarget by mutableStateOf(initialCompact)
         private set
 
-    internal var compactAnimation: State<Float> = mutableFloatStateOf(if (initialCompact) 1f else 0f)
-    val compactProgress: State<Float> = object : State<Float> {
-        override val value: Float get() = compactAnimation.value
+    private val compactAnim = Animatable(if (initialCompact) 1f else 0f)
+    val compactProgress: State<Float> = compactAnim.asState()
+
+    private val scrollHintAnim = Animatable(0f)
+    val scrollHintProgress: State<Float> = scrollHintAnim.asState()
+
+    internal suspend fun animateCompactTo(compact: Boolean) {
+        compactAnim.animateTo(
+            targetValue = if (compact) 1f else 0f,
+            animationSpec = nativeNavigationSpring(response = .3f),
+        )
     }
 
-    internal var scrollHintAnimation: State<Float> = mutableFloatStateOf(0f)
-    val scrollHintProgress: State<Float> = object : State<Float> {
-        override val value: Float get() = scrollHintAnimation.value
+    internal suspend fun animateScrollHintTo(progressValue: Float, tracking: Boolean) {
+        val interior = progressValue > 0f && progressValue < 1f
+        scrollHintAnim.animateTo(
+            targetValue = if (interior) progressValue else 0f,
+            animationSpec = nativeNavigationSpring(
+                response = if (!interior) .3f else if (tracking) .1f else .5f,
+            ),
+        )
     }
 
     internal var progress by mutableFloatStateOf(if (initialCompact) 1f else 0f)
@@ -374,19 +388,22 @@ fun rememberIanNavigationScrollState(
             }
         }
     }
-    state.compactAnimation = animateFloatAsState(
-        targetValue = if (state.compactTarget) 1f else 0f,
-        animationSpec = nativeNavigationSpring(response = .3f),
-        label = "IanNavigationCompact",
-    )
-    val interior = state.progress > 0f && state.progress < 1f
-    state.scrollHintAnimation = animateFloatAsState(
-        targetValue = if (interior) state.progress else 0f,
-        animationSpec = nativeNavigationSpring(
-            response = if (!interior) .3f else if (state.isTracking) .1f else .5f,
-        ),
-        label = "IanNavigationScrollHint",
-    )
+    // 严格在协程中监听 compactTarget / progress / isTracking 并驱动 Animatable：
+    // 彻底杜绝 MainScreen 根节点在手指每滑 1px 时全量重组！
+    LaunchedEffect(state) {
+        snapshotFlow { state.compactTarget }
+            .distinctUntilChanged()
+            .collectLatest { compact ->
+                state.animateCompactTo(compact)
+            }
+    }
+    LaunchedEffect(state) {
+        snapshotFlow { state.progress to state.isTracking }
+            .distinctUntilChanged()
+            .collectLatest { (progressValue, tracking) ->
+                state.animateScrollHintTo(progressValue, tracking)
+            }
+    }
     return state
 }
 
@@ -510,6 +527,25 @@ fun rememberMiniPlayerChromeMotion(
     val motion = remember { MiniPlayerChromeMotion(compact) }
     LaunchedEffect(compact, playerOpen, centerTravel) {
         motion.update(compact, playerOpen, centerTravel)
+    }
+    return motion
+}
+
+/** 延迟在 snapshotFlow 监听压缩态，避免 `navigationScroll.compactTarget` 翻转时触发整棵 MainScreen 根重组。 */
+@Composable
+fun rememberMiniPlayerChromeMotion(
+    compactProvider: () -> Boolean,
+    playerOpen: Boolean,
+    centerTravel: Dp = IanMiniPlayerInlineVerticalTravel,
+): MiniPlayerChromeMotion {
+    val motion = remember { MiniPlayerChromeMotion(compact = false) }
+    val latestCompactProvider = androidx.compose.runtime.rememberUpdatedState(compactProvider)
+    LaunchedEffect(motion, playerOpen, centerTravel) {
+        snapshotFlow { latestCompactProvider.value() }
+            .distinctUntilChanged()
+            .collectLatest { compact ->
+                motion.update(compact, playerOpen, centerTravel)
+            }
     }
     return motion
 }

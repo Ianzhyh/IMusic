@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -66,6 +67,8 @@ import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.icons.SfSymbol
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+
+private val SongArtworkShape = ContinuousRoundedRectangle(6.dp)
 
 /**
  * 统一歌曲列表行（对照 MeiloX `DetailTrackRow` / `HomeSongListRow`）：
@@ -120,7 +123,10 @@ fun SongListItem(
     val playNextDropletColor = colors.accent
 
     val artworkSize = 48.dp
-    val artworkShape = remember { ContinuousRoundedRectangle(6.dp) }
+    val artworkShape = SongArtworkShape
+    val swipeActive by remember(canSwipe) {
+        derivedStateOf { canSwipe && abs(swipeDragAnim.value) > 0.5f }
+    }
     val rowInteractionSource = remember { MutableInteractionSource() }
     val rowPressed by rowInteractionSource.collectIsPressedAsState()
     val pressScaleState = animateFloatAsState(
@@ -272,7 +278,8 @@ fun SongListItem(
                     }
                 },
         ) {
-            if (canSwipe) {
+            // 仅在实际水平滑动期间挂载双侧液滴图标子树，常规纵向滚屏零额外布局/绘制节点开销
+            if (swipeActive) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterStart)

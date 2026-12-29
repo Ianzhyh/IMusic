@@ -14,7 +14,13 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalViewConfiguration
+import kotlin.math.abs
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -28,9 +34,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import io.github.neoruaa.glasmio.scaffold.LocalGlasmioSidebarInsets
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -208,51 +216,73 @@ fun Modifier.iosSwipeBack(
 ): Modifier = composed {
     if (!enabled) return@composed this
     val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val sidebarInsets = LocalGlasmioSidebarInsets.current
+    val viewConfig = LocalViewConfiguration.current
     val edgePx = with(density) { edgeWidth.toPx() }
     val thresholdPx = with(density) { triggerThreshold.toPx() }
     val offsetX = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
+    val currentOnBack by rememberUpdatedState(onBack)
 
     this
-        .pointerInput(enabled, edgePx, thresholdPx) {
-            var activeEdgeDrag = false
+        .pointerInput(enabled, edgePx, thresholdPx, sidebarInsets, layoutDirection) {
             val velocityTracker = VelocityTracker()
-            detectHorizontalDragGestures(
-                onDragStart = { startOffset ->
-                    activeEdgeDrag = startOffset.x <= edgePx
-                    velocityTracker.resetTracking()
-                },
-                onDragCancel = {
-                    if (activeEdgeDrag) {
-                        activeEdgeDrag = false
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                // 分栏侧边栏展开时，有效内容区左缘右移 sidebarLeftPx；从内容区左缘起手同样触发平滑返回
+                val sidebarLeftPx = sidebarInsets.getLeft(this, layoutDirection).toFloat()
+                if (down.position.x < sidebarLeftPx || down.position.x > sidebarLeftPx + edgePx) {
+                    return@awaitEachGesture
+                }
+                velocityTracker.resetTracking()
+                var locked = false
+                var totalX = 0f
+                var totalY = 0f
+                var popped = false
+                try {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            if (locked) {
+                                val velocityX = velocityTracker.calculateVelocity().x
+                                val shouldPop = offsetX.value >= thresholdPx ||
+                                    (offsetX.value > 24f && velocityX >= 750f)
+                                if (shouldPop) {
+                                    popped = true
+                                    // 保持当前拖拽位置直接交由页面 Pop 动画继续向右滑出，绝不反向回弹 0f 造成闪跳
+                                    currentOnBack()
+                                }
+                            }
+                            break
+                        }
+                        val delta = change.positionChange()
+                        totalX += delta.x
+                        totalY += delta.y
+                        if (!locked) {
+                            val absX = abs(totalX)
+                            val absY = abs(totalY)
+                            if (absY > viewConfig.touchSlop && absY > absX) return@awaitEachGesture
+                            if (totalX > viewConfig.touchSlop && absX > absY * 1.15f) {
+                                locked = true
+                            }
+                        }
+                        if (locked) {
+                            change.consume()
+                            velocityTracker.addPointerInputChange(change)
+                            val next = (offsetX.value + delta.x).coerceAtLeast(0f)
+                            scope.launch { offsetX.snapTo(next) }
+                        }
+                    }
+                } finally {
+                    if (!popped && (locked || offsetX.value > 0f)) {
                         scope.launch {
                             offsetX.animateTo(0f, SpringPresets.liquidDroplet())
                         }
                     }
-                },
-                onDragEnd = {
-                    if (activeEdgeDrag) {
-                        activeEdgeDrag = false
-                        val velocityX = velocityTracker.calculateVelocity().x
-                        val shouldPop = offsetX.value >= thresholdPx || (offsetX.value > 24f && velocityX >= 750f)
-                        if (shouldPop) {
-                            // 保持当前拖拽位置直接交由页面 Pop 动画继续向右滑出，绝不反向回弹 0f 造成闪跳
-                            onBack()
-                        } else {
-                            scope.launch {
-                                offsetX.animateTo(0f, SpringPresets.liquidDroplet())
-                            }
-                        }
-                    }
-                },
-                onHorizontalDrag = { change, dragAmount ->
-                    if (activeEdgeDrag) {
-                        velocityTracker.addPointerInputChange(change)
-                        val next = (offsetX.value + dragAmount).coerceAtLeast(0f)
-                        scope.launch { offsetX.snapTo(next) }
-                    }
-                },
-            )
+                }
+            }
         }
         .graphicsLayer {
             val dx = offsetX.value

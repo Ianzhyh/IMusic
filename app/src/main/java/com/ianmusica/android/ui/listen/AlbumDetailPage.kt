@@ -41,6 +41,8 @@ fun AlbumDetailPage(
     isSaved: Boolean = false,
     /** 云端收藏 / 取消收藏专辑回调（参数为数字 albumId 与目标收藏状态）。 */
     onToggleSaveAlbum: ((Long, Boolean) -> Unit)? = null,
+    /** 初始封面 URL（由列表卡片带入，加载阶段立即渲染真实封面与背景取色）。 */
+    initialCoverUrl: String = "",
     /** 联动外观「全幅沉浸封面」设置。 */
     fullBleedImmersive: Boolean = false,
     /** 打开专辑评论（参数为数字 albumId 字符串与专辑标题）。 */
@@ -56,95 +58,75 @@ fun AlbumDetailPage(
     val retryFailedText = stringResource(R.string.album_load_failed)
     val albumLabel = stringResource(R.string.album_label)
 
-    when (val s = state) {
-        is AlbumUiState.Loading -> PlaylistDetailTemplate(
-            title = albumName,
-            subtitle = albumLabel,
-            coverUrl = null,
-            songs = emptyList(),
-            isLoading = true,
-            onBack = onBack,
-            onPlayAll = {},
-            onShuffleAll = {},
-            onAddAllToPlaylist = {},
-            onSongClick = {},
-            onAddToPlaylist = {},
-            contentPadding = PaddingValues(bottom = bottomPadding),
-            modifier = modifier,
-        )
-
-        is AlbumUiState.Error -> PlaylistDetailTemplate(
-            title = albumName,
-            subtitle = albumLabel,
-            coverUrl = null,
-            songs = emptyList(),
-            isLoading = false,
-            errorMessage = s.message.ifEmpty { retryFailedText },
-            onRetry = { viewModel.loadAlbum(albummid) },
-            onBack = onBack,
-            onPlayAll = {},
-            onShuffleAll = {},
-            onAddAllToPlaylist = {},
-            onSongClick = {},
-            onAddToPlaylist = {},
-            contentPadding = PaddingValues(bottom = bottomPadding),
-            modifier = modifier,
-        )
-
-        is AlbumUiState.Success -> {
-            val detail = s.detail
-            val subtitle = buildString {
-                append(detail.artist.ifEmpty { albumLabel })
-                if (detail.date.isNotEmpty()) append(" · ").append(detail.date)
-                if (detail.company.isNotEmpty()) append(" · ").append(detail.company)
-            }
-            val toggleSaveCallback = if (canSaveAlbumToCloud(detail.numericAlbumId, onToggleSaveAlbum != null)) {
-                { onToggleSaveAlbum?.invoke(detail.numericAlbumId, !isSaved) ?: Unit }
-            } else null
-            PlaylistDetailTemplate(
-                title = detail.name.ifEmpty { albumName },
-                subtitle = subtitle,
-                coverUrl = detail.coverUrl,
-                songs = detail.songs,
-                isLoading = false,
-                onBack = onBack,
-                onPlayAll = { onPlayAll(detail.songs, 0) },
-                onShuffleAll = { onShuffleAll(detail.songs.shuffled()) },
-                onAddAllToPlaylist = { onAddAllToPlaylist(detail.songs) },
-                isSaved = isSaved,
-                onToggleSavePlaylist = toggleSaveCallback,
-                onSongClick = onSongClick,
-                onAddToPlaylist = onAddToPlaylist,
-                shareUrl = com.ianmusica.android.utils.ShareLinkParser.buildAlbumShareUrl(albummid),
-                deepLinkUrl = com.ianmusica.android.utils.ShareLinkParser.buildAlbumDeepLink(albummid),
-                onArtistClick = { song ->
-                    if (onOpenSongArtists != null) {
-                        onOpenSongArtists(song)
-                    } else {
-                        val artistId = song.artistId.ifEmpty { detail.artistId }
-                        if (artistId.isNotEmpty()) {
-                            onOpenArtist(artistId, song.artist.ifEmpty { detail.artist })
-                        }
-                    }
-                },
-                coverOverlay = if (albumDynamicCover != null && !albumDynamicCoverFailed) {
-                    {
-                        DynamicCoverVideoLayer(
-                            cover = albumDynamicCover,
-                            isPlaying = true,
-                            isVisible = true,
-                            onPlaybackFailed = { albumDynamicCoverFailed = true },
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
-                } else null,
-                fullBleedImmersive = fullBleedImmersive,
-                onOpenComments = if (onOpenComments != null && detail.numericAlbumId > 0L) {
-                    { onOpenComments(detail.numericAlbumId.toString(), detail.name.ifEmpty { albumName }) }
-                } else null,
-                contentPadding = PaddingValues(bottom = bottomPadding),
-                modifier = modifier,
-            )
+    val successDetail = (state as? AlbumUiState.Success)?.detail
+    val isLoading = state is AlbumUiState.Loading
+    val errorMessage = (state as? AlbumUiState.Error)?.message?.ifEmpty { retryFailedText }
+    val resolvedTitle = successDetail?.name?.ifEmpty { albumName } ?: albumName
+    val resolvedSubtitle = if (successDetail != null) {
+        buildString {
+            append(successDetail.artist.ifEmpty { albumLabel })
+            if (successDetail.date.isNotEmpty()) append(" · ").append(successDetail.date)
+            if (successDetail.company.isNotEmpty()) append(" · ").append(successDetail.company)
         }
+    } else {
+        albumLabel
     }
+    val resolvedCoverUrl = successDetail?.coverUrl?.takeIf { it.isNotBlank() }
+        ?: initialCoverUrl.takeIf { it.isNotBlank() }
+    val resolvedSongs = successDetail?.songs ?: emptyList()
+    val toggleSaveCallback = if (
+        successDetail != null &&
+        canSaveAlbumToCloud(successDetail.numericAlbumId, onToggleSaveAlbum != null)
+    ) {
+        { onToggleSaveAlbum?.invoke(successDetail.numericAlbumId, !isSaved) ?: Unit }
+    } else null
+
+    PlaylistDetailTemplate(
+        title = resolvedTitle,
+        subtitle = resolvedSubtitle,
+        coverUrl = resolvedCoverUrl,
+        songs = resolvedSongs,
+        isLoading = isLoading,
+        errorMessage = errorMessage,
+        onRetry = if (errorMessage != null) ({ viewModel.loadAlbum(albummid) }) else null,
+        onBack = onBack,
+        onPlayAll = { if (resolvedSongs.isNotEmpty()) onPlayAll(resolvedSongs, 0) },
+        onShuffleAll = { if (resolvedSongs.isNotEmpty()) onShuffleAll(resolvedSongs.shuffled()) },
+        onAddAllToPlaylist = { if (resolvedSongs.isNotEmpty()) onAddAllToPlaylist(resolvedSongs) },
+        isSaved = isSaved,
+        onToggleSavePlaylist = toggleSaveCallback,
+        onSongClick = onSongClick,
+        onAddToPlaylist = onAddToPlaylist,
+        shareUrl = com.ianmusica.android.utils.ShareLinkParser.buildAlbumShareUrl(albummid),
+        deepLinkUrl = com.ianmusica.android.utils.ShareLinkParser.buildAlbumDeepLink(albummid),
+        onArtistClick = if (successDetail != null) {
+            { song ->
+                if (onOpenSongArtists != null) {
+                    onOpenSongArtists(song)
+                } else {
+                    val artistId = song.artistId.ifEmpty { successDetail.artistId }
+                    if (artistId.isNotEmpty()) {
+                        onOpenArtist(artistId, song.artist.ifEmpty { successDetail.artist })
+                    }
+                }
+            }
+        } else null,
+        coverOverlay = if (successDetail != null && albumDynamicCover != null && !albumDynamicCoverFailed) {
+            {
+                DynamicCoverVideoLayer(
+                    cover = albumDynamicCover,
+                    isPlaying = true,
+                    isVisible = true,
+                    onPlaybackFailed = { albumDynamicCoverFailed = true },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        } else null,
+        fullBleedImmersive = fullBleedImmersive,
+        onOpenComments = if (onOpenComments != null && (successDetail?.numericAlbumId ?: 0L) > 0L) {
+            { onOpenComments(successDetail!!.numericAlbumId.toString(), resolvedTitle) }
+        } else null,
+        contentPadding = PaddingValues(bottom = bottomPadding),
+        modifier = modifier,
+    )
 }

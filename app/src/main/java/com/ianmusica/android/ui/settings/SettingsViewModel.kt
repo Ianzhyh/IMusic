@@ -8,6 +8,7 @@ import coil.imageLoader
 import com.ianmusica.android.data.AppPreferences
 import com.ianmusica.android.network.DynamicCoverProtocol
 import com.ianmusica.android.playback.SongDownloadManager
+import com.ianmusica.android.ui.lyrics.FullscreenShaderStyle
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -15,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -98,6 +100,9 @@ class SettingsViewModel @Inject constructor(
     val audioQuality: StateFlow<String> = appPreferences.audioQualityFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.ianmusica.android.domain.AudioQuality.PREF_AUTO)
 
+    val downloadQuality: StateFlow<String> = appPreferences.downloadQualityFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.ianmusica.android.data.AppPreferences.DOWNLOAD_QUALITY_ASK)
+
     
     val showTranslation: StateFlow<Boolean> = appPreferences.showTranslationFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
@@ -132,9 +137,15 @@ class SettingsViewModel @Inject constructor(
     val lyricSettings: StateFlow<com.ianmusica.android.domain.LyricSettings> =
         appPreferences.lyricSettingsStateFlow
 
-    /** 播放器背景样式（流光网格 / 流体光晕 / 封面虚化 / 极光丝带 / 经典深邃）。 */
+    /** 常规播放器背景样式（默认经典流光网格，与全屏歌词背景完全独立）。 */
     val playerBackgroundStyle: StateFlow<com.ianmusica.android.domain.PlayerBackgroundStyle> =
         appPreferences.playerBackgroundStyleStateFlow
+
+    /** 全屏/横屏歌词舞台独立着色器风格（默认 AMLL OkLab 丝绸，与常规播放页完全独立）。 */
+    val fullscreenShaderStyle: StateFlow<FullscreenShaderStyle> =
+        appPreferences.fullscreenShaderStyleFlow
+            .map { FullscreenShaderStyle.fromKey(it) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), FullscreenShaderStyle.AMLL_ISOLATION)
 
     /** 动态歌曲封面总开关（独立于背景样式，默认开启）。 */
     val dynamicCoverEnabled: StateFlow<Boolean> =
@@ -184,7 +195,15 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun savePlayerBackgroundStyle(style: com.ianmusica.android.domain.PlayerBackgroundStyle) {
-        viewModelScope.launch { appPreferences.savePlayerBackgroundStyle(style) }
+        viewModelScope.launch {
+            appPreferences.savePlayerBackgroundStyle(style)
+        }
+    }
+
+    fun saveFullscreenShaderStyle(style: FullscreenShaderStyle) {
+        viewModelScope.launch {
+            appPreferences.saveFullscreenShaderStyle(style.key)
+        }
     }
 
     fun saveDynamicCoverEnabled(enabled: Boolean) {
@@ -431,6 +450,12 @@ class SettingsViewModel @Inject constructor(
     fun saveAudioQuality(qualityId: String) {
         viewModelScope.launch {
             appPreferences.saveAudioQuality(qualityId)
+        }
+    }
+
+    fun saveDownloadQuality(qualityId: String) {
+        viewModelScope.launch {
+            appPreferences.saveDownloadQuality(qualityId)
         }
     }
 

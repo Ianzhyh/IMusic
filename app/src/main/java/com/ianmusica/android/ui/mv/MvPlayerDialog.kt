@@ -127,12 +127,16 @@ fun MvPlayerDialog(
         val configuration = LocalConfiguration.current
         val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+        // 记录是否由用户主动点击旋转进入横屏：平板天然横屏时点返回/关闭直接退出弹层，绝不强制锁竖屏或死循环
+        var userForcedLandscape by remember { mutableStateOf(false) }
 
         val enterLandscape = {
+            userForcedLandscape = true
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         }
         val exitLandscape = {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            userForcedLandscape = false
+            activity?.requestedOrientation = originalOrientation
         }
 
         // 退出 MV 弹层时始终恢复宿主 Activity 原本的屏幕方向
@@ -177,7 +181,7 @@ fun MvPlayerDialog(
         }
 
         BackHandler {
-            if (isLandscape) {
+            if (userForcedLandscape && isLandscape) {
                 exitLandscape()
             } else {
                 onDismiss()
@@ -557,10 +561,11 @@ fun MvPlayerDialog(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
+                            val canExitForcedLandscape = userForcedLandscape && isLandscape
                             GlassSurface(
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    if (isLandscape) exitLandscape() else onDismiss()
+                                    if (canExitForcedLandscape) exitLandscape() else onDismiss()
                                 },
                                 emphasis = GlassEmphasis.Regular,
                                 style = GlassSurfaceStyle.Navigation,
@@ -571,8 +576,8 @@ fun MvPlayerDialog(
                             ) {
                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                     SfIcon(
-                                        systemName = if (isLandscape) "chevron.left" else "xmark",
-                                        contentDescription = if (isLandscape) exitFullscreenDesc else closeDesc,
+                                        systemName = if (canExitForcedLandscape) "chevron.left" else "xmark",
+                                        contentDescription = if (canExitForcedLandscape) exitFullscreenDesc else closeDesc,
                                         tint = Color.White,
                                         size = 16.dp,
                                     )
@@ -772,7 +777,7 @@ fun MvPlayerDialog(
                                 Spacer(Modifier.weight(1f))
                             }
 
-                            if (isLandscape) {
+                            if (userForcedLandscape && isLandscape) {
                                 Spacer(Modifier.size(12.dp))
                                 GlassSurface(
                                     onClick = {

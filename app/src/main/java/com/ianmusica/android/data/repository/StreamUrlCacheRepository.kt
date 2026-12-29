@@ -289,6 +289,61 @@ class StreamUrlCacheRepository @Inject constructor(
         return url
     }
 
+    data class ResolvedDownloadStream(
+        val url: String,
+        val actualQuality: AudioQuality,
+        val fellBack: Boolean,
+    )
+
+    /**
+     * 离线下载专用取流入口：
+     * - 支持指定目标音质 [preferredQuality]（未指定时复用常规播放音质偏好）；
+     * - 指定目标音质时采用 `strictTarget = false`，优先尝试目标档并在曲目/账号不支持时自动回退至不高于目标的最高可用档；
+     * - 全程不写入 `_currentActualQuality`，绝不污染当前正在播放歌曲的音质铭牌。
+     */
+    suspend fun resolveForDownload(
+        songmid: String,
+        mediaMid: String? = null,
+        preferredQuality: AudioQuality? = null,
+    ): ResolvedDownloadStream? {
+        if (songmid.isBlank()) return null
+        val normalizedMediaMid = mediaMid?.takeIf { it.isNotBlank() }
+        if (preferredQuality != null) {
+            val resolved = streamProtocol.getStreamUrl(
+                songmid = songmid,
+                mediaMid = normalizedMediaMid,
+                maxQualityOverride = preferredQuality,
+                strictTarget = false,
+            )
+            val url = resolved.url ?: return null
+            val accepted = resolved.source != StreamSource.NONE && !resolved.trialRejected &&
+                (resolved.source == StreamSource.OFFICIAL ||
+                    AudioStreamCandidate.acceptsCandidate(url, requireOfficialHost = true).accepted)
+            if (!accepted) return null
+            val actual = AudioQuality.fromStreamUrl(url) ?: resolved.quality
+            return ResolvedDownloadStream(
+                url = url,
+                actualQuality = actual,
+                fellBack = actual != preferredQuality,
+            )
+        }
+        val url = resolveInternal(
+            songmid = songmid,
+            mediaMid = normalizedMediaMid,
+            maxQualityOverride = null,
+            bypassCache = false,
+            updateCurrentQuality = false,
+        ) ?: return null
+        val actual = AudioQuality.fromStreamUrl(url)
+            ?: getActualQuality(songmid)
+            ?: AudioQuality.fromPrefKey(prefs.audioQualityStateFlow.value)
+        return ResolvedDownloadStream(
+            url = url,
+            actualQuality = actual,
+            fellBack = false,
+        )
+    }
+
 
     private fun memoryKey(songmid: String, effectiveMediaMid: String, cacheQualityKey: String): String =
         "$songmid|$effectiveMediaMid|$cacheQualityKey"

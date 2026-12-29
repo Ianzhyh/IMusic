@@ -188,6 +188,18 @@ internal fun PlayerTransitionGlassShell(
  * - 命中裁剪走轻量原生 `RoundRect`，杜绝过渡中隐藏区域误吞页面点击；
  * - 绘制裁剪复用单个 `Path` 实例执行 G2 `ContinuousRoundedRectangle`，与 [PlayerTransitionGlassShell] 亚像素齐平。
  */
+/** 复用形变容器的裁剪 Shape，避免 120Hz 过渡帧在 graphicsLayer 中每帧分配匿名 Shape 对象。 */
+private class MutableMorphRoundRectShape : Shape {
+    var bounds: Rect = Rect.Zero
+    var radius: Float = 0f
+
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density,
+    ): Outline = Outline.Rounded(RoundRect(bounds, CornerRadius(radius)))
+}
+
 @Composable
 internal fun Modifier.clipPlayerMorphContainer(
     activeProvider: () -> Boolean,
@@ -195,19 +207,16 @@ internal fun Modifier.clipPlayerMorphContainer(
     cornerRadiusProvider: () -> Float,
 ): Modifier {
     val outlineCache = remember { TransitionOutlineCache() }
+    val clipShape = remember { MutableMorphRoundRectShape() }
     return graphicsLayer {
         val active = activeProvider()
         clip = active
         if (active) {
             val bounds = boundsProvider()
             val radius = cornerRadiusProvider().coerceIn(0f, bounds.size.minDimension / 2f)
-            shape = object : Shape {
-                override fun createOutline(
-                    size: Size,
-                    layoutDirection: LayoutDirection,
-                    density: Density,
-                ): Outline = Outline.Rounded(RoundRect(bounds, CornerRadius(radius)))
-            }
+            clipShape.bounds = bounds
+            clipShape.radius = radius
+            shape = clipShape
         }
     }.drawWithContent {
         if (!activeProvider()) {

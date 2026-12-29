@@ -39,6 +39,9 @@ class AppPreferences @Inject constructor(
         val SEARCH_HISTORY = stringPreferencesKey("search_history")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val AUDIO_QUALITY = stringPreferencesKey("audio_quality")
+        val DOWNLOAD_QUALITY = stringPreferencesKey("download_quality")
+        const val DOWNLOAD_QUALITY_ASK = "ask"
+        const val DOWNLOAD_QUALITY_FOLLOW_PLAYBACK = "follow_playback"
         val GAPLESS_PLAYBACK = androidx.datastore.preferences.core.booleanPreferencesKey("gapless_playback")
 
         val BG_DRIFT_SPEED = androidx.datastore.preferences.core.floatPreferencesKey("bg_drift_speed")
@@ -50,6 +53,12 @@ class AppPreferences @Inject constructor(
         val AUDIO_EFFECTS = stringPreferencesKey("audio_effects")
         val LYRIC_SETTINGS = stringPreferencesKey("lyric_settings")
         val PLAYER_BACKGROUND_STYLE = stringPreferencesKey("player_background_style")
+        val FULLSCREEN_LAYOUT_MODE = stringPreferencesKey("fullscreen_layout_mode")
+        val FULLSCREEN_SHADER_STYLE = stringPreferencesKey("fullscreen_shader_style")
+        val FULLSCREEN_FONT_SCALE = androidx.datastore.preferences.core.floatPreferencesKey("fullscreen_font_scale")
+        val FULLSCREEN_DISC_COVER = androidx.datastore.preferences.core.booleanPreferencesKey("fullscreen_disc_cover")
+        val OPTICAL_LYRICS_SERIF = androidx.datastore.preferences.core.booleanPreferencesKey("optical_lyrics_serif")
+        val OPTICAL_LYRICS_COMPANION_COVER = androidx.datastore.preferences.core.booleanPreferencesKey("optical_lyrics_companion_cover")
         val DYNAMIC_COVER_ENABLED = androidx.datastore.preferences.core.booleanPreferencesKey("dynamic_cover_enabled")
         val DYNAMIC_COVER_WIFI_ONLY = androidx.datastore.preferences.core.booleanPreferencesKey("dynamic_cover_wifi_only")
         val PLAYER_FULL_BLEED_STATIC_COVER = androidx.datastore.preferences.core.booleanPreferencesKey("player_full_bleed_static_cover")
@@ -174,6 +183,20 @@ class AppPreferences @Inject constructor(
             dataStore.edit { preferences -> preferences[AUDIO_QUALITY] = quality }
         } finally {
             confirmSelectedAudioQuality(quality)
+        }
+    }
+
+    /** 歌曲下载默认音质偏好：`ask`=每次询问（默认），`follow_playback`=跟随播放音质，其余为 `AudioQuality.prefKey`。 */
+    val downloadQualityFlow: Flow<String> = safeData
+        .map { preferences -> preferences[DOWNLOAD_QUALITY] ?: DOWNLOAD_QUALITY_ASK }
+        .distinctUntilChanged()
+
+    val downloadQualityStateFlow: StateFlow<String> =
+        downloadQualityFlow.stateIn(scope, SharingStarted.Eagerly, DOWNLOAD_QUALITY_ASK)
+
+    suspend fun saveDownloadQuality(quality: String) {
+        dataStore.edit { preferences ->
+            preferences[DOWNLOAD_QUALITY] = quality
         }
     }
 
@@ -410,6 +433,72 @@ class AppPreferences @Inject constructor(
     ) {
         dataStore.edit { preferences ->
             preferences[PLAYER_BACKGROUND_STYLE] = style.key
+        }
+    }
+
+    /** 横屏/平板全屏歌词排版模式（默认景深唱片分栏 `disc_depth_split`）。 */
+    val fullscreenLayoutModeFlow: Flow<String> = safeData
+        .map { preferences -> preferences[FULLSCREEN_LAYOUT_MODE] ?: "disc_depth_split" }
+        .distinctUntilChanged()
+
+    suspend fun saveFullscreenLayoutMode(modeKey: String) {
+        dataStore.edit { preferences ->
+            preferences[FULLSCREEN_LAYOUT_MODE] = modeKey
+        }
+    }
+
+    /** 全屏/横屏歌词舞台独立着色器偏好（与普通播放页背景彻底解耦，默认 AMLL OkLab 丝绸 `amll_isolation`）。 */
+    val fullscreenShaderStyleFlow: Flow<String> = safeData
+        .map { preferences -> preferences[FULLSCREEN_SHADER_STYLE] ?: "amll_isolation" }
+        .distinctUntilChanged()
+
+    suspend fun saveFullscreenShaderStyle(shaderKey: String) {
+        dataStore.edit { preferences ->
+            preferences[FULLSCREEN_SHADER_STYLE] = shaderKey
+        }
+    }
+
+    /** 全屏/横屏歌词独立字号倍率（0.75× ~ 1.60×，默认 1.0×，不影响竖屏普通歌词字号）。 */
+    val fullscreenFontScaleFlow: Flow<Float> = safeData
+        .map { preferences -> (preferences[FULLSCREEN_FONT_SCALE] ?: 1.0f).coerceIn(0.75f, 1.60f) }
+        .distinctUntilChanged()
+
+    suspend fun saveFullscreenFontScale(scale: Float) {
+        dataStore.edit { preferences ->
+            preferences[FULLSCREEN_FONT_SCALE] = scale.coerceIn(0.75f, 1.60f)
+        }
+    }
+
+    /** 全屏分栏/极简控台封面形态：true = 旋转黑胶圆盘（默认），false = 大圆角方形封面。 */
+    val fullscreenDiscCoverFlow: Flow<Boolean> = safeData
+        .map { preferences -> preferences[FULLSCREEN_DISC_COVER] ?: true }
+        .distinctUntilChanged()
+
+    suspend fun saveFullscreenDiscCover(useDisc: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[FULLSCREEN_DISC_COVER] = useDisc
+        }
+    }
+
+    /** 重影电影单句字体风格：true = 文艺衬线体（默认更契合电影字幕质感），false = 现代无衬线。 */
+    val opticalLyricsSerifFlow: Flow<Boolean> = safeData
+        .map { preferences -> preferences[OPTICAL_LYRICS_SERIF] ?: true }
+        .distinctUntilChanged()
+
+    suspend fun saveOpticalLyricsSerif(useSerif: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[OPTICAL_LYRICS_SERIF] = useSerif
+        }
+    }
+
+    /** 光学柔焦单句伴随信息：false = 极致纯享留白（默认），true = 顶部常驻极简轻封面与歌名。 */
+    val opticalLyricsCompanionCoverFlow: Flow<Boolean> = safeData
+        .map { preferences -> preferences[OPTICAL_LYRICS_COMPANION_COVER] ?: false }
+        .distinctUntilChanged()
+
+    suspend fun saveOpticalLyricsCompanionCover(showCover: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[OPTICAL_LYRICS_COMPANION_COVER] = showCover
         }
     }
 

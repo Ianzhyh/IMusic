@@ -104,6 +104,22 @@ fun PlayerBackgroundLayer(
     )
     val elapsedState = rememberControlledBackgroundSeconds(isVisible, isPlaying, driftSpeed)
     val blurLayer = rememberGraphicsLayer()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val ambientBlurRadiusPx = with(density) { (100.dp.toPx() * 0.25f).coerceAtLeast(1f) }
+    val cachedAmbientBlur = remember(ambientBlurRadiusPx) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            RenderEffect.createBlurEffect(
+                ambientBlurRadiusPx,
+                ambientBlurRadiusPx,
+                Shader.TileMode.MIRROR,
+            ).asComposeRenderEffect()
+        } else null
+    }
+    androidx.compose.runtime.SideEffect {
+        if (blurLayer.renderEffect !== cachedAmbientBlur) {
+            blurLayer.renderEffect = cachedAmbientBlur
+        }
+    }
     val intensity = colorIntensity.coerceIn(0f, 1.35f)
 
     Box(
@@ -130,12 +146,6 @@ fun PlayerBackgroundLayer(
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && w > 1f && h > 1f) {
                     val dsW = ceil(w * 0.25f).toInt().coerceAtLeast(1)
                     val dsH = ceil(h * 0.25f).toInt().coerceAtLeast(1)
-                    val blurRadiusPx = (100.dp.toPx() * 0.25f).coerceAtLeast(1f)
-                    blurLayer.renderEffect = RenderEffect.createBlurEffect(
-                        blurRadiusPx,
-                        blurRadiusPx,
-                        Shader.TileMode.MIRROR,
-                    ).asComposeRenderEffect()
                     blurLayer.record(this, layoutDirection, IntSize(dsW, dsH)) {
                         val dw = dsW.toFloat()
                         val dh = dsH.toFloat()

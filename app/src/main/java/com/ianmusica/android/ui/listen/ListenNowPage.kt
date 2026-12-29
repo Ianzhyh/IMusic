@@ -44,6 +44,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -84,9 +85,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.shadow.Shadow
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -129,24 +132,31 @@ import com.ianmusica.android.ui.components.IanHomeSongCoverCornerRadius
 import com.ianmusica.android.ui.components.IanHomeSongCoverSize
 import com.ianmusica.android.ui.components.IanHomeSongRowSpacing
 import com.ianmusica.android.ui.components.IanPinnedListPage
+import com.ianmusica.android.ui.components.IanSettingsSectionTitle
 import com.ianmusica.android.ui.components.LiquidDropletTopBarCluster
 import com.ianmusica.android.ui.components.LocalShimmerProgress
 import com.ianmusica.android.ui.components.PortraitRecommendCard
+import com.ianmusica.android.ui.components.SkeletonBox
+import com.ianmusica.android.ui.components.SkeletonSquareCard
 import com.ianmusica.android.ui.components.SongMoreMenuButton
 import com.ianmusica.android.ui.components.SpringPresets
+import com.ianmusica.android.ui.components.TabletCompactEditMaxWidthDp
 import com.ianmusica.android.ui.components.ToplistCard
 import com.ianmusica.android.ui.components.TopBarPillIconSlot
 import com.ianmusica.android.ui.components.TopBarPillMoreMenuSlot
 import com.ianmusica.android.ui.components.adaptiveHorizontalPaddingDp
+import com.ianmusica.android.ui.components.blockParentScrollWhileDragging
 import com.ianmusica.android.ui.components.dragReorderItem
 import com.ianmusica.android.ui.components.homeArtworkBorder
 import com.ianmusica.android.ui.components.liquidPressFeedback
 import com.ianmusica.android.ui.components.rememberLazyColumnDragReorderState
+import com.ianmusica.android.ui.components.rememberSettledContentWidthDp
 import com.ianmusica.android.ui.components.rememberShimmerProgress
-import com.ianmusica.android.ui.components.rememberTopBarActionsCollapsed
+import com.ianmusica.android.ui.components.rememberTopBarActionsCollapsedState
 import com.ianmusica.android.ui.components.rememberWindowWidthSizeClass
 import com.ianmusica.android.ui.components.shimmerEffect
 import com.ianmusica.android.ui.components.shouldUseTabletLayout
+import com.ianmusica.android.ui.components.skeletonPlaceholderColor
 import com.ianmusica.android.ui.components.songListDividerColor
 import com.kyant.capsule.ContinuousRoundedRectangle
 import com.kyant.shapes.Capsule
@@ -161,7 +171,10 @@ import io.github.neoruaa.glasmio.icons.SfSymbol
 import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalContentPadding
 import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalEdgeToEdge
 import io.github.neoruaa.glasmio.ui.GlasmioButton
+import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
+import io.github.neoruaa.glasmio.ui.GlasmioGroupedTableFooter
 import io.github.neoruaa.glasmio.ui.GlasmioIconButton
+import io.github.neoruaa.glasmio.ui.glasmioGroupedListRowBackground
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.absoluteValue
@@ -170,6 +183,7 @@ import kotlin.math.absoluteValue
 val LocalHomeCardRadius = compositionLocalOf { 12.dp }
 
 private val LocalListenRowHorizontalPadding = compositionLocalOf { IanHomeRowHorizontalPadding }
+private val LocalHomeContentWidthDp = compositionLocalOf { 412.dp }
 
 @Composable
 fun ListenNowPage(
@@ -258,16 +272,18 @@ fun ListenNowPage(
         onMove = { from, to -> onMoveVisibleModule(from, to) },
     )
     val widthSizeClass = rememberWindowWidthSizeClass()
+    val settledContentWidthDp = rememberSettledContentWidthDp()
     val horizontalPadding = maxOf(IanHomeRowHorizontalPadding, adaptiveHorizontalPaddingDp(widthSizeClass).dp)
 
-    // 向下滚动主页时将顶栏右侧功能胶囊以 Q 弹水滴融合收折进右侧头像球，上滑或回顶弹性吐出恢复
-    val collapseTopActions = rememberTopBarActionsCollapsed(pageListState, disabled = editMode)
+    // 向下滚动主页时将顶栏右侧功能胶囊以 Q 弹水滴融合收折进右侧头像球，上滑或回顶弹性吐出恢复（State 延后至顶栏簇内读取，滚动零整页重组）
+    val collapseTopActionsState = rememberTopBarActionsCollapsedState(pageListState, disabled = editMode)
 
     Box(modifier = modifier.fillMaxSize()) {
         CompositionLocalProvider(
             LocalHomeCardRadius provides layout.appearance.radiusDp.dp,
             LocalShimmerProgress provides shimmerProgress,
             LocalListenRowHorizontalPadding provides horizontalPadding,
+            LocalHomeContentWidthDp provides settledContentWidthDp.dp,
         ) {
             IanPinnedListPage(
                 title = listenCurated,
@@ -275,11 +291,12 @@ fun ListenNowPage(
                 bottomPadding = bottomPadding,
                 horizontalContentPadding = 0.dp,
                 largeTitleHorizontalPadding = horizontalPadding,
-                verticalArrangement = Arrangement.spacedBy(if (editMode) 10.dp else sectionSpacing),
-                backgroundColor = if (colors.isDark) colors.groupedBackground else Color.White,
-                isRefreshing = isRefreshing,
-                onRefresh = onRefresh,
+                verticalArrangement = Arrangement.spacedBy(if (editMode) 0.dp else sectionSpacing),
+                backgroundColor = if (editMode || colors.isDark) colors.groupedBackground else Color.White,
+                isRefreshing = isRefreshing && !editMode,
+                onRefresh = if (editMode) null else onRefresh,
                 actionsStyle = GlasmioToolbarActionStyle.Separated,
+                modifier = if (editMode) Modifier.blockParentScrollWhileDragging(homeDragState) else Modifier,
                 actions = {
                     AnimatedContent(
                         targetState = editMode,
@@ -316,13 +333,13 @@ fun ListenNowPage(
                                         onClick = { showHiddenTray = true },
                                         nativeNavigationFlex = true,
                                     ) {
-                                        SfIcon("eye.slash", stringResource(R.string.home_hidden_tray_title), size = 18.dp)
+                                        SfIcon("slider.horizontal.3", stringResource(R.string.home_edit_appearance_desc), size = 18.dp)
                                     }
                                 }
                             }
                         } else {
                             LiquidDropletTopBarCluster(
-                                collapsed = collapseTopActions,
+                                collapsedState = collapseTopActionsState,
                                 avatarUrl = userAvatarUrl,
                                 onAvatarClick = onNavigateToAccount,
                                 secondarySlotCount = 2,
@@ -344,19 +361,28 @@ fun ListenNowPage(
             ) {
                 when (uiState) {
                     is HomeUiState.Loading -> {
-                        layout.visibleModules.take(3).forEach { module ->
-                            item(key = "shimmer_${module.id.name}", contentType = "shimmer") {
+                        val skeletonCount = if (settledContentWidthDp >= 600) 5 else 4
+                        val skeletonModules = layout.visibleModules.take(skeletonCount)
+                        skeletonModules.forEachIndexed { idx, module ->
+                            item(key = "shimmer_${module.id.name}", contentType = "shimmer_${module.id.name}") {
+                                val resolvedTitle = if (module.id == HomeModuleId.BANNER && idx == 0 && module.customTitle == null) {
+                                    homeGreetingText()
+                                } else {
+                                    module.customTitle ?: defaultTitleFor(module.id)
+                                }
                                 ModuleSkeleton(
                                     module = module,
-                                    title = module.customTitle ?: defaultTitleFor(module.id),
+                                    title = resolvedTitle,
+                                    showChevron = hasMoreDestination(module.id),
                                 )
                             }
                         }
-                        if (layout.visibleModules.isEmpty()) {
-                            item(key = "shimmer_fallback", contentType = "shimmer") {
+                        if (skeletonModules.isEmpty()) {
+                            item(key = "shimmer_fallback", contentType = "shimmer_fallback") {
                                 ModuleSkeleton(
                                     module = HomeModuleConfig(HomeModuleId.RECOMMEND_PLAYLIST),
                                     title = stringResource(R.string.listen_section_recommend_playlist),
+                                    showChevron = true,
                                 )
                             }
                         }
@@ -364,7 +390,8 @@ fun ListenNowPage(
 
                     is HomeUiState.Success -> {
                         val visible = layout.visibleModules
-                        if (visible.isEmpty()) {
+                        val hidden = layout.modules.filter { !it.visible }
+                        if (!editMode && visible.isEmpty()) {
                             item(key = "all_hidden", contentType = "all_hidden") {
                                 Column(
                                     modifier = Modifier
@@ -389,29 +416,62 @@ fun ListenNowPage(
                             }
                         }
                         if (editMode && visible.isNotEmpty()) {
-                            item(key = "home_drag_hint", contentType = "home_drag_hint") {
-                                Text(
-                                    text = stringResource(R.string.home_drag_reorder_hint),
-                                    style = IosTypography.footnote,
-                                    color = colors.secondaryContent,
-                                    modifier = Modifier.padding(horizontal = horizontalPadding),
-                                )
+                            item(key = "home_edit_visible_header", contentType = "home_edit_header") {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentAlignment = Alignment.TopCenter,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .widthIn(max = TabletCompactEditMaxWidthDp.dp)
+                                            .fillMaxWidth()
+                                            .padding(
+                                                start = horizontalPadding,
+                                                end = horizontalPadding,
+                                                bottom = 8.dp,
+                                            ),
+                                    ) {
+                                        IanSettingsSectionTitle(stringResource(R.string.home_edit_section_visible))
+                                    }
+                                }
                             }
                         }
                         visible.forEachIndexed { index, module ->
-                            item(key = module.id.name, contentType = if (editMode) "home_edit_card" else module.id.name) {
+                            item(key = module.id.name, contentType = if (editMode) "home_edit_row" else module.id.name) {
                                 if (editMode) {
-                                    HomeModuleDragCard(
-                                        module = module,
-                                        defaultTitle = defaultTitleFor(module.id),
-                                        itemKey = module.id.name,
-                                        dragState = homeDragState,
-                                        onHide = { onToggleModuleVisible(module.id) },
-                                        onSettings = { settingsModule = module },
+                                    val rowKey = module.id.name
+                                    val isActive = homeDragState.isItemActive(rowKey)
+                                    val prevIsActive = index > 0 && homeDragState.isItemActive(visible[index - 1].id.name)
+                                    Box(
                                         modifier = Modifier
-                                            .animateItem(placementSpec = SpringPresets.liquidSheet())
-                                            .dragReorderItem(homeDragState, module.id.name),
-                                    )
+                                            .fillMaxWidth()
+                                            .animateItem(
+                                                placementSpec = if (isActive) null else SpringPresets.liquidSheet(),
+                                            ),
+                                        contentAlignment = Alignment.TopCenter,
+                                    ) {
+                                        HomeModuleEditRow(
+                                            module = module,
+                                            defaultTitle = defaultTitleFor(module.id),
+                                            itemKey = rowKey,
+                                            dragState = homeDragState,
+                                            isFirst = index == 0,
+                                            isLast = index == visible.lastIndex,
+                                            showTopSeparator = index > 0 && !isActive && !prevIsActive,
+                                            onHide = { onToggleModuleVisible(module.id) },
+                                            onSettings = { settingsModule = module },
+                                            modifier = Modifier
+                                                .widthIn(max = TabletCompactEditMaxWidthDp.dp)
+                                                .fillMaxWidth()
+                                                .padding(horizontal = horizontalPadding)
+                                                .dragReorderItem(
+                                                    state = homeDragState,
+                                                    key = rowKey,
+                                                    liftShape = HomeEditLiftShape,
+                                                    liftedContainerColor = Color.Transparent,
+                                                ),
+                                        )
+                                    }
                                 } else {
                                     Box(modifier = Modifier.animateItem(placementSpec = SpringPresets.liquidSheet())) {
                                         HomeModuleSection(
@@ -436,6 +496,71 @@ fun ListenNowPage(
                                             onPlayToplistNow = onPlayToplistNow,
                                             onAlbumClick = onAlbumClick,
                                         )
+                                    }
+                                }
+                            }
+                        }
+                        if (editMode && visible.isNotEmpty()) {
+                            item(key = "home_drag_hint", contentType = "home_edit_footer") {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentAlignment = Alignment.TopCenter,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .widthIn(max = TabletCompactEditMaxWidthDp.dp)
+                                            .fillMaxWidth()
+                                            .padding(
+                                                start = horizontalPadding,
+                                                end = horizontalPadding,
+                                                top = 4.dp,
+                                            ),
+                                    ) {
+                                        GlasmioGroupedTableFooter(stringResource(R.string.home_drag_reorder_hint))
+                                    }
+                                }
+                            }
+                        }
+                        if (editMode && hidden.isNotEmpty()) {
+                            item(key = "home_edit_hidden_header", contentType = "home_edit_header") {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentAlignment = Alignment.TopCenter,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .widthIn(max = TabletCompactEditMaxWidthDp.dp)
+                                            .fillMaxWidth()
+                                            .padding(
+                                                start = horizontalPadding,
+                                                end = horizontalPadding,
+                                                top = 12.dp,
+                                                bottom = 8.dp,
+                                            ),
+                                    ) {
+                                        IanSettingsSectionTitle(stringResource(R.string.home_edit_section_hidden))
+                                    }
+                                }
+                            }
+                            item(key = "home_edit_hidden_group", contentType = "home_edit_hidden_group") {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentAlignment = Alignment.TopCenter,
+                                ) {
+                                    GlasmioGroupedList(
+                                        modifier = Modifier
+                                            .widthIn(max = TabletCompactEditMaxWidthDp.dp)
+                                            .fillMaxWidth()
+                                            .padding(horizontal = horizontalPadding),
+                                    ) {
+                                        hidden.forEachIndexed { idx, mod ->
+                                            HomeModuleHiddenRow(
+                                                module = mod,
+                                                defaultTitle = defaultTitleFor(mod.id),
+                                                showTopSeparator = idx > 0,
+                                                onRestore = { onToggleModuleVisible(mod.id) },
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -659,14 +784,20 @@ private fun HomeModuleSection(
 
             HomeModuleId.PLAYLIST_BASED -> {
                 val pool = state.forYouSongs
-                val items = pool.windowFrom(sourceOffset, effectiveItemCount)
+                val items = remember(pool, sourceOffset, effectiveItemCount) {
+                    pool.windowFrom(sourceOffset, effectiveItemCount)
+                }
+                val poolIdxMap = remember(pool) {
+                    HashMap<String, Int>(pool.size).apply {
+                        pool.forEachIndexed { idx, s -> putIfAbsent(s.id, idx) }
+                    }
+                }
                 if (items.isNotEmpty()) {
                     CompactSongsRow(
                         songs = items,
                         songsPerColumn = module.columns,
                         onSongClick = { song ->
-                            val idx = pool.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
-                            onPlayAll(pool, idx)
+                            onPlayAll(pool, poolIdxMap[song.id] ?: 0)
                         },
                         onAddToPlaylistClick = onAddToPlaylistClick,
                     )
@@ -674,7 +805,9 @@ private fun HomeModuleSection(
             }
 
             HomeModuleId.TOPLIST -> {
-                val items = state.toplists.windowFrom(sourceOffset, effectiveItemCount)
+                val items = remember(state.toplists, sourceOffset, effectiveItemCount) {
+                    state.toplists.windowFrom(sourceOffset, effectiveItemCount)
+                }
                 if (items.isNotEmpty()) {
                     ToplistRow(
                         items = items,
@@ -687,14 +820,20 @@ private fun HomeModuleSection(
 
             HomeModuleId.KNOWS_YOU -> {
                 val pool = state.personalizedNewSongs.ifEmpty { state.newSongsCn }
-                val items = pool.windowFrom(sourceOffset, effectiveItemCount)
+                val items = remember(pool, sourceOffset, effectiveItemCount) {
+                    pool.windowFrom(sourceOffset, effectiveItemCount)
+                }
+                val poolIdxMap = remember(pool) {
+                    HashMap<String, Int>(pool.size).apply {
+                        pool.forEachIndexed { idx, s -> putIfAbsent(s.id, idx) }
+                    }
+                }
                 if (items.isNotEmpty()) {
                     NewSongsRow(
                         songs = items,
                         columns = module.columns,
                         onSongClick = { song ->
-                            val idx = pool.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
-                            onPlayAll(pool, idx)
+                            onPlayAll(pool, poolIdxMap[song.id] ?: 0)
                         },
                         onAddToPlaylistClick = onAddToPlaylistClick,
                     )
@@ -702,8 +841,12 @@ private fun HomeModuleSection(
             }
 
             HomeModuleId.EDITOR_PICKS -> {
-                val pool = state.editorPicks.ifEmpty { state.playlists.drop(12).ifEmpty { state.playlists } }
-                val items = pool.windowFrom(sourceOffset, effectiveItemCount)
+                val pool = remember(state.editorPicks, state.playlists) {
+                    state.editorPicks.ifEmpty { state.playlists.drop(12).ifEmpty { state.playlists } }
+                }
+                val items = remember(pool, sourceOffset, effectiveItemCount) {
+                    pool.windowFrom(sourceOffset, effectiveItemCount)
+                }
                 if (items.isNotEmpty()) {
                     PlaylistRow(
                         items = items,
@@ -716,14 +859,20 @@ private fun HomeModuleSection(
 
             HomeModuleId.RADAR -> {
                 val pool = state.risingSongs
-                val items = pool.windowFrom(sourceOffset, effectiveItemCount)
+                val items = remember(pool, sourceOffset, effectiveItemCount) {
+                    pool.windowFrom(sourceOffset, effectiveItemCount)
+                }
+                val poolIdxMap = remember(pool) {
+                    HashMap<String, Int>(pool.size).apply {
+                        pool.forEachIndexed { idx, s -> putIfAbsent(s.id, idx) }
+                    }
+                }
                 if (items.isNotEmpty()) {
                     CompactSongsRow(
                         songs = items,
                         songsPerColumn = module.columns,
                         onSongClick = { song ->
-                            val idx = pool.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
-                            onPlayAll(pool, idx)
+                            onPlayAll(pool, poolIdxMap[song.id] ?: 0)
                         },
                         onAddToPlaylistClick = onAddToPlaylistClick,
                     )
@@ -732,7 +881,14 @@ private fun HomeModuleSection(
 
             HomeModuleId.FREQUENT -> {
                 val pool = state.frequentSongs
-                val items = pool.windowFrom(sourceOffset, effectiveItemCount)
+                val items = remember(pool, sourceOffset, effectiveItemCount) {
+                    pool.windowFrom(sourceOffset, effectiveItemCount)
+                }
+                val poolIdxMap = remember(pool) {
+                    HashMap<String, Int>(pool.size).apply {
+                        pool.forEachIndexed { idx, s -> putIfAbsent(s.id, idx) }
+                    }
+                }
                 if (items.isNotEmpty()) {
                     val formatTemplate = stringResource(
                         if (state.frequentFromCloud) R.string.listen_frequent_cloud_times
@@ -747,8 +903,7 @@ private fun HomeModuleSection(
                         songs = items,
                         songsPerColumn = module.columns,
                         onSongClick = { song ->
-                            val idx = pool.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
-                            onPlayAll(pool, idx)
+                            onPlayAll(pool, poolIdxMap[song.id] ?: 0)
                         },
                         onAddToPlaylistClick = onAddToPlaylistClick,
                         subtitleSuffixes = listenSuffixes,
@@ -802,79 +957,205 @@ private fun moduleIconFor(id: HomeModuleId): String = when (id) {
     HomeModuleId.FREQUENT -> "clock.arrow.circlepath"
 }
 
+private fun moduleIconTintFor(id: HomeModuleId, accent: Color): Color = when (id) {
+    HomeModuleId.BANNER -> accent
+    HomeModuleId.RECOMMEND_PLAYLIST -> Color(0xFFFF2D55)
+    HomeModuleId.PLAYLIST_BASED -> Color(0xFFFF375F)
+    HomeModuleId.TOPLIST -> Color(0xFFFF9500)
+    HomeModuleId.KNOWS_YOU -> Color(0xFFAF52DE)
+    HomeModuleId.EDITOR_PICKS -> Color(0xFF5856D6)
+    HomeModuleId.RADAR -> Color(0xFF007AFF)
+    HomeModuleId.NEW_RELEASES -> Color(0xFF34C759)
+    HomeModuleId.FREQUENT -> Color(0xFF32ADE6)
+}
+
+private val HomeEditBadgeShape = ContinuousRoundedRectangle(8.dp)
+private val HomeEditLiftShape = ContinuousRoundedRectangle(18.dp)
+
+/**
+ * 纯正 iOS 26 分组列表编辑行（对标 Apple Music 编辑资料库 / iOS 控制中心自定义）：
+ * - 整组通过 Glasmio 原生 [glasmioGroupedListRowBackground] 融为一块 26dp 连续圆角分组卡片，
+ *   拖起与落位回弹期间保持完整圆角底色绝不闪烁透明；
+ * - 左侧经典 iOS 红色 ⊖ 隐藏、中段 iOS 设置风格图标徽章 + 点击行直达模块设置、右侧极简 48dp ≡ 拖把。
+ */
 @Composable
-private fun HomeModuleDragCard(
+private fun HomeModuleEditRow(
     module: HomeModuleConfig,
     defaultTitle: String,
     itemKey: Any,
     dragState: com.ianmusica.android.ui.components.LazyColumnDragReorderState,
+    isFirst: Boolean,
+    isLast: Boolean,
+    showTopSeparator: Boolean,
     onHide: () -> Unit,
     onSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalGlassColors.current
-    val cardShape = remember { ContinuousRoundedRectangle(16.dp) }
-    val cardBg = if (colors.isDark) Color(0xFF1C1C1E) else Color(0xFFF5F5F7)
+    val haptics = LocalHapticFeedback.current
+    val isActive = dragState.isItemActive(itemKey)
     val title = module.customTitle ?: defaultTitle
-    Row(
+    val badgeColor = moduleIconTintFor(module.id, colors.accent)
+
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = LocalListenRowHorizontalPadding.current)
-            .clip(cardShape)
-            .background(cardBg)
-            .border(0.5.dp, colors.content.copy(alpha = if (colors.isDark) 0.12f else 0.08f), cardShape)
-            .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .then(
+                if (isActive) Modifier.clip(HomeEditLiftShape).background(colors.elevatedBackground)
+                else Modifier.glasmioGroupedListRowBackground(first = isFirst, last = isLast),
+            ),
     ) {
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(ContinuousRoundedRectangle(9.dp))
-                .background(colors.accent.copy(alpha = if (colors.isDark) 0.18f else 0.11f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            SfIcon(
-                systemName = moduleIconFor(module.id),
-                contentDescription = null,
-                tint = colors.accent,
-                size = 16.dp,
+        if (showTopSeparator) {
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                thickness = 0.5.dp,
+                color = colors.separator,
             )
         }
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .clickable(
+                    enabled = !dragState.isDragging,
+                    role = Role.Button,
+                    onClick = onSettings,
+                )
+                .padding(start = 6.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onHide()
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                SfIcon(
+                    systemName = "minus.circle.fill",
+                    contentDescription = stringResource(R.string.home_hide_module),
+                    tint = colors.destructive,
+                    size = 21.dp,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(HomeEditBadgeShape)
+                    .background(badgeColor),
+                contentAlignment = Alignment.Center,
+            ) {
+                SfIcon(
+                    systemName = moduleIconFor(module.id),
+                    contentDescription = null,
+                    tint = Color.White,
+                    size = 15.dp,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = IosTypography.body,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.content,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = stringResource(R.string.home_module_count_summary, module.itemCount, module.columns),
+                    style = IosTypography.caption1,
+                    color = colors.secondaryContent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            SfIcon(
+                systemName = "chevron.right",
+                contentDescription = stringResource(R.string.home_module_settings),
+                tint = colors.tertiaryContent.copy(alpha = 0.7f),
+                size = 12.dp,
+                weight = FontWeight.SemiBold,
+                modifier = Modifier.padding(end = 2.dp),
+            )
+            DragReorderHandle(
+                state = dragState,
+                itemKey = itemKey,
+                tint = colors.tertiaryContent,
+            )
+        }
+    }
+}
+
+@Composable
+private fun HomeModuleHiddenRow(
+    module: HomeModuleConfig,
+    defaultTitle: String,
+    showTopSeparator: Boolean,
+    onRestore: () -> Unit,
+) {
+    val colors = LocalGlassColors.current
+    val haptics = LocalHapticFeedback.current
+    val title = module.customTitle ?: defaultTitle
+    val badgeColor = moduleIconTintFor(module.id, colors.accent)
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        if (showTopSeparator) {
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                thickness = 0.5.dp,
+                color = colors.separator,
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .clickable(role = Role.Button) {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onRestore()
+                }
+                .padding(start = 6.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier.size(44.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                SfIcon(
+                    systemName = "plus.circle.fill",
+                    contentDescription = stringResource(R.string.home_edit_restore_module),
+                    tint = Color(0xFF34C759),
+                    size = 21.dp,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(HomeEditBadgeShape)
+                    .background(badgeColor.copy(alpha = 0.85f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                SfIcon(
+                    systemName = moduleIconFor(module.id),
+                    contentDescription = null,
+                    tint = Color.White,
+                    size = 15.dp,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
             Text(
                 text = title,
-                style = IosTypography.headline,
-                fontWeight = FontWeight.SemiBold,
+                style = IosTypography.body,
                 color = colors.content,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = stringResource(R.string.home_module_count_summary, module.itemCount, module.columns),
-                style = IosTypography.caption1,
-                color = colors.secondaryContent,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
         }
-        ModuleChromeButton(
-            systemName = "slider.horizontal.3",
-            contentDescription = stringResource(R.string.home_module_settings),
-            enabled = true,
-            onClick = onSettings,
-        )
-        ModuleChromeButton(
-            systemName = "eye.slash",
-            contentDescription = stringResource(R.string.home_hide_module),
-            enabled = true,
-            onClick = onHide,
-        )
-        DragReorderHandle(
-            state = dragState,
-            itemKey = itemKey,
-            tint = colors.secondaryContent,
-        )
     }
 }
 
@@ -992,7 +1273,7 @@ private fun PlaylistRow(
     val rowState = rememberLazyListState()
     val scale = columnCardScale(columns)
     val horizontalPad = LocalListenRowHorizontalPadding.current
-    val windowWidth = LocalConfiguration.current.screenWidthDp.dp
+    val windowWidth = LocalHomeContentWidthDp.current
     val cardWidth = tabletAdaptiveCardWidth(
         maxWidth = windowWidth,
         horizontalPadding = horizontalPad,
@@ -1042,7 +1323,7 @@ private fun ToplistRow(
     val rowState = rememberLazyListState()
     val scale = columnCardScale(columns)
     val horizontalPad = LocalListenRowHorizontalPadding.current
-    val windowWidth = LocalConfiguration.current.screenWidthDp.dp
+    val windowWidth = LocalHomeContentWidthDp.current
     val cardSize = tabletAdaptiveCardWidth(
         maxWidth = windowWidth,
         horizontalPadding = horizontalPad,
@@ -1093,7 +1374,7 @@ private fun NewSongsRow(
     val rowState = rememberLazyListState()
     val scale = columnCardScale(columns)
     val horizontalPad = LocalListenRowHorizontalPadding.current
-    val windowWidth = LocalConfiguration.current.screenWidthDp.dp
+    val windowWidth = LocalHomeContentWidthDp.current
     val cardWidth = tabletAdaptiveCardWidth(
         maxWidth = windowWidth,
         horizontalPadding = horizontalPad,
@@ -1142,7 +1423,7 @@ private fun AlbumRow(
     val rowState = rememberLazyListState()
     val scale = columnCardScale(columns)
     val horizontalPad = LocalListenRowHorizontalPadding.current
-    val windowWidth = LocalConfiguration.current.screenWidthDp.dp
+    val windowWidth = LocalHomeContentWidthDp.current
     val cardWidth = tabletAdaptiveCardWidth(
         maxWidth = windowWidth,
         horizontalPadding = horizontalPad,
@@ -1192,11 +1473,11 @@ private fun CompactSongsRow(
     subtitleSuffixes: Map<String, String> = emptyMap(),
 ) {
     val perColumn = songsPerColumn.coerceAtLeast(1)
-    val chunked = songs.chunked(perColumn)
+    val chunked = remember(songs, perColumn) { songs.chunked(perColumn) }
     val rowState = rememberLazyListState()
     val scale = columnCardScale(songsPerColumn)
     val horizontalPad = LocalListenRowHorizontalPadding.current
-    val windowWidth = LocalConfiguration.current.screenWidthDp.dp
+    val windowWidth = LocalHomeContentWidthDp.current
     val available = (windowWidth - horizontalPad * 2 - 20.dp).coerceAtLeast(180.dp)
     val columnWidth = if (windowWidth >= 600.dp) {
         if (chunked.size in 1..2) {
@@ -1426,10 +1707,19 @@ private fun EditorialHeroCarousel(
 
     val rowState = rememberLazyListState()
     val horizontalPad = LocalListenRowHorizontalPadding.current
-    val windowWidth = LocalConfiguration.current.screenWidthDp.dp
+    val windowWidth = LocalHomeContentWidthDp.current
+    val config = androidx.compose.ui.platform.LocalConfiguration.current
+    val isCompactLandscape = com.ianmusica.android.ui.components.isCompactLandscape(
+        config.screenWidthDp,
+        config.screenHeightDp,
+    )
     val cardWidth: Dp
     val cardHeight: Dp
-    if (windowWidth >= 600.dp) {
+    if (isCompactLandscape) {
+        // 手机横屏纵高受限（320~479dp）：收紧英雄卡高并横向展示约 3.4 张，避免单卡高过整块可视视口
+        cardHeight = (config.screenHeightDp * 0.50f).coerceIn(156f, 198f).dp
+        cardWidth = (cardHeight * 0.96f).coerceIn(154.dp, 200.dp)
+    } else if (windowWidth >= 600.dp) {
         // 平板端按 2.55~3.4 张/屏自适应，露出下一张边缘并保证 8~10 张卡可畅快横滑
         val visibleCount = if (windowWidth >= 960.dp) 3.4f else 2.55f
         cardWidth = ((windowWidth - horizontalPad * 2 - 12.dp * (visibleCount - 1f)) / visibleCount)
@@ -2009,73 +2299,281 @@ private fun ShimmerCard() {
     }
 }
 
+/**
+ * 与 9 大首页模块真实几何 1:1 齐平的骨架屏（完整对齐手机 / 平板 / 侧边栏分栏可用宽度与模块列数）：
+ * - `BANNER`：22dp 连续圆角竖幅编辑精选双卡/多卡 + 卡片内文案提示（底部无额外文字条）；
+ * - `FREQUENT` / `PLAYLIST_BASED` / `RADAR`：横向多列 3 行紧凑歌曲骨架（48dp 6dp圆角封面 + 60dp 缩进发丝分割线）；
+ * - `TOPLIST`：纯方形排行卡（无外部文字条）；
+ * - `RECOMMEND_PLAYLIST` / `EDITOR_PICKS`、`KNOWS_YOU`、`NEW_RELEASES`：各自真实自适应卡宽 + 对应底部文案行高。
+ */
 @Composable
-private fun ModuleSkeleton(module: HomeModuleConfig, title: String) {
-    val isSongList = when (module.id) {
-        HomeModuleId.PLAYLIST_BASED,
-        HomeModuleId.KNOWS_YOU,
-        HomeModuleId.RADAR,
-        -> true
-        else -> false
-    }
+private fun ModuleSkeleton(
+    module: HomeModuleConfig,
+    title: String,
+    showChevron: Boolean = false,
+) {
+    val contentWidth = LocalHomeContentWidthDp.current
+    val horizontalPad = LocalListenRowHorizontalPadding.current
+    val cardRadius = LocalHomeCardRadius.current
+    val scale = columnCardScale(module.columns)
+
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SectionHeader(title)
-        if (isSongList) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                repeat(3) { ShimmerListItem() }
+        SectionHeader(
+            title = title,
+            onMoreClick = if (showChevron) ({}) else null,
+        )
+        when (module.id) {
+            HomeModuleId.BANNER -> {
+                val config = androidx.compose.ui.platform.LocalConfiguration.current
+                val isCompactLandscape = com.ianmusica.android.ui.components.isCompactLandscape(
+                    config.screenWidthDp,
+                    config.screenHeightDp,
+                )
+                val cardWidth: Dp
+                val cardHeight: Dp
+                if (isCompactLandscape) {
+                    cardHeight = (config.screenHeightDp * 0.50f).coerceIn(156f, 198f).dp
+                    cardWidth = (cardHeight * 0.96f).coerceIn(154.dp, 200.dp)
+                } else if (contentWidth >= 600.dp) {
+                    val visibleCount = if (contentWidth >= 960.dp) 3.4f else 2.55f
+                    cardWidth = ((contentWidth - horizontalPad * 2 - 12.dp * (visibleCount - 1f)) / visibleCount)
+                        .coerceIn(196.dp, 272.dp)
+                    cardHeight = (cardWidth * 1.24f).coerceAtMost(310.dp)
+                } else {
+                    cardWidth = ((contentWidth - horizontalPad * 2 - 12.dp) / 2.08f)
+                        .coerceIn(156.dp, 192.dp)
+                    cardHeight = cardWidth * 1.34f
+                }
+                val count = if (contentWidth >= 960.dp) 5 else if (contentWidth >= 600.dp) 4 else 3
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .glasmioHorizontalEdgeToEdge()
+                        .swipeBackExcluded(),
+                    userScrollEnabled = false,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = glasmioHorizontalContentPadding(PaddingValues(horizontal = horizontalPad)),
+                ) {
+                    items(count, contentType = { "shimmer_hero" }) {
+                        SkeletonBox(
+                            modifier = Modifier.size(cardWidth, cardHeight),
+                            shape = ContinuousRoundedRectangle(22.dp),
+                        )
+                    }
+                }
             }
-        } else {
-            LazyRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .glasmioHorizontalEdgeToEdge()
-                    .swipeBackExcluded(),
-                horizontalArrangement = Arrangement.spacedBy(IanHomeCardSpacing),
-                contentPadding = glasmioHorizontalContentPadding(
-                    PaddingValues(horizontal = LocalListenRowHorizontalPadding.current),
-                ),
-            ) { items(3) { ShimmerCard() } }
+
+            HomeModuleId.FREQUENT,
+            HomeModuleId.PLAYLIST_BASED,
+            HomeModuleId.RADAR,
+            -> {
+                val perColumn = module.columns.coerceAtLeast(1)
+                val available = (contentWidth - horizontalPad * 2 - 20.dp).coerceAtLeast(180.dp)
+                val columnWidth = if (contentWidth >= 600.dp) {
+                    val cols = if (contentWidth >= 960.dp) 3.15f else 2.25f
+                    ((contentWidth - horizontalPad * 2 - 16.dp * (cols - 1f)) / cols).coerceIn(280.dp, 400.dp)
+                } else {
+                    (available * scale.coerceAtMost(1f)).coerceIn(220.dp, 360.dp)
+                }
+                val colCount = if (contentWidth >= 960.dp) 4 else if (contentWidth >= 600.dp) 3 else 2
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .glasmioHorizontalEdgeToEdge()
+                        .swipeBackExcluded(),
+                    userScrollEnabled = false,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    contentPadding = glasmioHorizontalContentPadding(PaddingValues(horizontal = horizontalPad)),
+                ) {
+                    items(colCount, contentType = { "shimmer_compact_col" }) {
+                        Column(modifier = Modifier.width(columnWidth)) {
+                            repeat(perColumn) { rowIdx ->
+                                ShimmerCompactSongRow(
+                                    titleFraction = if (rowIdx % 2 == 0) 0.64f else 0.52f,
+                                    subtitleFraction = if (rowIdx % 2 == 0) 0.40f else 0.32f,
+                                )
+                                if (rowIdx < perColumn - 1) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(
+                                            start = IanHomeSongCoverSize + 12.dp,
+                                            top = IanHomeSongRowSpacing / 2,
+                                            bottom = IanHomeSongRowSpacing / 2,
+                                        ),
+                                        thickness = 0.5.dp,
+                                        color = songListDividerColor(),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            HomeModuleId.TOPLIST -> {
+                val cardSize = tabletAdaptiveCardWidth(
+                    maxWidth = contentWidth,
+                    horizontalPadding = horizontalPad,
+                    spacing = IanHomeCardSpacing,
+                    phoneWidth = 164.dp * scale,
+                    tabletVisibleMedium = 2.8f,
+                    tabletVisibleWide = 3.5f,
+                    tabletVisibleUltraWide = 4.5f,
+                    minTabletWidth = 168.dp,
+                    maxTabletWidth = 230.dp,
+                )
+                val count = ceil((contentWidth - horizontalPad * 2).value / (cardSize.value + 12f)).toInt().coerceIn(3, 6) + 1
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .glasmioHorizontalEdgeToEdge()
+                        .swipeBackExcluded(),
+                    userScrollEnabled = false,
+                    horizontalArrangement = Arrangement.spacedBy(IanHomeCardSpacing),
+                    contentPadding = glasmioHorizontalContentPadding(PaddingValues(horizontal = horizontalPad)),
+                ) {
+                    items(count, contentType = { "shimmer_toplist" }) {
+                        SkeletonBox(
+                            modifier = Modifier.size(cardSize),
+                            shape = ContinuousRoundedRectangle(cardRadius),
+                        )
+                    }
+                }
+            }
+
+            HomeModuleId.KNOWS_YOU -> {
+                val cardWidth = tabletAdaptiveCardWidth(
+                    maxWidth = contentWidth,
+                    horizontalPadding = horizontalPad,
+                    spacing = IanHomeCardSpacing,
+                    phoneWidth = 128.dp * scale,
+                    tabletVisibleMedium = 3.3f,
+                    tabletVisibleWide = 4.4f,
+                    tabletVisibleUltraWide = 5.5f,
+                    minTabletWidth = 144.dp,
+                    maxTabletWidth = 204.dp,
+                )
+                val count = ceil((contentWidth - horizontalPad * 2).value / (cardWidth.value + 12f)).toInt().coerceIn(3, 7) + 1
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .glasmioHorizontalEdgeToEdge()
+                        .swipeBackExcluded(),
+                    userScrollEnabled = false,
+                    horizontalArrangement = Arrangement.spacedBy(IanHomeCardSpacing),
+                    contentPadding = glasmioHorizontalContentPadding(PaddingValues(horizontal = horizontalPad)),
+                ) {
+                    items(count, contentType = { "shimmer_song_card" }) {
+                        SkeletonSquareCard(
+                            cornerRadius = cardRadius,
+                            imageBottomGap = 7.dp,
+                            titleLines = 1,
+                            titleMinHeight = 18.dp,
+                            showSubtitle = true,
+                            modifier = Modifier.width(cardWidth),
+                        )
+                    }
+                }
+            }
+
+            HomeModuleId.NEW_RELEASES -> {
+                val cardWidth = tabletAdaptiveCardWidth(
+                    maxWidth = contentWidth,
+                    horizontalPadding = horizontalPad,
+                    spacing = IanHomeCardSpacing,
+                    phoneWidth = 128.dp * scale,
+                    tabletVisibleMedium = 3.3f,
+                    tabletVisibleWide = 4.4f,
+                    tabletVisibleUltraWide = 5.5f,
+                    minTabletWidth = 144.dp,
+                    maxTabletWidth = 204.dp,
+                )
+                val count = ceil((contentWidth - horizontalPad * 2).value / (cardWidth.value + 12f)).toInt().coerceIn(3, 7) + 1
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .glasmioHorizontalEdgeToEdge()
+                        .swipeBackExcluded(),
+                    userScrollEnabled = false,
+                    horizontalArrangement = Arrangement.spacedBy(IanHomeCardSpacing),
+                    contentPadding = glasmioHorizontalContentPadding(PaddingValues(horizontal = horizontalPad)),
+                ) {
+                    items(count, contentType = { "shimmer_album_card" }) {
+                        SkeletonSquareCard(
+                            cornerRadius = cardRadius,
+                            imageBottomGap = 7.dp,
+                            titleLines = 2,
+                            titleMinHeight = 36.dp,
+                            showSubtitle = true,
+                            modifier = Modifier.width(cardWidth),
+                        )
+                    }
+                }
+            }
+
+            HomeModuleId.RECOMMEND_PLAYLIST,
+            HomeModuleId.EDITOR_PICKS,
+            -> {
+                val cardWidth = tabletAdaptiveCardWidth(
+                    maxWidth = contentWidth,
+                    horizontalPadding = horizontalPad,
+                    spacing = IanHomeCardSpacing,
+                    phoneWidth = 146.dp * scale,
+                    tabletVisibleMedium = 3.2f,
+                    tabletVisibleWide = 4.2f,
+                    tabletVisibleUltraWide = 5.2f,
+                    minTabletWidth = 156.dp,
+                    maxTabletWidth = 220.dp,
+                )
+                val count = ceil((contentWidth - horizontalPad * 2).value / (cardWidth.value + 12f)).toInt().coerceIn(3, 6) + 1
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .glasmioHorizontalEdgeToEdge()
+                        .swipeBackExcluded(),
+                    userScrollEnabled = false,
+                    horizontalArrangement = Arrangement.spacedBy(IanHomeCardSpacing),
+                    contentPadding = glasmioHorizontalContentPadding(PaddingValues(horizontal = horizontalPad)),
+                ) {
+                    items(count, contentType = { "shimmer_playlist_card" }) {
+                        SkeletonSquareCard(
+                            cornerRadius = cardRadius,
+                            imageBottomGap = 8.dp,
+                            titleLines = 2,
+                            titleMinHeight = 36.dp,
+                            showSubtitle = false,
+                            modifier = Modifier.width(cardWidth),
+                        )
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun ShimmerListItem() {
-    val colors = LocalGlassColors.current
-    val placeholder = colors.secondaryContent.copy(alpha = if (colors.isDark) 0.14f else 0.08f)
+private fun ShimmerCompactSongRow(
+    titleFraction: Float = 0.62f,
+    subtitleFraction: Float = 0.38f,
+) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = LocalListenRowHorizontalPadding.current, vertical = 4.dp),
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .size(IanHomeSongCoverSize)
-                .clip(ContinuousRoundedRectangle(IanHomeSongCoverCornerRadius))
-                .background(placeholder)
-                .shimmerEffect(),
+        SkeletonBox(
+            modifier = Modifier.size(IanHomeSongCoverSize),
+            shape = ContinuousRoundedRectangle(IanHomeSongCoverCornerRadius),
         )
         Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(0.62f)
-                    .height(14.dp)
-                    .clip(ContinuousRoundedRectangle(4.dp))
-                    .background(placeholder)
-                    .shimmerEffect(),
-            )
-            Spacer(Modifier.height(6.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(0.38f)
-                    .height(12.dp)
-                    .clip(ContinuousRoundedRectangle(4.dp))
-                    .background(placeholder)
-                    .shimmerEffect(),
-            )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            SkeletonBox(modifier = Modifier.fillMaxWidth(titleFraction).height(13.dp))
+            SkeletonBox(modifier = Modifier.fillMaxWidth(subtitleFraction).height(11.dp))
         }
+        Spacer(Modifier.width(12.dp))
+        SkeletonBox(modifier = Modifier.width(16.dp).height(5.dp), shape = Capsule())
+        Spacer(Modifier.width(10.dp))
     }
 }
 

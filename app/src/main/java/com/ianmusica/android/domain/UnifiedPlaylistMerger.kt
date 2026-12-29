@@ -104,14 +104,34 @@ object UnifiedPlaylistMerger {
         ingest(localEntries)
 
         val hasAnyTimestamp = map.values.any { it.timestampMs > 0L }
-        val sorted = if (hasAnyTimestamp) {
-            map.values.sortedWith(
-                compareByDescending<MergedEntry> { it.timestampMs }
-                    .thenBy { it.tieBreakOrder },
-            )
-        } else {
-            map.values.sortedBy { it.tieBreakOrder }
+        if (!hasAnyTimestamp) {
+            // LinkedHashMap 迭代顺序已严格等于 tieBreakOrder，直接 O(min(N, maxCount)) 取前 maxCount，零排序
+            val out = ArrayList<String>(minOf(map.size, maxCount))
+            for (entry in map.values) {
+                if (out.size >= maxCount) break
+                out.add(entry.songmid)
+            }
+            return out
         }
-        return sorted.take(maxCount).map { it.songmid }
+        val entryOrder = compareByDescending<MergedEntry> { it.timestampMs }
+            .thenBy { it.tieBreakOrder }
+        if (map.size <= maxCount) {
+            return map.values.sortedWith(entryOrder).map { it.songmid }
+        }
+        // 大集合截断使用 O(N log K) 有界优先队列，避免全量 O(N log N) 排序
+        val worstFirst = entryOrder.reversed()
+        val heap = java.util.PriorityQueue<MergedEntry>(maxCount + 1, worstFirst)
+        for (entry in map.values) {
+            if (heap.size < maxCount) {
+                heap.offer(entry)
+            } else if (entryOrder.compare(entry, heap.peek()!!) < 0) {
+                heap.poll()
+                heap.offer(entry)
+            }
+        }
+        val top = ArrayList<MergedEntry>(heap.size)
+        while (heap.isNotEmpty()) top.add(heap.poll())
+        top.sortWith(entryOrder)
+        return top.map { it.songmid }
     }
 }

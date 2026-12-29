@@ -1,5 +1,7 @@
 package com.ianmusica.android.ui.settings
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,6 +22,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -51,12 +54,15 @@ import androidx.compose.ui.unit.sp
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.FloatingLyricsSettings
 import com.ianmusica.android.domain.FloatingLyricsStyle
+import com.ianmusica.android.domain.LyricFontPreset
 import com.ianmusica.android.domain.LyricPhoneticPosition
 import com.ianmusica.android.domain.LyricSettings
 import com.ianmusica.android.domain.LyricStyle
 import com.ianmusica.android.playback.floating.FloatingLyricsPermission
 import com.ianmusica.android.ui.components.AppToastManager
 import com.ianmusica.android.ui.components.homeArtworkBorder
+import com.ianmusica.android.ui.lyrics.LyricTypography
+import com.ianmusica.android.ui.lyrics.rememberResolvedLyricFontFamily
 import com.kyant.capsule.ContinuousRoundedRectangle
 import com.kyant.shapes.Capsule
 import io.github.neoruaa.glasmio.core.IosTypography
@@ -67,6 +73,7 @@ import io.github.neoruaa.glasmio.ui.GlasmioListRow
 import io.github.neoruaa.glasmio.ui.GlasmioSectionTitle
 import io.github.neoruaa.glasmio.ui.GlasmioSwitch
 import io.github.neoruaa.glasmio.ui.glasmioGroupedListSeparator
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -84,8 +91,35 @@ internal fun LyricsSettingsSection(
 ) {
     val colors = LocalGlassColors.current
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val karaokeLabel = stringResource(R.string.lyrics_style_karaoke)
     val jellyLabel = stringResource(R.string.lyrics_style_jelly)
+    val fontAppleLabel = stringResource(R.string.lyrics_font_preset_apple)
+    val fontSystemLabel = stringResource(R.string.lyrics_font_preset_system)
+    val fontCustomImportedToast = stringResource(R.string.lyrics_font_import_ok)
+    val fontCustomFailedToast = stringResource(R.string.lyrics_font_import_fail)
+    val fontCustomClearedToast = stringResource(R.string.lyrics_font_cleared_toast)
+    val fontImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                val imported = LyricTypography.importCustomFontFromUri(context, uri)
+                if (imported != null) {
+                    onSave(
+                        settings.copy(
+                            fontPreset = LyricFontPreset.CUSTOM,
+                            customFontPath = imported.path,
+                            customFontName = imported.displayName,
+                        ),
+                    )
+                    AppToastManager.show(fontCustomImportedToast)
+                } else {
+                    AppToastManager.show(fontCustomFailedToast)
+                }
+            }
+        }
+    }
     val floatingFrostedLabel = stringResource(R.string.floating_lyrics_style_frosted)
     val floatingBorderlessLabel = stringResource(R.string.floating_lyrics_style_borderless)
     val overlayPermissionToast = stringResource(R.string.floating_lyrics_permission_toast)
@@ -306,6 +340,82 @@ internal fun LyricsSettingsSection(
                 showTopSeparator = false,
                 onSelect = { onSave(settings.copy(style = it)) },
             )
+            val hasCustomFont = settings.customFontPath.isNotBlank()
+            val customOptionLabel = if (hasCustomFont) {
+                settings.customFontName.ifBlank { stringResource(R.string.lyrics_font_preset_custom) }
+            } else {
+                stringResource(R.string.lyrics_font_preset_custom)
+            }
+            val fontOptions = buildList {
+                add(LyricFontPreset.APPLE to fontAppleLabel)
+                add(LyricFontPreset.SYSTEM to fontSystemLabel)
+                if (hasCustomFont) {
+                    add(LyricFontPreset.CUSTOM to customOptionLabel)
+                }
+            }
+            val currentFontLabel = when (settings.fontPreset) {
+                LyricFontPreset.APPLE -> fontAppleLabel
+                LyricFontPreset.SYSTEM -> fontSystemLabel
+                LyricFontPreset.CUSTOM -> if (hasCustomFont) customOptionLabel else fontAppleLabel
+            }
+            SettingsChoiceRow(
+                title = stringResource(R.string.lyrics_font_preset_title),
+                description = stringResource(R.string.lyrics_font_preset_desc),
+                valueLabel = currentFontLabel,
+                options = fontOptions,
+                current = if (settings.fontPreset == LyricFontPreset.CUSTOM && !hasCustomFont) {
+                    LyricFontPreset.APPLE
+                } else {
+                    settings.fontPreset
+                },
+                sfSymbol = "textformat",
+                onSelect = { preset -> onSave(settings.copy(fontPreset = preset)) },
+            )
+            GlasmioListRow(
+                title = stringResource(R.string.lyrics_font_import_title),
+                subtitle = if (hasCustomFont) {
+                    stringResource(R.string.lyrics_font_import_current_desc, customOptionLabel)
+                } else {
+                    stringResource(R.string.lyrics_font_import_desc)
+                },
+                systemName = "folder.badge.plus",
+                titleColor = colors.accent,
+                showDisclosure = false,
+                onClick = {
+                    fontImportLauncher.launch(
+                        arrayOf(
+                            "font/ttf",
+                            "font/otf",
+                            "font/collection",
+                            "application/x-font-ttf",
+                            "application/x-font-opentype",
+                            "application/octet-stream",
+                            "*/*",
+                        ),
+                    )
+                },
+            )
+            if (hasCustomFont) {
+                GlasmioListRow(
+                    title = stringResource(R.string.lyrics_font_clear_custom),
+                    systemName = "trash",
+                    titleColor = colors.destructive,
+                    showDisclosure = false,
+                    onClick = {
+                        coroutineScope.launch {
+                            LyricTypography.clearCustomFonts(context)
+                            onSave(
+                                settings.copy(
+                                    fontPreset = LyricFontPreset.APPLE,
+                                    customFontPath = "",
+                                    customFontName = "",
+                                ),
+                            )
+                            AppToastManager.show(fontCustomClearedToast)
+                        }
+                    },
+                )
+            }
             GlasmioSettingsSliderRow(
                 title = stringResource(R.string.lyrics_font_scale),
                 description = stringResource(R.string.lyrics_font_scale_desc),
@@ -574,6 +684,19 @@ private fun LyricsLivePreviewCard(
         } else Shadow.None
     }
     val inactivePreviewAlpha = (settings.inactiveBrightness * 0.72f).coerceIn(0.14f, 0.80f)
+    val previewDisplayFont = rememberResolvedLyricFontFamily(
+        preset = settings.fontPreset,
+        customFontPath = settings.customFontPath,
+        isDisplay = true,
+    )
+    val previewBodyFont = rememberResolvedLyricFontFamily(
+        preset = settings.fontPreset,
+        customFontPath = settings.customFontPath,
+        isDisplay = false,
+    )
+    val previewMainTracking = LyricTypography.mainLetterSpacing(settings.fontPreset)
+    val previewSubTracking = LyricTypography.secondaryLetterSpacing(settings.fontPreset)
+    val previewFeatures = LyricTypography.fontFeatureSettings(settings.fontPreset)
 
     Box(
         modifier = Modifier
@@ -640,9 +763,12 @@ private fun LyricsLivePreviewCard(
             Text(
                 text = stringResource(R.string.lyrics_preview_line_prev),
                 style = TextStyle(
+                    fontFamily = previewDisplayFont,
                     fontSize = inactivePreviewSp.sp,
                     fontWeight = settings.inactiveFontWeight,
                     lineHeight = settings.lineHeightEm.em,
+                    letterSpacing = previewMainTracking,
+                    fontFeatureSettings = previewFeatures,
                 ),
                 color = Color.White,
                 maxLines = 1,
@@ -666,9 +792,11 @@ private fun LyricsLivePreviewCard(
                     Text(
                         text = stringResource(R.string.lyrics_preview_line_phonetic),
                         style = TextStyle(
+                            fontFamily = previewBodyFont,
                             fontSize = (activePreviewSp * 0.44f).coerceIn(10f, 13f).sp,
                             fontWeight = FontWeight.Medium,
                             letterSpacing = 0.02.em,
+                            fontFeatureSettings = previewFeatures,
                         ),
                         color = Color.White.copy(alpha = 0.62f),
                         maxLines = 1,
@@ -678,10 +806,12 @@ private fun LyricsLivePreviewCard(
                 Text(
                     text = stringResource(R.string.lyrics_preview_line_active),
                     style = TextStyle(
+                        fontFamily = previewDisplayFont,
                         fontSize = activePreviewSp.sp,
                         fontWeight = settings.activeFontWeight,
                         lineHeight = settings.lineHeightEm.em,
-                        letterSpacing = (-0.01).em,
+                        letterSpacing = previewMainTracking,
+                        fontFeatureSettings = previewFeatures,
                         shadow = glowShadow,
                     ),
                     color = Color.White,
@@ -692,9 +822,12 @@ private fun LyricsLivePreviewCard(
                     Text(
                         text = stringResource(R.string.lyrics_preview_line_translation),
                         style = TextStyle(
+                            fontFamily = previewBodyFont,
                             fontSize = transPreviewSp.sp,
                             fontWeight = settings.translationFontWeight,
                             lineHeight = 1.20.em,
+                            letterSpacing = previewSubTracking,
+                            fontFeatureSettings = previewFeatures,
                         ),
                         color = Color.White.copy(alpha = 0.48f),
                         maxLines = 1,
@@ -705,9 +838,12 @@ private fun LyricsLivePreviewCard(
                     Text(
                         text = stringResource(R.string.lyrics_preview_line_phonetic),
                         style = TextStyle(
+                            fontFamily = previewBodyFont,
                             fontSize = (transPreviewSp * 0.94f).coerceIn(10f, 18f).sp,
                             fontWeight = settings.translationFontWeight,
                             lineHeight = 1.20.em,
+                            letterSpacing = previewSubTracking,
+                            fontFeatureSettings = previewFeatures,
                         ),
                         color = Color.White.copy(alpha = 0.48f),
                         maxLines = 1,
@@ -720,9 +856,12 @@ private fun LyricsLivePreviewCard(
             Text(
                 text = stringResource(R.string.lyrics_preview_line_next),
                 style = TextStyle(
+                    fontFamily = previewDisplayFont,
                     fontSize = inactivePreviewSp.sp,
                     fontWeight = settings.inactiveFontWeight,
                     lineHeight = settings.lineHeightEm.em,
+                    letterSpacing = previewMainTracking,
+                    fontFeatureSettings = previewFeatures,
                 ),
                 color = Color.White,
                 maxLines = 1,

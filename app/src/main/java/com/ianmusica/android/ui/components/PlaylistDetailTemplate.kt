@@ -185,8 +185,11 @@ fun PlaylistDetailTemplate(
         glasmioGlassColors(dark = parentColors.isDark, accent = playlistAccent)
     }
     val colors = detailColors
-    val configuration = LocalConfiguration.current
-    val useDualPane = shouldUseDualPaneDetail(configuration.screenWidthDp)
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    val isCompactLandscape = isCompactLandscape(configuration.screenWidthDp, configuration.screenHeightDp)
+    val settledContentWidthDp = rememberSettledContentWidthDp()
+    val useDualPane = shouldUsePlaylistDualPane(settledContentWidthDp, isCompactLandscape)
+    val dualPaneMaxCoverWidth = playlistDualPaneMaxCoverDp(configuration.screenHeightDp, isCompactLandscape).dp
     val bottomPadding = contentPadding.calculateBottomPadding()
     val detailButtonBackdrop = rememberCanvasBackdrop { drawRect(coverBg.color) }
     val blurBackdrop = LocalBlurBackdrop.current
@@ -228,8 +231,11 @@ fun PlaylistDetailTemplate(
 
     val listState = rememberLazyListState()
     val reorderKeyPrefix = if (useDualPane) "reorder_wide_" else "reorder_"
-    val reorderKeyIndexMap = remember(reorderDraft, reorderKeyPrefix) {
-        reorderDraft.withIndex().associate { "$reorderKeyPrefix${it.value.id}" to it.index }
+    val stableReorderKeys = remember(reorderDraft, reorderKeyPrefix) {
+        buildStableReorderKeys(reorderDraft, prefix = reorderKeyPrefix) { it.id }
+    }
+    val reorderKeyIndexMap = remember(stableReorderKeys) {
+        stableReorderKeys.withIndex().associate { it.value to it.index }
     }
     val reorderDragState = rememberLazyColumnDragReorderState(
         listState = listState,
@@ -239,7 +245,7 @@ fun PlaylistDetailTemplate(
         },
     )
     val isSearchingWithQuery = searchActive && searchQuery.text.isNotBlank()
-    val useImmersiveHero = fullBleedImmersive && !useDualPane && detailStateKey == 3 && !isSearchingWithQuery && !reorderMode
+    val useImmersiveHero = fullBleedImmersive && !useDualPane && (detailStateKey == 3 || detailStateKey == 0) && !isSearchingWithQuery && !reorderMode
     val stretchController = rememberDetailTopStretchController()
     LaunchedEffect(listState.isScrollInProgress, useImmersiveHero) {
         if (!listState.isScrollInProgress || !useImmersiveHero) {
@@ -247,8 +253,8 @@ fun PlaylistDetailTemplate(
         }
     }
     val headerTopInset = WindowInsets.statusBars.union(WindowInsets.captionBar).asPaddingValues().calculateTopPadding()
-    val immersiveImageHeight = remember(configuration.screenWidthDp, headerTopInset) {
-        configuration.screenWidthDp.dp.coerceIn(340.dp, 460.dp) + headerTopInset * 0.35f
+    val immersiveImageHeight = remember(settledContentWidthDp, headerTopInset) {
+        settledContentWidthDp.dp.coerceIn(340.dp, 460.dp) + headerTopInset * 0.35f
     }
     val immersiveHeroHeight = remember(immersiveImageHeight) {
         immersiveImageHeight + 84.dp
@@ -264,6 +270,7 @@ fun PlaylistDetailTemplate(
             when {
                 searchShowing -> 0f
                 reorderMode -> 1f
+                detailStateKey == 0 && !useDualPane -> 0f
                 detailStateKey == 3 && !useDualPane -> titleProgress.value
                 else -> 1f
             }
@@ -592,16 +599,117 @@ fun PlaylistDetailTemplate(
                     modifier = Modifier.fillMaxSize(),
                 ) { stateKey ->
                     when (stateKey) {
-                        0 -> Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(
-                                    top = pageContentPadding.calculateTopPadding(),
-                                    bottom = pageContentPadding.calculateBottomPadding(),
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            IanProgressIndicator(color = colors.content)
+                        0 -> {
+                            val shimmerProgress = rememberShimmerProgress()
+                            CompositionLocalProvider(LocalShimmerProgress provides shimmerProgress) {
+                                if (!useDualPane) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .verticalScroll(rememberScrollState())
+                                            .padding(
+                                                top = if (useImmersiveHero) 0.dp else pageContentPadding.calculateTopPadding(),
+                                                bottom = pageContentPadding.calculateBottomPadding(),
+                                            ),
+                                    ) {
+                                        if (useImmersiveHero) {
+                                            ImmersiveDetailHeroForeground(
+                                                title = title,
+                                                subtitle = subtitle,
+                                                songCount = 0,
+                                                heroHeight = immersiveHeroHeight,
+                                                isSaved = isSaved,
+                                                onPlayAll = {},
+                                                onShuffleAll = {},
+                                                onAddAllToPlaylist = onAddAllToPlaylist,
+                                                onToggleSavePlaylist = onToggleSavePlaylist,
+                                                onCoverLongClick = null,
+                                                titleModifier = Modifier,
+                                                isLoading = true,
+                                            )
+                                        } else {
+                                            DetailHeroSection(
+                                                title = title,
+                                                subtitle = subtitle,
+                                                songCount = 0,
+                                                coverUrl = firstAlbumUrl,
+                                                isSaved = isSaved,
+                                                onPlayAll = {},
+                                                onShuffleAll = {},
+                                                onAddAllToPlaylist = onAddAllToPlaylist,
+                                                onToggleSavePlaylist = onToggleSavePlaylist,
+                                                onCoverLongClick = null,
+                                                coverOverlay = null,
+                                                titleModifier = Modifier,
+                                                isLoading = true,
+                                            )
+                                        }
+                                        repeat(8) { idx ->
+                                            SkeletonSongRow(
+                                                showIndex = showTrackIndex,
+                                                showDivider = idx < 7,
+                                                titleWidthFraction = if (idx % 2 == 0) 0.64f else 0.50f,
+                                                subtitleWidthFraction = if (idx % 2 == 0) 0.36f else 0.44f,
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(top = pageContentPadding.calculateTopPadding()),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(0.42f)
+                                                .fillMaxHeight()
+                                                .verticalScroll(rememberScrollState())
+                                                .padding(
+                                                    start = 16.dp,
+                                                    end = 12.dp,
+                                                    bottom = pageContentPadding.calculateBottomPadding(),
+                                                ),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                        ) {
+                                            DetailHeroSection(
+                                                title = title,
+                                                subtitle = subtitle,
+                                                songCount = 0,
+                                                coverUrl = firstAlbumUrl,
+                                                isSaved = isSaved,
+                                                onPlayAll = {},
+                                                onShuffleAll = {},
+                                                onAddAllToPlaylist = onAddAllToPlaylist,
+                                                onToggleSavePlaylist = onToggleSavePlaylist,
+                                                onCoverLongClick = null,
+                                                coverOverlay = null,
+                                                maxCoverWidth = 260.dp,
+                                                isLoading = true,
+                                            )
+                                        }
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(0.58f)
+                                                .fillMaxHeight()
+                                                .verticalScroll(rememberScrollState())
+                                                .padding(
+                                                    top = 4.dp,
+                                                    end = 8.dp,
+                                                    bottom = pageContentPadding.calculateBottomPadding(),
+                                                ),
+                                        ) {
+                                            repeat(10) { idx ->
+                                                SkeletonSongRow(
+                                                    showIndex = showTrackIndex,
+                                                    showDivider = idx < 9,
+                                                    titleWidthFraction = if (idx % 2 == 0) 0.62f else 0.48f,
+                                                    subtitleWidthFraction = if (idx % 2 == 0) 0.34f else 0.42f,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         1 -> Box(
@@ -668,6 +776,10 @@ fun PlaylistDetailTemplate(
                                     state = listState,
                                     modifier = Modifier
                                         .fillMaxSize()
+                                        .then(
+                                            if (reorderMode) Modifier.blockParentScrollWhileDragging(reorderDragState)
+                                            else Modifier,
+                                        )
                                         .graphicsLayer {
                                             translationY = if (useImmersiveHero) stretchController.visualPullPx else 0f
                                         },
@@ -723,17 +835,20 @@ fun PlaylistDetailTemplate(
                                         }
                                         itemsIndexed(
                                             items = reorderDraft,
-                                            key = { _, song -> "reorder_${song.id}" },
+                                            key = { idx, _ -> stableReorderKeys[idx] },
+                                            contentType = { _, _ -> "reorder_song_row" },
                                         ) { index, song ->
-                                            val rowKey = "reorder_${song.id}"
+                                            val rowKey = stableReorderKeys[index]
                                             ReorderableSongRow(
                                                 song = song,
                                                 index = index,
                                                 itemKey = rowKey,
                                                 dragState = reorderDragState,
-                                                showDivider = index < reorderDraft.lastIndex,
+                                                showDivider = index < reorderDraft.lastIndex && !reorderDragState.isItemActive(rowKey),
                                                 modifier = Modifier
-                                                    .animateItem(placementSpec = SpringPresets.liquidSheet())
+                                                    .animateItem(
+                                                        placementSpec = if (reorderDragState.isItemActive(rowKey)) null else SpringPresets.liquidSheet(),
+                                                    )
                                                     .dragReorderItem(reorderDragState, rowKey),
                                             )
                                         }
@@ -790,6 +905,7 @@ fun PlaylistDetailTemplate(
                                         itemsIndexed(
                                             items = filteredSongs,
                                             key = { idx, song -> "${song.id}_$idx" },
+                                            contentType = { _, _ -> if (selection.active) "selectable_song" else "song" },
                                         ) { index, song ->
                                             if (selection.active) {
                                                 SelectableSongRow(
@@ -848,16 +964,18 @@ fun PlaylistDetailTemplate(
                                         DetailHeroSection(
                                             title = title,
                                             subtitle = subtitle,
-                                            songCount = songs.size,
+                                            songCount = if (reorderMode) 0 else songs.size,
                                             coverUrl = firstAlbumUrl,
                                             isSaved = isSaved,
-                                            onPlayAll = onPlayAll,
-                                            onShuffleAll = onShuffleAll,
-                                            onAddAllToPlaylist = onAddAllToPlaylist,
-                                            onToggleSavePlaylist = onToggleSavePlaylist,
-                                            onCoverLongClick = firstAlbumUrl?.let { url -> { viewerCoverUrl = url } },
+                                            onPlayAll = { if (!reorderMode) onPlayAll() },
+                                            onShuffleAll = { if (!reorderMode) onShuffleAll() },
+                                            onAddAllToPlaylist = if (reorderMode) null else onAddAllToPlaylist,
+                                            onToggleSavePlaylist = if (reorderMode) null else onToggleSavePlaylist,
+                                            onCoverLongClick = if (reorderMode) null else firstAlbumUrl?.let { url -> { viewerCoverUrl = url } },
                                             coverOverlay = coverOverlay,
-                                            maxCoverWidth = 260.dp,
+                                            maxCoverWidth = dualPaneMaxCoverWidth,
+                                            displaySongCount = songs.size,
+                                            modifier = Modifier.graphicsLayer { alpha = if (reorderMode) 0.55f else 1f },
                                         )
                                         if (selection.active && canSelect) {
                                             val uniqueSelectableCount = remember(selectableIds) { selectableIds.distinct().size }
@@ -891,7 +1009,11 @@ fun PlaylistDetailTemplate(
                                         state = listState,
                                         modifier = Modifier
                                             .weight(0.58f)
-                                            .fillMaxHeight(),
+                                            .fillMaxHeight()
+                                            .then(
+                                                if (reorderMode) Modifier.blockParentScrollWhileDragging(reorderDragState)
+                                                else Modifier,
+                                            ),
                                         contentPadding = PaddingValues(
                                             top = 4.dp,
                                             end = 8.dp,
@@ -911,17 +1033,20 @@ fun PlaylistDetailTemplate(
                                             }
                                             itemsIndexed(
                                                 items = reorderDraft,
-                                                key = { _, song -> "reorder_wide_${song.id}" },
+                                                key = { idx, _ -> stableReorderKeys[idx] },
+                                                contentType = { _, _ -> "reorder_song_row_wide" },
                                             ) { index, song ->
-                                                val rowKey = "reorder_wide_${song.id}"
+                                                val rowKey = stableReorderKeys[index]
                                                 ReorderableSongRow(
                                                     song = song,
                                                     index = index,
                                                     itemKey = rowKey,
                                                     dragState = reorderDragState,
-                                                    showDivider = index < reorderDraft.lastIndex,
+                                                    showDivider = index < reorderDraft.lastIndex && !reorderDragState.isItemActive(rowKey),
                                                     modifier = Modifier
-                                                        .animateItem(placementSpec = SpringPresets.liquidSheet())
+                                                        .animateItem(
+                                                            placementSpec = if (reorderDragState.isItemActive(rowKey)) null else SpringPresets.liquidSheet(),
+                                                        )
                                                         .dragReorderItem(reorderDragState, rowKey),
                                                 )
                                             }
@@ -945,6 +1070,7 @@ fun PlaylistDetailTemplate(
                                             itemsIndexed(
                                                 items = filteredSongs,
                                                 key = { idx, song -> "${song.id}_wide_$idx" },
+                                                contentType = { _, _ -> if (selection.active) "selectable_song_wide" else "song_wide" },
                                             ) { index, song ->
                                                 if (selection.active) {
                                                     SelectableSongRow(
@@ -1180,6 +1306,9 @@ internal fun DetailHeroSection(
     coverOverlay: (@Composable androidx.compose.foundation.layout.BoxScope.() -> Unit)? = null,
     titleModifier: Modifier = Modifier,
     maxCoverWidth: Dp = 296.dp,
+    isLoading: Boolean = false,
+    displaySongCount: Int = songCount,
+    modifier: Modifier = Modifier,
 ) {
     val colors = LocalGlassColors.current
     val haptics = LocalHapticFeedback.current
@@ -1187,7 +1316,7 @@ internal fun DetailHeroSection(
     val playLabel = stringResource(R.string.player_play)
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(top = 8.dp, bottom = 22.dp, start = 20.dp, end = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1206,7 +1335,11 @@ internal fun DetailHeroSection(
                     ),
                 )
                 .clip(coverShape)
-                .background(colors.secondaryContent.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
+                .background(
+                    if (isLoading && coverUrl.isNullOrBlank()) skeletonPlaceholderColor(colors.isDark)
+                    else colors.secondaryContent.copy(alpha = if (colors.isDark) 0.16f else 0.10f),
+                )
+                .then(if (isLoading && coverUrl.isNullOrBlank()) Modifier.shimmerEffect() else Modifier)
                 .homeArtworkBorder(coverShape)
                 .then(
                     if (onCoverLongClick != null) {
@@ -1225,12 +1358,14 @@ internal fun DetailHeroSection(
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            SfIcon(
-                symbol = SfSymbol.MusicNote,
-                contentDescription = null,
-                tint = colors.secondaryContent.copy(alpha = 0.45f),
-                size = 44.dp,
-            )
+            if (!isLoading || !coverUrl.isNullOrBlank()) {
+                SfIcon(
+                    symbol = SfSymbol.MusicNote,
+                    contentDescription = null,
+                    tint = colors.secondaryContent.copy(alpha = 0.45f),
+                    size = 44.dp,
+                )
+            }
             if (!coverUrl.isNullOrBlank()) {
                 IanAsyncImage(
                     model = coverUrl,
@@ -1271,13 +1406,22 @@ internal fun DetailHeroSection(
         }
 
         Spacer(Modifier.height(4.dp))
-        Text(
-            text = stringResource(R.string.playlist_song_count_short_format, songCount),
-            style = IosTypography.footnote,
-            fontWeight = FontWeight.Medium,
-            color = colors.secondaryContent,
-            textAlign = TextAlign.Center,
-        )
+        if (isLoading) {
+            SkeletonBox(
+                modifier = Modifier
+                    .padding(vertical = 3.dp)
+                    .width(56.dp)
+                    .height(12.dp),
+            )
+        } else {
+            Text(
+                text = stringResource(R.string.playlist_song_count_short_format, displaySongCount),
+                style = IosTypography.footnote,
+                fontWeight = FontWeight.Medium,
+                color = colors.secondaryContent,
+                textAlign = TextAlign.Center,
+            )
+        }
 
         Spacer(Modifier.height(18.dp))
 
@@ -1685,6 +1829,7 @@ private fun ImmersiveDetailHeroForeground(
     onToggleSavePlaylist: (() -> Unit)?,
     onCoverLongClick: (() -> Unit)?,
     titleModifier: Modifier,
+    isLoading: Boolean = false,
 ) {
     val colors = LocalGlassColors.current
     val haptics = LocalHapticFeedback.current
@@ -1738,13 +1883,22 @@ private fun ImmersiveDetailHeroForeground(
                 )
             }
             Spacer(Modifier.height(4.dp))
-            Text(
-                text = stringResource(R.string.playlist_song_count_short_format, songCount),
-                style = IosTypography.footnote,
-                fontWeight = FontWeight.Medium,
-                color = colors.secondaryContent,
-                textAlign = TextAlign.Center,
-            )
+            if (isLoading) {
+                SkeletonBox(
+                    modifier = Modifier
+                        .padding(vertical = 3.dp)
+                        .width(56.dp)
+                        .height(12.dp),
+                )
+            } else {
+                Text(
+                    text = stringResource(R.string.playlist_song_count_short_format, songCount),
+                    style = IosTypography.footnote,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.secondaryContent,
+                    textAlign = TextAlign.Center,
+                )
+            }
             Spacer(Modifier.height(16.dp))
             DetailHeroActionCapsules(
                 songCount = songCount,

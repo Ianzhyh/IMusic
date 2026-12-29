@@ -164,14 +164,45 @@ fun NewReleasesSheet(
             }
 
             if (state.loading && ((state.tab == 0 && state.albums.isEmpty()) || (state.tab == 1 && state.songs.isEmpty()))) {
-                item(key = "nr-loading") {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(200.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        IanProgressIndicator(color = colors.accent)
+                if (state.tab == 0) {
+                    items(3, key = { "nr_skel_alb_$it" }, contentType = { "nr_skel_alb" }) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(IanHomeCardSpacing),
+                        ) {
+                            repeat(columns) {
+                                com.ianmusica.android.ui.components.SkeletonSquareCard(
+                                    cornerRadius = 12.dp,
+                                    imageBottomGap = 6.dp,
+                                    titleLines = 1,
+                                    titleMinHeight = 18.dp,
+                                    showSubtitle = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    item(key = "nr_skel_song_hdr", contentType = "nr_skel_hdr") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            com.ianmusica.android.ui.components.SkeletonBox(modifier = Modifier.width(84.dp).height(14.dp))
+                            com.ianmusica.android.ui.components.SkeletonBox(modifier = Modifier.width(74.dp).height(28.dp), shape = Capsule())
+                        }
+                    }
+                    items(8, key = { "nr_skel_song_$it" }, contentType = { "nr_skel_song" }) { idx ->
+                        com.ianmusica.android.ui.components.SkeletonSongRow(
+                            showIndex = true,
+                            horizontalPadding = 16.dp,
+                            showDivider = idx < 7,
+                        )
                     }
                 }
             } else if (state.tab == 0) {

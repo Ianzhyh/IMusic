@@ -45,10 +45,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -73,12 +76,17 @@ import com.ianmusica.android.ui.components.IanPinnedListPage
 import com.ianmusica.android.ui.components.IanProgressIndicator
 import com.ianmusica.android.ui.components.IanSmallArtworkLoadingSize
 import com.ianmusica.android.ui.components.LiquidDropletPresence
+import com.ianmusica.android.ui.components.LocalShimmerProgress
+import com.ianmusica.android.ui.components.SkeletonSongRow
 import com.ianmusica.android.ui.components.SongMoreMenuButton
 import com.ianmusica.android.ui.components.SpringPresets
+import com.ianmusica.android.ui.components.adaptiveHorizontalPaddingDp
 import com.ianmusica.android.ui.components.expandableSearchSource
 import com.ianmusica.android.ui.components.homeArtworkBorder
 import com.ianmusica.android.ui.components.iosSwipeBack
 import com.ianmusica.android.ui.components.rememberExpandableSearchAnchor
+import com.ianmusica.android.ui.components.rememberShimmerProgress
+import com.ianmusica.android.ui.components.rememberWindowWidthSizeClass
 import com.ianmusica.android.ui.components.songListDividerColor
 import com.ianmusica.android.ui.library.LocalMusicViewModel
 import com.kyant.capsule.ContinuousRoundedRectangle
@@ -89,8 +97,11 @@ import io.github.neoruaa.glasmio.glass.BottomNavigationContact
 import io.github.neoruaa.glasmio.glass.GlassEmphasis
 import io.github.neoruaa.glasmio.glass.GlassSurface
 import io.github.neoruaa.glasmio.glass.GlassSurfaceStyle
+import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
 import io.github.neoruaa.glasmio.glass.LocalGlassSurfaceStyle
 import io.github.neoruaa.glasmio.glass.LocalIosToolbarActionGroup
+import io.github.neoruaa.glasmio.glass.glasmioMenuAnchor
+import io.github.neoruaa.glasmio.glass.rememberGlasmioMenuAnchorState
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.icons.SfSymbol
@@ -102,6 +113,8 @@ import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
 import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
 import io.github.neoruaa.glasmio.ui.GlasmioIconButton
 import io.github.neoruaa.glasmio.ui.GlasmioListRow
+import io.github.neoruaa.glasmio.ui.GlasmioMenu
+import io.github.neoruaa.glasmio.ui.GlasmioMenuItem
 import io.github.neoruaa.glasmio.ui.GlasmioSectionTitle
 import io.github.neoruaa.glasmio.ui.GlasmioSegmentedControl
 
@@ -202,6 +215,8 @@ fun DownloadsPage(
     currentSongmid: String = "",
     isPlaying: Boolean = false,
     initialTab: OfflineTab = OfflineTab.ALL,
+    /** 平板处于顶级 TabBar/侧边栏切换形态时隐藏返回按钮，避免与左上侧边栏/顶栏冲突。 */
+    showBackButton: Boolean = true,
     bottomPadding: Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
@@ -305,7 +320,18 @@ fun DownloadsPage(
     val canRescanLocal = localPermissionGranted && selectedTab != OfflineTab.DOWNLOADED
     val canRematchLocal = localSongs.isNotEmpty() && selectedTab != OfflineTab.DOWNLOADED
     val canClearDownloads = downloads.isNotEmpty() && selectedTab != OfflineTab.LOCAL
-    val hasAnyTopAction = canSearch || canRescanLocal || canRematchLocal || canClearDownloads
+    val moreMenuCount = (if (canRematchLocal) 1 else 0) +
+        (if (canRescanLocal) 1 else 0) +
+        (if (canClearDownloads) 1 else 0)
+    val hasAnyTopAction = canSearch || moreMenuCount > 0
+    var moreMenuExpanded by remember { mutableStateOf(false) }
+    val moreMenuAnchor = rememberGlasmioMenuAnchorState()
+    var moreMenuBounds by remember { mutableStateOf<Rect?>(null) }
+    val blurBackdrop = LocalBlurBackdrop.current
+    val horizontalPadding = maxOf(
+        IanHomeRowHorizontalPadding,
+        adaptiveHorizontalPaddingDp(rememberWindowWidthSizeClass()).dp,
+    )
 
     val pageCanvas = if (colors.isDark) colors.groupedBackground else Color.White
     val actionBackdrop = rememberCanvasBackdrop { drawRect(pageCanvas) }
@@ -313,17 +339,17 @@ fun DownloadsPage(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .iosSwipeBack(enabled = !searchShowing, onBack = onBack),
+            .iosSwipeBack(enabled = showBackButton && !searchShowing, onBack = onBack),
     ) {
         IanPinnedListPage(
             title = if (searchShowing) "" else pageTitle,
             subtitle = if (searchShowing) null else summary,
             bottomPadding = bottomPadding,
             horizontalContentPadding = 0.dp,
-            largeTitleHorizontalPadding = IanHomeRowHorizontalPadding,
+            largeTitleHorizontalPadding = horizontalPadding,
             verticalArrangement = Arrangement.spacedBy(0.dp),
             backgroundColor = pageCanvas,
-            onNavigateBack = if (searchShowing) null else onBack,
+            onNavigateBack = if (searchShowing || !showBackButton) null else onBack,
             isRefreshing = localLoading && selectedTab != OfflineTab.DOWNLOADED,
             onRefresh = if (localPermissionGranted && selectedTab != OfflineTab.DOWNLOADED) {
                 { localMusicViewModel.load() }
@@ -347,48 +373,72 @@ fun DownloadsPage(
                                 SfIcon(symbol = SfSymbol.Search, contentDescription = searchDesc)
                             }
                         }
-                        if (canRematchLocal) {
-                            GlasmioIconButton(
-                                onClick = { localMusicViewModel.rematchAllMetadata() },
-                                nativeNavigationFlex = true,
-                            ) {
-                                SfIcon(
-                                    systemName = "sparkles",
-                                    contentDescription = stringResource(R.string.local_rematch_metadata),
-                                    tint = colors.accent,
-                                    size = 18.dp,
-                                )
-                            }
-                        }
-                        if (canRescanLocal) {
-                            GlasmioIconButton(
-                                onClick = { localMusicViewModel.load() },
-                                enabled = !localLoading,
-                                nativeNavigationFlex = true,
-                            ) {
-                                if (localLoading) {
-                                    IanProgressIndicator(color = colors.content, size = 16.dp)
-                                } else {
-                                    SfIcon(
-                                        systemName = "arrow.clockwise",
-                                        contentDescription = stringResource(R.string.offline_rescan_local),
-                                        tint = colors.content,
-                                        size = 18.dp,
+                        if (moreMenuCount > 0) {
+                            GlasmioMenu(
+                                expanded = moreMenuExpanded,
+                                onExpandedChange = { moreMenuExpanded = it },
+                                itemCount = moreMenuCount,
+                                backdrop = blurBackdrop,
+                                menuAnchorState = moreMenuAnchor,
+                                externalAnchorBounds = moreMenuBounds,
+                                anchor = { onOpen ->
+                                    GlasmioIconButton(
+                                        onClick = onOpen,
+                                        nativeNavigationFlex = true,
+                                        modifier = Modifier
+                                            .glasmioMenuAnchor(moreMenuAnchor, onOpenMenu = onOpen)
+                                            .onGloballyPositioned { coords ->
+                                                val b = coords.boundsInWindow()
+                                                if (!b.isEmpty) moreMenuBounds = b
+                                            },
+                                    ) {
+                                        if (localLoading && !moreMenuExpanded) {
+                                            IanProgressIndicator(color = colors.content, size = 16.dp)
+                                        } else {
+                                            SfIcon(
+                                                symbol = SfSymbol.Ellipsis,
+                                                contentDescription = stringResource(R.string.track_more_actions),
+                                                tint = colors.content,
+                                                size = 18.dp,
+                                            )
+                                        }
+                                    }
+                                },
+                            ) { childBackdrop, close ->
+                                if (canRematchLocal) {
+                                    GlasmioMenuItem(
+                                        title = stringResource(R.string.local_rematch_metadata),
+                                        systemName = "sparkles",
+                                        backdrop = childBackdrop,
+                                        onClick = {
+                                            close()
+                                            localMusicViewModel.rematchAllMetadata()
+                                        },
                                     )
                                 }
-                            }
-                        }
-                        if (canClearDownloads) {
-                            GlasmioIconButton(
-                                onClick = { showClearDialog = true },
-                                nativeNavigationFlex = true,
-                            ) {
-                                SfIcon(
-                                    systemName = "trash",
-                                    contentDescription = stringResource(R.string.downloads_clear_all),
-                                    tint = colors.destructive,
-                                    size = 18.dp,
-                                )
+                                if (canRescanLocal) {
+                                    GlasmioMenuItem(
+                                        title = stringResource(R.string.offline_rescan_local),
+                                        systemName = "arrow.clockwise",
+                                        backdrop = childBackdrop,
+                                        onClick = {
+                                            close()
+                                            if (!localLoading) localMusicViewModel.load()
+                                        },
+                                    )
+                                }
+                                if (canClearDownloads) {
+                                    GlasmioMenuItem(
+                                        title = stringResource(R.string.downloads_clear_all),
+                                        systemName = "trash",
+                                        destructive = true,
+                                        backdrop = childBackdrop,
+                                        onClick = {
+                                            close()
+                                            showClearDialog = true
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -515,14 +565,18 @@ fun DownloadsPage(
                 }
 
                 selectedTab == OfflineTab.LOCAL && localLoading && localSongs.isEmpty() -> {
-                    item(key = "local-scanning") {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(220.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            IanProgressIndicator(color = colors.accent)
+                    item(key = "local-scanning", contentType = "local_skeleton") {
+                        val shimmerProgress = rememberShimmerProgress()
+                        CompositionLocalProvider(LocalShimmerProgress provides shimmerProgress) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                repeat(8) { idx ->
+                                    SkeletonSongRow(
+                                        showDivider = idx < 7,
+                                        titleWidthFraction = if (idx % 2 == 0) 0.62f else 0.48f,
+                                        subtitleWidthFraction = if (idx % 2 == 0) 0.36f else 0.44f,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -619,10 +673,10 @@ fun DownloadsPage(
                             ) {
                                 GlassSurface(
                                     onClick = { playEntries(filteredTracks.ifEmpty { tabTracks }, 0) },
-                                    emphasis = GlassEmphasis.Regular,
+                                    emphasis = GlassEmphasis.Prominent,
                                     style = GlassSurfaceStyle.Navigation,
                                     shape = Capsule(),
-                                    navigationSurfaceColor = colors.accent.copy(alpha = 0.22f),
+                                    navigationSurfaceColor = colors.accent,
                                     backdrop = actionBackdrop,
                                     nativeNavigationFlex = true,
                                     modifier = Modifier
@@ -636,14 +690,14 @@ fun DownloadsPage(
                                         SfIcon(
                                             systemName = "play.fill",
                                             contentDescription = null,
-                                            tint = colors.accent,
+                                            tint = Color.White,
                                             size = 16.dp,
                                         )
                                         Text(
                                             text = stringResource(R.string.browse_play_all),
                                             style = IosTypography.subheadline,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = colors.accent,
+                                            color = Color.White,
                                             maxLines = 1,
                                             softWrap = false,
                                         )

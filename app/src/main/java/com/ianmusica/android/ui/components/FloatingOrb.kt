@@ -31,6 +31,8 @@ import io.github.neoruaa.glasmio.icons.SfSymbol
  *
  * @param symbol SF Symbols 语义名（参与透镜折射的真实字形）
  */
+private val FloatingOrbShape = ContinuousRoundedRectangle(GlassDimensions().iconButtonSize)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FloatingOrb(
@@ -40,13 +42,6 @@ fun FloatingOrb(
     modifier: Modifier = Modifier
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val pressProgress by animateFloatAsState(
-        targetValue = if (isPressed) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.6f, stiffness = 400f),
-        label = "orbPress"
-    )
-    val orbShape = ContinuousRoundedRectangle(GlassDimensions().iconButtonSize)
 
     GlassSurface(
         modifier = modifier
@@ -57,10 +52,9 @@ fun FloatingOrb(
                 onClick = onClick
             ),
         backdrop = backdrop,
-        shape = orbShape,
+        shape = FloatingOrbShape,
         emphasis = GlassEmphasis.Regular,
         pressHighlight = { null },
-        pressResetKey = pressProgress,
         contentAlignment = Alignment.Center,
     ) {
         SfIcon(

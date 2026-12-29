@@ -87,12 +87,17 @@ fun PortraitRecommendCard(
     showPlayBadge: Boolean = true,
 ) {
     val context = LocalContext.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
     val colors = LocalGlassColors.current
     val coverModel = coverUrl.takeIf { it.isNotBlank() }
-    val coverRequest = remember(context, coverModel) {
+    val decodeSizePx = remember(cardWidth, density) {
+        with(density) { cardWidth.roundToPx().coerceIn(160, 560) }
+    }
+    val coverRequest = remember(context, coverModel, decodeSizePx) {
         coverModel?.let {
             ImageRequest.Builder(context)
                 .data(it)
+                .size(decodeSizePx, decodeSizePx)
                 .crossfade(false)
                 .allowHardware(false)
                 .build()

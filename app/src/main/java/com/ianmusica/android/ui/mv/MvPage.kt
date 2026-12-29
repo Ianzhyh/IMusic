@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -56,12 +57,16 @@ import com.ianmusica.android.ui.components.IanAsyncImage
 import com.ianmusica.android.ui.components.IanHomeRowHorizontalPadding
 import com.ianmusica.android.ui.components.IanPinnedListPage
 import com.ianmusica.android.ui.components.IanProgressIndicator
+import com.ianmusica.android.ui.components.LocalShimmerProgress
+import com.ianmusica.android.ui.components.SkeletonBox
+import com.ianmusica.android.ui.components.SkeletonMvCard
 import com.ianmusica.android.ui.components.SpringPresets
 import com.ianmusica.android.ui.components.adaptiveHorizontalPaddingDp
 import com.ianmusica.android.ui.components.homeArtworkBorder
 import com.ianmusica.android.ui.components.iosSwipeBack
+import com.ianmusica.android.ui.components.rememberSettledContentWidthDp
+import com.ianmusica.android.ui.components.rememberShimmerProgress
 import com.ianmusica.android.ui.components.rememberWindowWidthSizeClass
-import com.ianmusica.android.ui.components.shouldUseTabletLayout
 import com.kyant.capsule.ContinuousRoundedRectangle
 import com.kyant.shapes.Capsule
 import io.github.neoruaa.glasmio.core.IosTypography
@@ -100,16 +105,32 @@ fun MvPage(
     val colors = LocalGlassColors.current
     val haptics = LocalHapticFeedback.current
     val listState = rememberLazyListState()
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    val isCompactLandscape = com.ianmusica.android.ui.components.isCompactLandscape(
+        configuration.screenWidthDp,
+        configuration.screenHeightDp,
+    )
     val widthSizeClass = rememberWindowWidthSizeClass()
-    val useTabletLayout = shouldUseTabletLayout(widthSizeClass)
+    val contentWidthDp = rememberSettledContentWidthDp()
     val horizontalPadding = maxOf(IanHomeRowHorizontalPadding, adaptiveHorizontalPaddingDp(widthSizeClass).dp)
-    val columns = if (useTabletLayout) 3 else 2
+    val columns = when {
+        contentWidthDp >= 1040 -> 4
+        contentWidthDp >= 680 -> 3
+        else -> 2
+    }
+    val spotlightHeight = remember(contentWidthDp, horizontalPadding, isCompactLandscape, configuration.screenHeightDp) {
+        val innerWidth = (contentWidthDp - horizontalPadding.value * 2f).coerceAtLeast(280f)
+        val maxH = if (isCompactLandscape) (configuration.screenHeightDp * 0.50f).coerceIn(148f, 196f) else 340f
+        (innerWidth * (9f / 16f)).coerceIn(if (isCompactLandscape) 140f else 180f, maxH).dp
+    }
 
     val heroShape = remember { ContinuousRoundedRectangle(20.dp) }
     val cardShape = remember { ContinuousRoundedRectangle(14.dp) }
     val badgeShape = remember { Capsule() }
 
-    val success = state as? MvUiState.Success
+    val activeOrder = state.order
+    val activeArea = state.area
+    val activeVersion = state.version
 
     IanPinnedListPage(
         title = stringResource(R.string.mv_title),
@@ -143,7 +164,7 @@ fun MvPage(
             }
             GlasmioSegmentedControl(
                 items = segments,
-                selected = success?.order ?: MvFilter.ORDER_HOT,
+                selected = activeOrder,
                 onSelected = { newOrder ->
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     viewModel.reload(newOrder = newOrder, encryptUin = userEncryptUin)
@@ -154,11 +175,11 @@ fun MvPage(
             )
         }
 
-        if ((success?.order ?: MvFilter.ORDER_HOT) != MvFilter.ORDER_FAVORITES) {
+        if (activeOrder != MvFilter.ORDER_FAVORITES) {
             item(key = "mv-filters") {
                 MvFilterRows(
-                    area = success?.area ?: MvFilter.AREA_ALL,
-                    version = success?.version ?: MvFilter.VERSION_ALL,
+                    area = activeArea,
+                    version = activeVersion,
                     horizontalPadding = horizontalPadding,
                     onArea = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -173,14 +194,36 @@ fun MvPage(
         }
 
         when (val s = state) {
-            is MvUiState.Loading -> item(key = "mv-loading") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 72.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    IanProgressIndicator(color = colors.content, size = 26.dp)
+            is MvUiState.Loading -> item(key = "mv-loading", contentType = "mv_skeleton") {
+                val shimmerProgress = rememberShimmerProgress()
+                CompositionLocalProvider(LocalShimmerProgress provides shimmerProgress) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = horizontalPadding),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        SkeletonBox(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(spotlightHeight),
+                            shape = heroShape,
+                        )
+                        repeat(3) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                repeat(columns) {
+                                    SkeletonMvCard(
+                                        modifier = Modifier.weight(1f),
+                                        aspectRatio = 16f / 10f,
+                                        cornerRadius = 14.dp,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -205,11 +248,12 @@ fun MvPage(
                     }
                 } else {
                     val spotlight = s.items.first()
-                    item(key = "mv-spotlight-${spotlight.vid}") {
+                    item(key = "mv-spotlight-${spotlight.vid}", contentType = "mv_spotlight") {
                         MvSpotlightHeroCard(
                             mv = spotlight,
                             shape = heroShape,
                             badgeShape = badgeShape,
+                            cardHeight = spotlightHeight,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = horizontalPadding),
@@ -404,6 +448,7 @@ private fun MvSpotlightHeroCard(
     mv: MvPreview,
     shape: ContinuousRoundedRectangle,
     badgeShape: Capsule,
+    cardHeight: Dp,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
@@ -430,7 +475,7 @@ private fun MvSpotlightHeroCard(
                 scaleX = s
                 scaleY = s
             }
-            .aspectRatio(16f / 9f)
+            .height(cardHeight)
             .clip(shape)
             .homeArtworkBorder(shape)
             .clickable(

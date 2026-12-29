@@ -587,13 +587,32 @@ class HomeViewModel @Inject constructor(
         val cloudEntries = runCatching { accountRepository.fetchFrequentEntries(FREQUENT_LIMIT) }
             .getOrDefault(emptyList())
 
-        // 本地真实计数（Room playCount：每次播放 +1，云同步时按 listenCnt 抬升），同时作为补齐源
-        val localPool = runCatching { musicRepository.recentSongsFlow.first() }.getOrDefault(emptyList()) +
-            runCatching { musicRepository.favoriteSongsFlow.first() }.getOrDefault(emptyList())
-        val localSorted = localPool
-            .filter { it.songmid.isNotBlank() && !LocalTrackIds.isLocalTrackId(it.songmid) }
-            .distinctBy { it.songmid }
-            .sortedByDescending { it.playCount }
+        // 本地真实计数：单趟去重 + O(N log K) 最小堆只取 Top FREQUENT_LIMIT，避免对 15,000 首做全量 O(N log N) 排序
+        val recentPool = runCatching { musicRepository.recentSongsFlow.first() }.getOrDefault(emptyList())
+        val favPool = runCatching { musicRepository.favoriteSongsFlow.first() }.getOrDefault(emptyList())
+        val seenLocalMids = HashSet<String>((recentPool.size + favPool.size).coerceAtLeast(16))
+        val topHeap = java.util.PriorityQueue<com.ianmusica.android.domain.PlaylistItem>(
+            FREQUENT_LIMIT + 1,
+            compareBy<com.ianmusica.android.domain.PlaylistItem> { it.playCount },
+        )
+        fun considerLocal(list: List<com.ianmusica.android.domain.PlaylistItem>) {
+            for (item in list) {
+                val mid = item.songmid
+                if (mid.isBlank() || LocalTrackIds.isLocalTrackId(mid) || !seenLocalMids.add(mid)) continue
+                if (topHeap.size < FREQUENT_LIMIT) {
+                    topHeap.offer(item)
+                } else if (item.playCount > (topHeap.peek()?.playCount ?: Int.MIN_VALUE)) {
+                    topHeap.poll()
+                    topHeap.offer(item)
+                }
+            }
+        }
+        considerLocal(recentPool)
+        considerLocal(favPool)
+        val localSorted = ArrayList<com.ianmusica.android.domain.PlaylistItem>(topHeap.size).apply {
+            while (topHeap.isNotEmpty()) add(topHeap.poll())
+            reverse()
+        }
 
         if (cloudEntries.isNotEmpty()) {
             // 先把云端常听基数以只升不降方式落盘到 Room，随后本地每次播放 +1 才能从云端基数继续往上累加
@@ -663,7 +682,11 @@ class HomeViewModel @Inject constructor(
     private suspend fun loadSongsForYou(): List<Song> {
         val recent = runCatching { musicRepository.recentSongsFlow.first() }.getOrDefault(emptyList())
         val favorites = runCatching { musicRepository.favoriteSongsFlow.first() }.getOrDefault(emptyList())
-        val knownSongIds = (recent + favorites).map { it.songmid }.filter { it.isNotEmpty() }.toSet()
+        // 单次 HashSet 填充，避免拼接与链式 map/filter 分配 3 份 15k 中间列表
+        val knownSongIds = HashSet<String>(recent.size + favorites.size).apply {
+            for (item in recent) if (item.songmid.isNotEmpty()) add(item.songmid)
+            for (item in favorites) if (item.songmid.isNotEmpty()) add(item.songmid)
+        }
 
         // 云端真实听歌排行优先（「常听」的权威数据），空则回落本地画像
         val cloudSeeds = runCatching { accountRepository.fetchFrequentSeedSongmids(SEED_ARTIST_LIMIT) }

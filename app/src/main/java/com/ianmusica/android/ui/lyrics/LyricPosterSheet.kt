@@ -73,6 +73,7 @@ import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.ianmusica.android.R
+import com.ianmusica.android.domain.LyricFontPreset
 import com.ianmusica.android.playback.AlbumPalette
 import com.ianmusica.android.ui.components.AppToastManager
 import com.ianmusica.android.ui.components.IanBottomSheet
@@ -251,6 +252,8 @@ fun LyricPosterSheet(
     songArtist: String,
     coverUrl: String,
     albumPalette: AlbumPalette?,
+    lyricFontPreset: LyricFontPreset = LyricFontPreset.APPLE,
+    customFontPath: String = "",
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -311,11 +314,12 @@ fun LyricPosterSheet(
         }
     }
 
-    LaunchedEffect(lines, songTitle, songArtist, coverBitmap, albumPalette, config) {
+    LaunchedEffect(lines, songTitle, songArtist, coverBitmap, albumPalette, config, lyricFontPreset, customFontPath) {
         val previewH = 900
         val previewW = (previewH * config.ratio.aspect).toInt().coerceIn(480, 900)
         val rendered = withContext(Dispatchers.Default) {
             renderLyricPosterBitmap(
+                context = context,
                 lines = lines,
                 songTitle = songTitle,
                 songArtist = songArtist,
@@ -324,6 +328,8 @@ fun LyricPosterSheet(
                 config = config,
                 widthPx = previewW,
                 heightPx = previewH,
+                lyricFontPreset = lyricFontPreset,
+                customFontPath = customFontPath,
             )
         }
         previewBitmap = rendered
@@ -602,6 +608,7 @@ fun LyricPosterSheet(
                                 val saved = withContext(Dispatchers.IO) {
                                     runCatching {
                                         val full = renderLyricPosterBitmap(
+                                            context = context,
                                             lines = lines,
                                             songTitle = songTitle,
                                             songArtist = songArtist,
@@ -610,6 +617,8 @@ fun LyricPosterSheet(
                                             config = config,
                                             widthPx = config.ratio.widthPx,
                                             heightPx = config.ratio.heightPx,
+                                            lyricFontPreset = lyricFontPreset,
+                                            customFontPath = customFontPath,
                                         )
                                         val ok = savePosterToGallery(context, full, songTitle)
                                         full.recycle()
@@ -656,6 +665,7 @@ fun LyricPosterSheet(
                                 val shared = withContext(Dispatchers.IO) {
                                     runCatching {
                                         val full = renderLyricPosterBitmap(
+                                            context = context,
                                             lines = lines,
                                             songTitle = songTitle,
                                             songArtist = songArtist,
@@ -664,6 +674,8 @@ fun LyricPosterSheet(
                                             config = config,
                                             widthPx = config.ratio.widthPx,
                                             heightPx = config.ratio.heightPx,
+                                            lyricFontPreset = lyricFontPreset,
+                                            customFontPath = customFontPath,
                                         )
                                         val file = writePosterToShareCache(context, full)
                                         full.recycle()
@@ -781,9 +793,11 @@ private data class PosterInkPalette(
     val subInk: Int,
     val faintInk: Int,
     val frameStroke: Int,
+    val sansTypefaceResolver: (Int) -> Typeface = { w -> Typeface.create(Typeface.SANS_SERIF, w, false) },
 )
 
 private fun renderLyricPosterBitmap(
+    context: Context,
     lines: List<LyricPosterLine>,
     songTitle: String,
     songArtist: String,
@@ -792,13 +806,20 @@ private fun renderLyricPosterBitmap(
     config: PosterConfig,
     widthPx: Int,
     heightPx: Int,
+    lyricFontPreset: LyricFontPreset = LyricFontPreset.APPLE,
+    customFontPath: String = "",
 ): Bitmap {
     val bmp = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
     val canvas = AndroidCanvas(bmp)
     val w = widthPx.toFloat()
     val h = heightPx.toFloat()
 
-    val ink = drawPosterBackdrop(canvas, w, h, cover, palette, config)
+    val sansResolver: (Int) -> Typeface = { weight ->
+        LyricTypography.resolveAndroidTypeface(context, lyricFontPreset, customFontPath, weight)
+    }
+    val ink = drawPosterBackdrop(canvas, w, h, cover, palette, config).copy(
+        sansTypefaceResolver = sansResolver,
+    )
     val padX = w * 0.088f
     val contentW = (w - padX * 2f).toInt().coerceAtLeast(100)
     val effectiveLines = lines.map { line ->
@@ -1147,7 +1168,7 @@ private fun drawGalleryPoster(
     val metaPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ink.subInk
         textSize = w * 0.031f
-        typeface = posterTypeface(config.font, 500)
+        typeface = posterTypeface(config.font, 500, ink)
     }
     val wmReserve = if (config.showWatermark) w * 0.16f else 0f
     val ellipsized = android.text.TextUtils.ellipsize(
@@ -1194,7 +1215,7 @@ private fun drawCinemaPoster(
     val metaPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ink.subInk
         textSize = w * 0.031f
-        typeface = posterTypeface(config.font, 500)
+        typeface = posterTypeface(config.font, 500, ink)
         textAlign = Paint.Align.CENTER
         letterSpacing = 0.03f
     }
@@ -1250,8 +1271,8 @@ private fun drawAutoFittedLyricsBlock(
         val mainPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = ink.mainInk
             textSize = fontSize
-            typeface = posterTypeface(config.font, 700)
-            letterSpacing = if (config.font == PosterFont.SANS) -0.018f else 0.005f
+            typeface = posterTypeface(config.font, 700, ink)
+            letterSpacing = if (config.font == PosterFont.SANS) -0.022f else 0.005f
             if (!ink.isLightBg) {
                 setShadowLayer(canvasW * 0.016f, 0f, canvasW * 0.004f, 0x28000000)
             }
@@ -1259,8 +1280,8 @@ private fun drawAutoFittedLyricsBlock(
         val transPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = ink.subInk
             textSize = fontSize * 0.54f
-            typeface = posterTypeface(config.font, 500)
-            letterSpacing = if (config.font == PosterFont.SANS) -0.008f else 0f
+            typeface = posterTypeface(config.font, 500, ink)
+            letterSpacing = if (config.font == PosterFont.SANS) -0.010f else 0f
         }
         val blockGap = fontSize * 0.46f
         val transGap = fontSize * 0.14f
@@ -1384,13 +1405,13 @@ private fun drawTrackMeta(
     val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ink.mainInk
         textSize = w * 0.040f
-        typeface = posterTypeface(font, 600)
-        letterSpacing = if (font == PosterFont.SANS) -0.01f else 0f
+        typeface = posterTypeface(font, 600, ink)
+        letterSpacing = if (font == PosterFont.SANS) -0.016f else 0f
     }
     val artistPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ink.subInk
         textSize = w * 0.032f
-        typeface = posterTypeface(font, 400)
+        typeface = posterTypeface(font, 400, ink)
     }
     val safeTitle = android.text.TextUtils.ellipsize(
         songTitle.ifBlank { "IMusic" }, titlePaint, maxW, android.text.TextUtils.TruncateAt.END,
@@ -1424,9 +1445,9 @@ private fun drawWatermark(
     canvas.drawText("IMusic", x, y, brandPaint)
 }
 
-private fun posterTypeface(font: PosterFont, weight: Int): Typeface {
-    val base = if (font == PosterFont.SERIF) Typeface.SERIF else Typeface.SANS_SERIF
-    return Typeface.create(base, weight, false)
+private fun posterTypeface(font: PosterFont, weight: Int, ink: PosterInkPalette): Typeface {
+    if (font == PosterFont.SERIF) return Typeface.create(Typeface.SERIF, weight, false)
+    return ink.sansTypefaceResolver(weight)
 }
 
 /** 64×64 双遍可分离盒式模糊（约 1ms），输出零色块的丝滑流光封面底衬。 */

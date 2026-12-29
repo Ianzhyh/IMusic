@@ -94,8 +94,17 @@ fun PlayerControls(
     onSkipPrevious: () -> Unit,
     onToggleShuffle: () -> Unit = {},
     onToggleRepeat: () -> Unit = {},
+    compact: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    val modeButtonSize = if (compact) 36.dp else 44.dp
+    val modeIconSize = if (compact) 17.dp else 20.dp
+    val skipButtonSize = if (compact) 44.dp else 56.dp
+    val skipIconSize = if (compact) 23.dp else 30.dp
+    val playButtonSize = if (compact) 58.dp else 76.dp
+    val playIconSize = if (compact) 34.dp else 44.dp
+    val bufferIndicatorSize = if (compact) 26.dp else 32.dp
+
     Row(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -106,27 +115,29 @@ fun PlayerControls(
             systemName = "shuffle",
             contentDescription = stringResource(R.string.action_shuffle),
             active = uiState.shuffleMode,
+            buttonSize = modeButtonSize,
+            iconSize = modeIconSize,
             onClick = onToggleShuffle,
         )
 
         // Skip Previous
         PlayerTransportButton(
             onClick = onSkipPrevious,
-            size = 56.dp,
+            size = skipButtonSize,
             contentDescription = stringResource(R.string.player_previous),
         ) {
             SfIcon(
                 systemName = "backward.fill",
                 contentDescription = null,
                 tint = Color.White,
-                size = 30.dp,
+                size = skipIconSize,
             )
         }
 
         // Play / Pause（纯净悬浮图标，静态无灰底圆，仅按压时轻反馈）
         PlayerTransportButton(
             onClick = onPlayPause,
-            size = 76.dp,
+            size = playButtonSize,
             highlightCircle = false,
             contentDescription = stringResource(
                 if (uiState.isPlaying) R.string.player_pause else R.string.player_play,
@@ -145,14 +156,14 @@ fun PlayerControls(
                 if (buffering) {
                     IanProgressIndicator(
                         color = Color.White,
-                        size = 32.dp,
+                        size = bufferIndicatorSize,
                     )
                 } else {
                     SfIcon(
                         systemName = if (playing) "pause.fill" else "play.fill",
                         contentDescription = null,
                         tint = Color.White,
-                        size = 44.dp,
+                        size = playIconSize,
                         modifier = Modifier.offset(x = if (playing) 0.dp else 2.dp),
                     )
                 }
@@ -162,14 +173,14 @@ fun PlayerControls(
         // Skip Next
         PlayerTransportButton(
             onClick = onSkipNext,
-            size = 56.dp,
+            size = skipButtonSize,
             contentDescription = stringResource(R.string.player_next),
         ) {
             SfIcon(
                 systemName = "forward.fill",
                 contentDescription = null,
                 tint = Color.White,
-                size = 30.dp,
+                size = skipIconSize,
             )
         }
 
@@ -178,6 +189,8 @@ fun PlayerControls(
             systemName = if (uiState.repeatMode == RepeatMode.ONE) "repeat.1" else "repeat",
             contentDescription = null,
             active = uiState.repeatMode != RepeatMode.OFF,
+            buttonSize = modeButtonSize,
+            iconSize = modeIconSize,
             onClick = onToggleRepeat,
         )
     }
@@ -239,6 +252,8 @@ private fun PlayerModeToggleButton(
     systemName: String,
     contentDescription: String?,
     active: Boolean,
+    buttonSize: Dp = 44.dp,
+    iconSize: Dp = 20.dp,
     onClick: () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -266,7 +281,7 @@ private fun PlayerModeToggleButton(
 
     Box(
         modifier = Modifier
-            .size(44.dp)
+            .size(buttonSize)
             .graphicsLayer {
                 val s = scaleState.value
                 scaleX = s
@@ -290,7 +305,7 @@ private fun PlayerModeToggleButton(
             systemName = systemName,
             contentDescription = contentDescription,
             tint = tint,
-            size = 20.dp,
+            size = iconSize,
             weight = FontWeight.Medium,
         )
         // 激活态仅以精致纯白微圆点提示，摒弃灰底方块，保持画面通透纯净
@@ -417,6 +432,7 @@ fun ProgressSection(
                         onDragStart = { start ->
                             pendingSeekMs = null
                             dragFraction = computeRailFraction(start.x, size.width.toFloat(), isRtl)
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         },
                         onHorizontalDrag = { change, _ ->
                             change.consume()
@@ -445,6 +461,7 @@ fun ProgressSection(
                         alpha = trackAlphaState.value.coerceIn(0f, 1f)
                     },
             ) {
+                if (size.width <= 1f || size.height <= 1f) return@Canvas
                 val livePos = positionState.value.coerceAtLeast(0L)
                 val waitingFraction = pendingSeekMs?.takeIf { abs(livePos - it) > 1000L }
                     ?.let { if (durationValid) it.toFloat() / durationMs else null }
@@ -452,7 +469,7 @@ fun ProgressSection(
                     (dragFraction ?: waitingFraction ?: (livePos.toDouble() / durationMs).toFloat()).coerceIn(0f, 1f)
                 } else 0f
 
-                val trackHeight = thicknessState.value.toPx().coerceIn(1f, size.height)
+                val trackHeight = thicknessState.value.toPx().coerceIn(1f, size.height.coerceAtLeast(1f))
                 val top = (size.height - trackHeight) / 2f
                 val radius = trackHeight / 2f
                 val activeWidth = size.width * fraction
@@ -505,66 +522,90 @@ fun ProgressSection(
                 ),
             )
         }
-        Box(
+        ProgressTimeRow(
+            displaySecState = displaySecState,
+            durationMs = durationMs,
+            durationValid = durationValid,
+            audioQualityLabel = uiState.audioQualityLabel,
+            tightMetricStyle = tightMetricStyle,
+            qualityBadgeStyle = qualityBadgeStyle,
+            scaleState = scaleState,
+            labelAlphaState = labelAlphaState,
+        )
+    }
+}
+
+/** 独立收敛 1Hz 离散秒数读取：仅重组左右两个时间 Text，不连累进度条 Canvas 与手势修饰符。 */
+@Composable
+private fun ProgressTimeRow(
+    displaySecState: State<Long>,
+    durationMs: Long,
+    durationValid: Boolean,
+    audioQualityLabel: String,
+    tightMetricStyle: TextStyle,
+    qualityBadgeStyle: TextStyle,
+    scaleState: State<Float>,
+    labelAlphaState: State<Float>,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(22.dp)
+            .padding(horizontal = 1.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        val displayPosMs = displaySecState.value * 1000L
+        Text(
+            text = formatIntervalMs(displayPosMs),
+            style = tightMetricStyle,
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier
-                .fillMaxWidth()
-                .height(22.dp)
-                .padding(horizontal = 1.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            val displayPosMs = displaySecState.value * 1000L
-            Text(
-                text = formatIntervalMs(displayPosMs),
-                style = tightMetricStyle,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .graphicsLayer {
-                        val s = scaleState.value
-                        scaleX = s
-                        scaleY = s
-                        alpha = labelAlphaState.value.coerceIn(0f, 1f)
-                    },
-            )
+                .align(Alignment.CenterStart)
+                .graphicsLayer {
+                    val s = scaleState.value
+                    scaleX = s
+                    scaleY = s
+                    alpha = labelAlphaState.value.coerceIn(0f, 1f)
+                },
+        )
 
-            if (uiState.audioQualityLabel.isNotBlank()) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .clip(ContinuousRoundedRectangle(6.dp))
-                        .background(Color(0x1EFFFFFF))
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = uiState.audioQualityLabel,
-                        style = qualityBadgeStyle,
-                        color = Color.White.copy(alpha = 0.72f),
-                        maxLines = 1,
-                        textAlign = TextAlign.Center,
-                    )
-                }
+        if (audioQualityLabel.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(ContinuousRoundedRectangle(6.dp))
+                    .background(Color(0x1EFFFFFF))
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = audioQualityLabel,
+                    style = qualityBadgeStyle,
+                    color = Color.White.copy(alpha = 0.72f),
+                    maxLines = 1,
+                    textAlign = TextAlign.Center,
+                )
             }
-
-            Text(
-                text = if (durationValid) "-${formatIntervalMs((durationMs - displayPosMs).coerceAtLeast(0L))}" else "-:--",
-                style = tightMetricStyle,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.End,
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .graphicsLayer {
-                        val s = scaleState.value
-                        scaleX = s
-                        scaleY = s
-                        alpha = labelAlphaState.value.coerceIn(0f, 1f)
-                    },
-            )
         }
+
+        Text(
+            text = if (durationValid) "-${formatIntervalMs((durationMs - displayPosMs).coerceAtLeast(0L))}" else "-:--",
+            style = tightMetricStyle,
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.End,
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .graphicsLayer {
+                    val s = scaleState.value
+                    scaleX = s
+                    scaleY = s
+                    alpha = labelAlphaState.value.coerceIn(0f, 1f)
+                },
+        )
     }
 }
 

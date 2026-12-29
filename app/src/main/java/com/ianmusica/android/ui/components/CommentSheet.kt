@@ -51,6 +51,7 @@ import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
@@ -155,6 +156,7 @@ import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.scaffold.rememberGlasmioHeaderScrollEdgeState
 import io.github.neoruaa.glasmio.ui.GlasmioButton
 import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
+import io.github.neoruaa.glasmio.ui.GlasmioIconButton
 import io.github.neoruaa.glasmio.ui.GlasmioMenu
 import io.github.neoruaa.glasmio.ui.GlasmioMenuItem
 import io.github.neoruaa.glasmio.ui.LocalGlasmioRealtimeSheetGlass
@@ -192,7 +194,7 @@ fun CommentSheet(
 ) {
     val configuration = LocalConfiguration.current
     val widthSizeClass = rememberWindowWidthSizeClass()
-    val useTabletModal = shouldUseTabletLayout(widthSizeClass)
+    val useTabletModal = shouldUseTabletLayout(widthSizeClass) && !rememberIsCompactLandscape()
     val allowMoments = bizType == CommentBizType.SONG
 
     LaunchedEffect(songmid, bizType) { viewModel.load(songmid, bizType = bizType) }
@@ -349,6 +351,10 @@ fun TabletPlayerCommentsPanel(
     currentUserAvatarUrl: String = "",
     onLoginClick: (() -> Unit)? = null,
     onSeekToMoment: ((Long) -> Unit)? = null,
+    bottomPadding: Dp = 8.dp,
+    compactHeader: Boolean = false,
+    showCloseButton: Boolean = true,
+    headerBackdrop: Backdrop? = null,
     modifier: Modifier = Modifier,
 ) {
     LaunchedEffect(songmid) { viewModel.load(songmid) }
@@ -416,6 +422,7 @@ fun TabletPlayerCommentsPanel(
     val panelBaseColor = Color(0xFF141417)
     val panelBaseBackdrop = rememberCanvasBackdrop { drawRect(panelBaseColor) }
     val panelBackdrop = rememberSharedGlassBackdrop(panelBaseBackdrop, listBackdrop)
+    val resolvedHeaderBackdrop = headerBackdrop ?: panelBaseBackdrop
 
     CompositionLocalProvider(
         LocalGlassColors provides darkPlayerColors,
@@ -425,21 +432,21 @@ fun TabletPlayerCommentsPanel(
     ) {
         Column(
             modifier = modifier
-                .padding(vertical = 8.dp)
+                .padding(vertical = if (compactHeader) 2.dp else 8.dp)
                 .imePadding(),
         ) {
             // 与 TabletPlayerQueuePanel 像素对齐的右侧面板顶栏
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                    .padding(horizontal = 8.dp, vertical = if (compactHeader) 4.dp else 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = stringResource(R.string.comments_title),
-                        style = IosTypography.title2,
+                        style = if (compactHeader) IosTypography.title3 else IosTypography.title2,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                     )
@@ -465,25 +472,28 @@ fun TabletPlayerCommentsPanel(
                     expanded = sortMenuExpanded,
                     onExpandedChange = { sortMenuExpanded = it },
                     menuBackdrop = panelBackdrop,
-                    anchorBackdrop = panelBaseBackdrop,
+                    anchorBackdrop = resolvedHeaderBackdrop,
                     onSelect = { viewModel.setSortType(songmid, it) },
                 )
 
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.14f))
-                        .clickable(role = Role.Button, onClick = onClosePanel),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    SfIcon(
-                        systemName = "xmark",
-                        contentDescription = stringResource(R.string.tablet_player_close_panel),
-                        tint = Color.White,
-                        size = 13.dp,
-                        weight = FontWeight.SemiBold,
-                    )
+                if (showCloseButton) {
+                    CompositionLocalProvider(LocalIosToolbarActionGroup provides null) {
+                        GlasmioIconButton(
+                            onClick = onClosePanel,
+                            backdrop = resolvedHeaderBackdrop,
+                            style = GlassSurfaceStyle.Navigation,
+                            size = 34.dp,
+                            nativeNavigationFlex = true,
+                        ) {
+                            SfIcon(
+                                systemName = "xmark",
+                                contentDescription = stringResource(R.string.tablet_player_close_panel),
+                                tint = Color.White,
+                                size = 13.dp,
+                                weight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
                 }
             }
 
@@ -494,7 +504,7 @@ fun TabletPlayerCommentsPanel(
                 listState = listState,
                 isLoggedIn = viewModel.isLoggedIn,
                 sheetPadding = PaddingValues(0.dp),
-                restBottomPadding = 8.dp,
+                restBottomPadding = bottomPadding,
                 useManualImeOffset = false,
                 listBackdrop = listBackdrop,
                 sheetBackdrop = panelBackdrop,
@@ -605,11 +615,13 @@ private fun TabletCommentModalDialog(
                 .padding(horizontal = 24.dp, vertical = 20.dp),
             contentAlignment = Alignment.Center,
         ) {
+            val modalMaxHeight = (LocalConfiguration.current.screenHeightDp * 0.86f).dp
             Column(
                 modifier = Modifier
                     .widthIn(max = TabletModalSheetMaxWidthDp.dp)
                     .fillMaxWidth()
-                    .fillMaxHeight(0.86f)
+                    .heightIn(max = modalMaxHeight)
+                    .fillMaxHeight()
                     .graphicsLayer {
                         val p = enterProgress.value
                         val scale = 0.94f + 0.06f * p
@@ -992,8 +1004,25 @@ private fun CommentBodySection(
                 label = "CommentStateCrossfade",
             ) { phase ->
                 when (phase) {
-                    0 -> CenterBox(sheetPadding, listBottomInset) {
-                        IanProgressIndicator(color = colors.content, size = 24.dp)
+                    0 -> {
+                        val shimmerProgress = rememberShimmerProgress()
+                        CompositionLocalProvider(LocalShimmerProgress provides shimmerProgress) {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(
+                                    top = sheetPadding.calculateTopPadding() + 6.dp,
+                                    bottom = listBottomInset,
+                                ),
+                                userScrollEnabled = false,
+                            ) {
+                                items(count = 6, key = { "comment_skel_$it" }, contentType = { "comment_skel" }) { idx ->
+                                    SkeletonCommentRow(
+                                        showDivider = idx < 5,
+                                        bodyLines = if (idx % 3 == 0) 3 else 2,
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     1 -> CenterBox(sheetPadding, listBottomInset) {
@@ -1511,6 +1540,61 @@ private fun CommentList(
         if (shouldLoadMore && !exhausted && !loadingMore) onLoadMore()
     }
 
+    // 预扁平化评论+回复为单段 items() 列表，将 MutableIntervalList 2000+ 区间压为 1 个 O(1) 区间
+    val flatRows = remember(comments, replies, collapsedReplyIds, repliesHasMore, loadingReplies, replyErrors) {
+        buildList<CommentListRow>(comments.size * 3) {
+            comments.forEachIndexed { index, comment ->
+                val cachedReplies = replies[comment.id]
+                val isExpanded = cachedReplies != null && comment.id !in collapsedReplyIds
+                val displayReplies = if (isExpanded) cachedReplies!! else comment.previewReplies
+                val hasMoreReplies = isExpanded && comment.id in repliesHasMore
+                val isLoadingReplies = comment.id in loadingReplies
+
+                add(CommentListRow.Header(key = "cm_${comment.id}_$index", comment = comment))
+
+                if (displayReplies.isNotEmpty()) {
+                    val seenKeys = HashSet<String>(displayReplies.size)
+                    displayReplies.forEachIndexed { rIdx, reply ->
+                        val rawKey = reply.id.ifBlank { "anon_${reply.nickname}_${reply.timeSeconds}_$rIdx" }
+                        val uniquePart = if (seenKeys.add(rawKey)) rawKey else "${rawKey}_$rIdx"
+                        add(
+                            CommentListRow.Reply(
+                                key = "rep_${comment.id}_${index}_$uniquePart",
+                                reply = reply,
+                                parent = comment,
+                                isFirst = rIdx == 0,
+                                isLast = rIdx == displayReplies.lastIndex && !hasMoreReplies,
+                                showTopDivider = rIdx > 0,
+                            ),
+                        )
+                    }
+                }
+
+                if (hasMoreReplies) {
+                    add(
+                        CommentListRow.LoadMoreReplies(
+                            key = "rep_more_${comment.id}_$index",
+                            comment = comment,
+                            isFirst = displayReplies.isEmpty(),
+                            isLoadingReplies = isLoadingReplies,
+                        ),
+                    )
+                }
+
+                add(
+                    CommentListRow.Footer(
+                        key = "cact_${comment.id}_$index",
+                        comment = comment,
+                        isExpanded = isExpanded,
+                        isLoadingReplies = isLoadingReplies,
+                        replyError = replyErrors[comment.id],
+                        showDivider = index < comments.lastIndex,
+                    ),
+                )
+            }
+        }
+    }
+
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
@@ -1519,85 +1603,63 @@ private fun CommentList(
             bottom = bottomPadding,
         ),
     ) {
-        comments.forEachIndexed { index, comment ->
-            val cachedReplies = replies[comment.id]
-            // 展开态由 collapsedReplyIds 决定：收起时保留缓存（replies 仍在），
-            // 所以不能再用「replies 里有 key」推断是否展开。
-            val isExpanded = cachedReplies != null && comment.id !in collapsedReplyIds
-            val displayReplies = if (isExpanded) cachedReplies!! else comment.previewReplies
-            val hasMoreReplies = isExpanded && comment.id in repliesHasMore
-            val isLoadingReplies = comment.id in loadingReplies
-
-            item(key = "cm_${comment.id}_$index", contentType = "comment_header") {
-                CommentHeaderItem(
-                    comment = comment,
+        items(
+            items = flatRows,
+            key = { it.key },
+            contentType = { it.contentType },
+        ) { row ->
+            when (row) {
+                is CommentListRow.Header -> CommentHeaderItem(
+                    comment = row.comment,
                     sheetBackdrop = sheetBackdrop,
-                    onToggleLike = { onToggleLike(comment, null) },
+                    onToggleLike = { onToggleLike(row.comment, null) },
                     onReplyTo = onReplyTo,
-                    onDelete = { onDeleteComment(comment, null) },
-                    onImageClick = { url -> onImageClick(url, comment.nickname) },
+                    onDelete = { onDeleteComment(row.comment, null) },
+                    onImageClick = { url -> onImageClick(url, row.comment.nickname) },
                     modifier = Modifier.animateItem(
                         fadeInSpec = tween(180),
                         placementSpec = SpringPresets.liquidDroplet(),
                         fadeOutSpec = tween(140),
                     ),
                 )
-            }
 
-            if (displayReplies.isNotEmpty()) {
-                val seenKeys = HashSet<String>(displayReplies.size)
-                displayReplies.forEachIndexed { rIdx, reply ->
-                    val rawKey = reply.id.ifBlank { "anon_${reply.nickname}_${reply.timeSeconds}_$rIdx" }
-                    val uniquePart = if (seenKeys.add(rawKey)) rawKey else "${rawKey}_$rIdx"
-                    val itemKey = "rep_${comment.id}_${index}_$uniquePart"
-                    val isFirst = rIdx == 0
-                    val isLast = rIdx == displayReplies.lastIndex && !hasMoreReplies
-                    item(key = itemKey, contentType = "comment_reply") {
-                        ReplyCardRow(
-                            reply = reply,
-                            parent = comment,
-                            isFirst = isFirst,
-                            isLast = isLast,
-                            showTopDivider = rIdx > 0,
-                            sheetBackdrop = sheetBackdrop,
-                            onToggleLike = { onToggleLike(reply, comment.id) },
-                            onReplyTo = onReplyTo,
-                            onDelete = { onDeleteComment(reply, comment.id) },
-                            onImageClick = { url -> onImageClick(url, reply.nickname) },
-                            modifier = Modifier.animateItem(
-                                fadeInSpec = tween(200),
-                                placementSpec = SpringPresets.liquidDroplet(),
-                                fadeOutSpec = tween(150),
-                            ),
-                        )
-                    }
-                }
-            }
-
-            if (hasMoreReplies) {
-                item(key = "rep_more_${comment.id}_$index", contentType = "comment_reply_more") {
-                    ReplyLoadMoreRow(
-                        isFirst = displayReplies.isEmpty(),
-                        isLoadingReplies = isLoadingReplies,
-                        onLoadMoreReplies = { onLoadMoreReplies(comment) },
-                        modifier = Modifier.animateItem(
-                            fadeInSpec = tween(180),
-                            placementSpec = SpringPresets.liquidDroplet(),
-                            fadeOutSpec = tween(140),
-                        ),
-                    )
-                }
-            }
-
-            item(key = "cact_${comment.id}_$index", contentType = "comment_actions") {
-                CommentActionsFooter(
-                    comment = comment,
-                    isExpanded = isExpanded,
-                    isLoadingReplies = isLoadingReplies,
-                    replyError = replyErrors[comment.id],
-                    showDivider = index < comments.lastIndex,
+                is CommentListRow.Reply -> ReplyCardRow(
+                    reply = row.reply,
+                    parent = row.parent,
+                    isFirst = row.isFirst,
+                    isLast = row.isLast,
+                    showTopDivider = row.showTopDivider,
+                    sheetBackdrop = sheetBackdrop,
+                    onToggleLike = { onToggleLike(row.reply, row.parent.id) },
                     onReplyTo = onReplyTo,
-                    onToggleReplies = { onToggleReplies(comment) },
+                    onDelete = { onDeleteComment(row.reply, row.parent.id) },
+                    onImageClick = { url -> onImageClick(url, row.reply.nickname) },
+                    modifier = Modifier.animateItem(
+                        fadeInSpec = tween(200),
+                        placementSpec = SpringPresets.liquidDroplet(),
+                        fadeOutSpec = tween(150),
+                    ),
+                )
+
+                is CommentListRow.LoadMoreReplies -> ReplyLoadMoreRow(
+                    isFirst = row.isFirst,
+                    isLoadingReplies = row.isLoadingReplies,
+                    onLoadMoreReplies = { onLoadMoreReplies(row.comment) },
+                    modifier = Modifier.animateItem(
+                        fadeInSpec = tween(180),
+                        placementSpec = SpringPresets.liquidDroplet(),
+                        fadeOutSpec = tween(140),
+                    ),
+                )
+
+                is CommentListRow.Footer -> CommentActionsFooter(
+                    comment = row.comment,
+                    isExpanded = row.isExpanded,
+                    isLoadingReplies = row.isLoadingReplies,
+                    replyError = row.replyError,
+                    showDivider = row.showDivider,
+                    onReplyTo = onReplyTo,
+                    onToggleReplies = { onToggleReplies(row.comment) },
                     modifier = Modifier.animateItem(
                         fadeInSpec = tween(180),
                         placementSpec = SpringPresets.liquidDroplet(),
@@ -1949,6 +2011,46 @@ private fun ReplyLoadMoreRow(
     }
 }
 
+private sealed interface CommentListRow {
+    val key: String
+    val contentType: String
+
+    data class Header(override val key: String, val comment: Comment) : CommentListRow {
+        override val contentType: String get() = "comment_header"
+    }
+
+    data class Reply(
+        override val key: String,
+        val reply: Comment,
+        val parent: Comment,
+        val isFirst: Boolean,
+        val isLast: Boolean,
+        val showTopDivider: Boolean,
+    ) : CommentListRow {
+        override val contentType: String get() = "comment_reply"
+    }
+
+    data class LoadMoreReplies(
+        override val key: String,
+        val comment: Comment,
+        val isFirst: Boolean,
+        val isLoadingReplies: Boolean,
+    ) : CommentListRow {
+        override val contentType: String get() = "comment_reply_more"
+    }
+
+    data class Footer(
+        override val key: String,
+        val comment: Comment,
+        val isExpanded: Boolean,
+        val isLoadingReplies: Boolean,
+        val replyError: String?,
+        val showDivider: Boolean,
+    ) : CommentListRow {
+        override val contentType: String get() = "comment_actions"
+    }
+}
+
 private val AvatarMonogramPalette = listOf(
     Color(0xFF5E7CE2),
     Color(0xFFE06C75),
@@ -1976,11 +2078,24 @@ private fun CommentAvatar(
             .copy(alpha = if (colors.isDark) 0.72f else 0.82f)
     }
 
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val avatarSizePx = remember(size, density) { with(density) { size.roundToPx().coerceAtLeast(32) } }
+    val avatarRequest = remember(context, avatarUrl, avatarSizePx) {
+        if (avatarUrl.isBlank()) null
+        else ImageRequest.Builder(context)
+            .data(avatarUrl)
+            .size(avatarSizePx, avatarSizePx)
+            .crossfade(160)
+            .build()
+    }
+
     Box(
         modifier = Modifier
             .size(size)
             .clip(CircleShape)
-            .background(if (avatarUrl.isBlank() && initial.isNotEmpty()) monogramBg else placeholderBg)
+            // 始终用高对比彩底垫在白色首字母下方，避免浅色模式下加载中/失败时白字落灰底不可读
+            .background(if (initial.isNotEmpty()) monogramBg else placeholderBg)
             .homeArtworkBorder(CircleShape),
         contentAlignment = Alignment.Center,
     ) {
@@ -2001,16 +2116,9 @@ private fun CommentAvatar(
                 size = (size.value * 0.46f).dp,
             )
         }
-        if (avatarUrl.isNotBlank()) {
-            // 头像图片盖在首字母之上。
-            // 关键：不能用 IanAsyncImage —— 它的 loading/error 槽画不透明圆形弧线，
-            // 会把底下的首字母和「已加载好的图」都盖住，表现就是折叠态只看到转圈、点展开才出头像。
-            // 这里用 AsyncImage（无 loading 槽 → 加载中完全透明，露出底层首字母）+ Crossfade 淡入。
+        if (avatarRequest != null) {
             AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current)
-                    .data(avatarUrl)
-                    .crossfade(180)
-                    .build(),
+                model = avatarRequest,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,

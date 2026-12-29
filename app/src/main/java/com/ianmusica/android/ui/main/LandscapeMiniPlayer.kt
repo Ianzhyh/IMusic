@@ -12,6 +12,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -69,6 +70,9 @@ import io.github.neoruaa.glasmio.icons.SfSymbol
 /** 平板/折叠屏宽幅迷你播放器高度（对齐 MeiloX `LandscapeMiniPlayerHeight`）。 */
 val IanLandscapeMiniPlayerHeight = 58.dp
 
+/** 手机紧凑横屏（height < 480dp）精简宽幅迷你播放器高度，减少纵高占用同时保留全部核心播控。 */
+val IanCompactLandscapeMiniPlayerHeight = 48.dp
+
 /**
  * 平板与折叠屏展开态宽版底部迷你播放器（仿 MeiloX `LandscapeMiniPlayer`）：
  *
@@ -87,6 +91,7 @@ fun LandscapeMiniPlayer(
     onOpenQueue: () -> Unit,
     backdrop: Backdrop,
     modifier: Modifier = Modifier,
+    compactHeight: Boolean = false,
     contentLayer: GraphicsLayer? = null,
     isTransitioningProvider: () -> Boolean = { false },
     onCapsuleBoundsChanged: ((Rect) -> Unit)? = null,
@@ -119,6 +124,12 @@ fun LandscapeMiniPlayer(
         derivedStateOf { isTransitioningProvider() }
     }
 
+    val pillHeight = if (compactHeight) IanCompactLandscapeMiniPlayerHeight else IanLandscapeMiniPlayerHeight
+    val artworkSize = if (compactHeight) 34.dp else 40.dp
+    val sideButtonSize = if (compactHeight) 34.dp else 38.dp
+    val transportButtonSize = if (compactHeight) 36.dp else 40.dp
+    val playButtonSize = if (compactHeight) 38.dp else 42.dp
+
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -129,7 +140,7 @@ fun LandscapeMiniPlayer(
             modifier = Modifier
                 .widthIn(max = 720.dp)
                 .fillMaxWidth()
-                .height(IanLandscapeMiniPlayerHeight)
+                .height(pillHeight)
                 .onGloballyPositioned { coords ->
                     if (coords.isAttached) {
                         val b = Rect(
@@ -146,237 +157,254 @@ fun LandscapeMiniPlayer(
             onClick = { if (!isTransitioningProvider()) onExpand() },
         ) {
             CompositionLocalProvider(LocalRippleConfiguration provides null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(start = 10.dp, end = 12.dp)
-                        .onGloballyPositioned { coords ->
-                            if (coords.isAttached) {
-                                val b = Rect(
-                                    coords.localToRoot(Offset.Zero),
-                                    coords.localToRoot(
-                                        Offset(coords.size.width.toFloat(), coords.size.height.toFloat()),
-                                    ),
-                                )
-                                if (b.isUsableBounds()) onContentBoundsChanged?.invoke(b)
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val pillWidth = maxWidth
+                    val showModeToggles = pillWidth >= 560.dp
+                    val showRightSecondary = pillWidth >= 460.dp
+                    val showPrevButton = pillWidth >= 420.dp
+                    val showQueueButton = pillWidth >= 380.dp
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(start = 10.dp, end = 12.dp)
+                            .onGloballyPositioned { coords ->
+                                if (coords.isAttached) {
+                                    val b = Rect(
+                                        coords.localToRoot(Offset.Zero),
+                                        coords.localToRoot(
+                                            Offset(coords.size.width.toFloat(), coords.size.height.toFloat()),
+                                        ),
+                                    )
+                                    if (b.isUsableBounds()) onContentBoundsChanged?.invoke(b)
+                                }
                             }
-                        }
-                        .drawWithContent {
-                            val layer = contentLayer
-                            val transitioning = isTransitioningProvider()
-                            if (transitioning) {
-                                layer?.record { this@drawWithContent.drawContent() }
-                            } else {
-                                drawContent()
-                            }
-                        },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    // ── 左侧全套播控 ──
-                    IconButton(
-                        onClick = { viewModel.toggleShuffleMode() },
-                        modifier = Modifier.size(38.dp),
-                    ) {
-                        SfIcon(
-                            systemName = "shuffle",
-                            contentDescription = stringResource(R.string.action_shuffle),
-                            tint = if (uiState.shuffleMode) colors.accent else colors.secondaryContent,
-                            size = 17.dp,
-                            weight = FontWeight.SemiBold,
-                        )
-                    }
-
-                    IconButton(
-                        onClick = { viewModel.skipToPrevious() },
-                        enabled = canSkipPrev,
-                        modifier = Modifier.size(40.dp),
-                    ) {
-                        SfIcon(
-                            systemName = "backward.fill",
-                            contentDescription = stringResource(R.string.player_previous),
-                            tint = colors.content.copy(alpha = if (canSkipPrev) 1f else 0.35f),
-                            size = 19.dp,
-                            weight = FontWeight.SemiBold,
-                        )
-                    }
-
-                    IconButton(
-                        onClick = { viewModel.playOrPause() },
-                        modifier = Modifier.size(42.dp),
-                    ) {
-                        AnimatedContent(
-                            targetState = uiState.isBuffering to uiState.isPlaying,
-                            contentAlignment = Alignment.Center,
-                            transitionSpec = {
-                                ((scaleIn(tween(140)) + fadeIn(tween(140)))
-                                    .togetherWith(scaleOut(tween(120)) + fadeOut(tween(110))))
-                                    .using(SizeTransform(clip = false))
+                            .drawWithContent {
+                                val layer = contentLayer
+                                val transitioning = isTransitioningProvider()
+                                if (transitioning) {
+                                    layer?.record { this@drawWithContent.drawContent() }
+                                } else {
+                                    drawContent()
+                                }
                             },
-                            label = "LandscapeMiniBufferingPlayPause",
-                        ) { (buffering, playing) ->
-                            if (buffering) {
-                                IanProgressIndicator(size = 19.dp, color = colors.content)
-                            } else {
-                                SfIcon(
-                                    systemName = if (playing) "pause.fill" else "play.fill",
-                                    contentDescription = stringResource(
-                                        if (playing) R.string.player_pause else R.string.player_play,
-                                    ),
-                                    tint = colors.content,
-                                    size = 22.dp,
-                                    weight = FontWeight.Bold,
-                                    modifier = if (!playing) Modifier.offset(x = 1.dp) else Modifier,
-                                )
-                            }
-                        }
-                    }
-
-                    IconButton(
-                        onClick = { viewModel.skipToNext() },
-                        enabled = canSkipNext,
-                        modifier = Modifier.size(40.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        SfIcon(
-                            systemName = "forward.fill",
-                            contentDescription = stringResource(R.string.player_next),
-                            tint = colors.content.copy(alpha = if (canSkipNext) 1f else 0.35f),
-                            size = 19.dp,
-                            weight = FontWeight.SemiBold,
-                        )
-                    }
-
-                    IconButton(
-                        onClick = { viewModel.toggleRepeatMode() },
-                        modifier = Modifier.size(38.dp),
-                    ) {
-                        val repeatActive = uiState.repeatMode != RepeatMode.OFF
-                        SfIcon(
-                            systemName = if (uiState.repeatMode == RepeatMode.ONE) "repeat.1" else "repeat",
-                            contentDescription = stringResource(R.string.player_repeat_mode),
-                            tint = if (repeatActive) colors.accent else colors.secondaryContent,
-                            size = 17.dp,
-                            weight = FontWeight.SemiBold,
-                        )
-                    }
-
-                    Spacer(Modifier.width(8.dp))
-
-                    // ── 中间封面与滑切曲目信息 ──
-                    HorizontalPager(
-                        state = pagerState,
-                        modifier = Modifier.weight(1f),
-                    ) { page ->
-                        val item = uiState.playlist.getOrNull(page)
-                        val coverUrl = item?.albumUrl ?: uiState.currentAlbumUrl
-                        val title = item?.title ?: uiState.currentTitle
-                        val artist = item?.artist ?: uiState.currentArtist
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 4.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .onGloballyPositioned { coords ->
-                                        if (page == pagerState.currentPage && coords.isAttached) {
-                                            val b = Rect(
-                                                coords.localToRoot(Offset.Zero),
-                                                coords.localToRoot(
-                                                    Offset(coords.size.width.toFloat(), coords.size.height.toFloat()),
-                                                ),
-                                            )
-                                            if (b.isUsableBounds()) onArtworkBoundsChanged?.invoke(b)
-                                        }
-                                    }
-                                    .drawWithContent {
-                                        if (!artworkHiddenProvider()) drawContent()
-                                    }
-                                    .clip(artworkShape)
-                                    .background(colors.secondaryContent.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
-                                    .homeArtworkBorder(artworkShape),
-                                contentAlignment = Alignment.Center,
+                        // ── 左侧播控（按胶囊实测宽度渐进退让，展开分栏侧边栏绝不挤扁曲名）──
+                        if (showModeToggles) {
+                            IconButton(
+                                onClick = { viewModel.toggleShuffleMode() },
+                                modifier = Modifier.size(sideButtonSize),
                             ) {
                                 SfIcon(
-                                    symbol = SfSymbol.MusicNote,
-                                    contentDescription = null,
-                                    tint = colors.secondaryContent.copy(alpha = 0.5f),
-                                    size = 17.dp,
+                                    systemName = "shuffle",
+                                    contentDescription = stringResource(R.string.action_shuffle),
+                                    tint = if (uiState.shuffleMode) colors.accent else colors.secondaryContent,
+                                    size = if (compactHeight) 15.dp else 17.dp,
+                                    weight = FontWeight.SemiBold,
                                 )
-                                if (coverUrl.isNotBlank()) {
-                                    AsyncImage(
-                                        model = coverUrl,
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize(),
+                            }
+                        }
+
+                        if (showPrevButton) {
+                            IconButton(
+                                onClick = { viewModel.skipToPrevious() },
+                                enabled = canSkipPrev,
+                                modifier = Modifier.size(transportButtonSize),
+                            ) {
+                                SfIcon(
+                                    systemName = "backward.fill",
+                                    contentDescription = stringResource(R.string.player_previous),
+                                    tint = colors.content.copy(alpha = if (canSkipPrev) 1f else 0.35f),
+                                    size = if (compactHeight) 17.dp else 19.dp,
+                                    weight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+
+                        IconButton(
+                            onClick = { viewModel.playOrPause() },
+                            modifier = Modifier.size(playButtonSize),
+                        ) {
+                            AnimatedContent(
+                                targetState = uiState.isBuffering to uiState.isPlaying,
+                                contentAlignment = Alignment.Center,
+                                transitionSpec = {
+                                    ((scaleIn(tween(140)) + fadeIn(tween(140)))
+                                        .togetherWith(scaleOut(tween(120)) + fadeOut(tween(110))))
+                                        .using(SizeTransform(clip = false))
+                                },
+                                label = "LandscapeMiniBufferingPlayPause",
+                            ) { (buffering, playing) ->
+                                if (buffering) {
+                                    IanProgressIndicator(size = if (compactHeight) 17.dp else 19.dp, color = colors.content)
+                                } else {
+                                    SfIcon(
+                                        systemName = if (playing) "pause.fill" else "play.fill",
+                                        contentDescription = stringResource(
+                                            if (playing) R.string.player_pause else R.string.player_play,
+                                        ),
+                                        tint = colors.content,
+                                        size = if (compactHeight) 20.dp else 22.dp,
+                                        weight = FontWeight.Bold,
+                                        modifier = if (!playing) Modifier.offset(x = 1.dp) else Modifier,
                                     )
                                 }
                             }
+                        }
 
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(horizontal = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy((-1).dp),
+                        IconButton(
+                            onClick = { viewModel.skipToNext() },
+                            enabled = canSkipNext,
+                            modifier = Modifier.size(transportButtonSize),
+                        ) {
+                            SfIcon(
+                                systemName = "forward.fill",
+                                contentDescription = stringResource(R.string.player_next),
+                                tint = colors.content.copy(alpha = if (canSkipNext) 1f else 0.35f),
+                                size = if (compactHeight) 17.dp else 19.dp,
+                                weight = FontWeight.SemiBold,
+                            )
+                        }
+
+                        if (showModeToggles) {
+                            IconButton(
+                                onClick = { viewModel.toggleRepeatMode() },
+                                modifier = Modifier.size(sideButtonSize),
                             ) {
-                                Text(
-                                    text = title,
-                                    fontSize = 14.sp,
-                                    lineHeight = 18.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.content,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                val repeatActive = uiState.repeatMode != RepeatMode.OFF
+                                SfIcon(
+                                    systemName = if (uiState.repeatMode == RepeatMode.ONE) "repeat.1" else "repeat",
+                                    contentDescription = stringResource(R.string.player_repeat_mode),
+                                    tint = if (repeatActive) colors.accent else colors.secondaryContent,
+                                    size = if (compactHeight) 15.dp else 17.dp,
+                                    weight = FontWeight.SemiBold,
                                 )
-                                if (artist.isNotBlank()) {
+                            }
+                        }
+
+                        Spacer(Modifier.width(if (showModeToggles) 8.dp else 4.dp))
+
+                        // ── 中间封面与滑切曲目信息 ──
+                        HorizontalPager(
+                            state = pagerState,
+                            modifier = Modifier.weight(1f),
+                        ) { page ->
+                            val item = uiState.playlist.getOrNull(page)
+                            val coverUrl = item?.albumUrl ?: uiState.currentAlbumUrl
+                            val title = item?.title ?: uiState.currentTitle
+                            val artist = item?.artist ?: uiState.currentArtist
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(artworkSize)
+                                        .onGloballyPositioned { coords ->
+                                            if (page == pagerState.currentPage && coords.isAttached) {
+                                                val b = Rect(
+                                                    coords.localToRoot(Offset.Zero),
+                                                    coords.localToRoot(
+                                                        Offset(coords.size.width.toFloat(), coords.size.height.toFloat()),
+                                                    ),
+                                                )
+                                                if (b.isUsableBounds()) onArtworkBoundsChanged?.invoke(b)
+                                            }
+                                        }
+                                        .drawWithContent {
+                                            if (!artworkHiddenProvider()) drawContent()
+                                        }
+                                        .clip(artworkShape)
+                                        .background(colors.secondaryContent.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
+                                        .homeArtworkBorder(artworkShape),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    SfIcon(
+                                        symbol = SfSymbol.MusicNote,
+                                        contentDescription = null,
+                                        tint = colors.secondaryContent.copy(alpha = 0.5f),
+                                        size = 17.dp,
+                                    )
+                                    if (coverUrl.isNotBlank()) {
+                                        AsyncImage(
+                                            model = coverUrl,
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    }
+                                }
+
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(horizontal = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy((-1).dp),
+                                ) {
                                     Text(
-                                        text = artist,
-                                        fontSize = 12.sp,
-                                        lineHeight = 16.sp,
-                                        color = colors.secondaryContent,
+                                        text = title,
+                                        fontSize = 14.sp,
+                                        lineHeight = 18.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.content,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                    if (artist.isNotBlank()) {
+                                        Text(
+                                            text = artist,
+                                            fontSize = 12.sp,
+                                            lineHeight = 16.sp,
+                                            color = colors.secondaryContent,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    // ── 右侧快捷工具（更多 / 歌词 / 队列） ──
-                    IconButton(
-                        onClick = onOptionsClick,
-                        modifier = Modifier.size(40.dp),
-                    ) {
-                        SfIcon(
-                            symbol = SfSymbol.Ellipsis,
-                            contentDescription = stringResource(R.string.player_options),
-                            tint = colors.content,
-                            size = 18.dp,
-                        )
-                    }
-                    IconButton(
-                        onClick = onOpenLyrics,
-                        modifier = Modifier.size(40.dp),
-                    ) {
-                        SfIcon(
-                            systemName = "quote.bubble",
-                            contentDescription = stringResource(R.string.player_lyrics),
-                            tint = colors.content,
-                            size = 18.dp,
-                        )
-                    }
-                    IconButton(
-                        onClick = onOpenQueue,
-                        modifier = Modifier.size(40.dp),
-                    ) {
-                        SfIcon(
-                            systemName = "list.bullet",
-                            contentDescription = stringResource(R.string.player_queue),
-                            tint = colors.content,
-                            size = 18.dp,
-                        )
+                        // ── 右侧快捷工具（更多 / 歌词 / 队列） ──
+                        if (showRightSecondary) {
+                            IconButton(
+                                onClick = onOptionsClick,
+                                modifier = Modifier.size(transportButtonSize),
+                            ) {
+                                SfIcon(
+                                    symbol = SfSymbol.Ellipsis,
+                                    contentDescription = stringResource(R.string.player_options),
+                                    tint = colors.content,
+                                    size = if (compactHeight) 16.dp else 18.dp,
+                                )
+                            }
+                            IconButton(
+                                onClick = onOpenLyrics,
+                                modifier = Modifier.size(transportButtonSize),
+                            ) {
+                                SfIcon(
+                                    systemName = "quote.bubble",
+                                    contentDescription = stringResource(R.string.player_lyrics),
+                                    tint = colors.content,
+                                    size = if (compactHeight) 16.dp else 18.dp,
+                                )
+                            }
+                        }
+                        if (showQueueButton) {
+                            IconButton(
+                                onClick = onOpenQueue,
+                                modifier = Modifier.size(transportButtonSize),
+                            ) {
+                                SfIcon(
+                                    systemName = "list.bullet",
+                                    contentDescription = stringResource(R.string.player_queue),
+                                    tint = colors.content,
+                                    size = if (compactHeight) 16.dp else 18.dp,
+                                )
+                            }
+                        }
                     }
                 }
             }

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -28,6 +29,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -75,18 +77,26 @@ import com.ianmusica.android.ui.components.IanHomeRowHorizontalPadding
 import com.ianmusica.android.ui.components.IanPinnedListPage
 import com.ianmusica.android.ui.components.IanProgressIndicator
 import com.ianmusica.android.ui.components.IosPushAnimatedContent
+import com.ianmusica.android.ui.components.LocalShimmerProgress
+import com.ianmusica.android.ui.components.SkeletonBox
+import com.ianmusica.android.ui.components.SkeletonGroupedListCard
 import com.ianmusica.android.ui.components.SpringPresets
+import com.ianmusica.android.ui.components.TabletReadableMaxWidthDp
 import com.ianmusica.android.ui.components.adaptiveHorizontalPaddingDp
 import com.ianmusica.android.ui.components.homeArtworkBorder
 import com.ianmusica.android.ui.components.iosSwipeBack
+import com.ianmusica.android.ui.components.rememberShimmerProgress
 import com.ianmusica.android.ui.components.rememberWindowWidthSizeClass
 import com.ianmusica.android.ui.components.songListDividerColor
 import com.kyant.capsule.ContinuousRoundedRectangle
 import com.kyant.shapes.Capsule
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassColors
+import io.github.neoruaa.glasmio.core.swipeBackExcluded
 import io.github.neoruaa.glasmio.glass.GlassEmphasis
 import io.github.neoruaa.glasmio.icons.SfIcon
+import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalContentPadding
+import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalEdgeToEdge
 import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonRole
 import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonSpec
 import io.github.neoruaa.glasmio.ui.GlasmioAlertDialog
@@ -357,7 +367,7 @@ fun AccountProfilePage(
                     // ── 0. 凭证失效内联提示（仅在失效时出现）──
                     if (userProfile != null && isCredentialExpired) {
                         item(key = "account-credential-expired") {
-                            Box(Modifier.padding(horizontal = horizontalPadding)) {
+                            AccountReadableBlock(horizontalPadding) {
                                 AccountCredentialExpiredCard(
                                     onRelogin = { showLoginScreen = true },
                                 )
@@ -367,7 +377,7 @@ fun AccountProfilePage(
 
                     // ── 1. 纯净 Apple ID 身份名片（仅承载身份 + 核心三列数字，告别臃肿大杂烩）──
                     item(key = "account-hero") {
-                        Box(Modifier.padding(horizontal = horizontalPadding)) {
+                        AccountReadableBlock(horizontalPadding) {
                             AccountEditorialHeroCard(
                                 userProfile = userProfile,
                                 isSyncing = isSyncing,
@@ -388,7 +398,7 @@ fun AccountProfilePage(
                     // ── 2. 听歌画像双格 Bento + 听歌勋章展台 ──
                     if (userProfile != null && soundPower != null) {
                         item(key = "account-sound-power") {
-                            Box(Modifier.padding(horizontal = horizontalPadding)) {
+                            AccountReadableBlock(horizontalPadding) {
                                 AccountSoundPowerCard(
                                     soundPower = soundPower,
                                     totalListenedSongs = userProfile.totalListenedSongs,
@@ -404,29 +414,42 @@ fun AccountProfilePage(
                         (musicGene.tags.isNotEmpty() || musicGene.reportHighlights.isNotEmpty())
                     ) {
                         item(key = "account-music-gene") {
-                            Box(Modifier.padding(horizontal = horizontalPadding)) {
+                            AccountReadableBlock(horizontalPadding) {
                                 AccountMusicGeneCard(musicGene = musicGene)
                             }
                         }
                     }
 
-                    // ── 2c. 洞察首次加载轻提示 ──
+                    // ── 2c. 洞察首次加载 1:1 Bento + 基因骨架 ──
                     if (userProfile != null && soundPower == null && musicGene == null && isLoadingInsights) {
-                        item(key = "account-insights-loading") {
-                            Box(Modifier.padding(horizontal = horizontalPadding)) {
-                                GlasmioGroupedList {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 16.dp, vertical = 16.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    ) {
-                                        IanProgressIndicator(color = colors.accent, size = 16.dp)
-                                        Text(
-                                            text = stringResource(R.string.account_insights_loading),
-                                            style = IosTypography.subheadline,
-                                            color = colors.secondaryContent,
+                        item(key = "account-insights-loading", contentType = "insights_skeleton") {
+                            val shimmerProgress = rememberShimmerProgress()
+                            val bentoShape = remember { ContinuousRoundedRectangle(18.dp) }
+                            AccountReadableBlock(horizontalPadding) {
+                                CompositionLocalProvider(LocalShimmerProgress provides shimmerProgress) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        ) {
+                                            SkeletonBox(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(104.dp),
+                                                shape = bentoShape,
+                                            )
+                                            SkeletonBox(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(104.dp),
+                                                shape = bentoShape,
+                                            )
+                                        }
+                                        SkeletonBox(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(84.dp),
+                                            shape = bentoShape,
                                         )
                                     }
                                 }
@@ -437,12 +460,11 @@ fun AccountProfilePage(
                     // ── 3. 常听排行精选 Top 5（单色克制编辑风）──
                     if (userProfile != null && (weekListenRank.isNotEmpty() || monthListenRank.isNotEmpty())) {
                         item(key = "account-rank-section") {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = horizontalPadding),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
+                            AccountReadableBlock(horizontalPadding) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
                                 AccountSectionHeader(
                                     title = stringResource(R.string.account_listen_rank_title),
                                     actionLabel = stringResource(R.string.account_listen_rank_see_all),
@@ -469,6 +491,7 @@ fun AccountProfilePage(
                                         )
                                     }
                                 }
+                                }
                             }
                         }
                     }
@@ -491,8 +514,12 @@ fun AccountProfilePage(
                                 }
                                 LazyRow(
                                     state = carouselState,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .glasmioHorizontalEdgeToEdge()
+                                        .swipeBackExcluded(),
                                     flingBehavior = rememberSnapFlingBehavior(carouselState, SnapPosition.Start),
-                                    contentPadding = PaddingValues(horizontal = horizontalPadding),
+                                    contentPadding = glasmioHorizontalContentPadding(PaddingValues(horizontal = horizontalPadding)),
                                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 ) {
                                     items(previewPlaylists, key = { "${it.dissId}_${it.dirId}" }) { playlist ->
@@ -510,12 +537,11 @@ fun AccountProfilePage(
 
                     // ── 5. 资料与偏好（拆离 Hero 的清爽独立分组 + 静默元数据页脚）──
                     item(key = "account-library-and-prefs") {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = horizontalPadding),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
+                        AccountReadableBlock(horizontalPadding) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
                             Text(
                                 text = stringResource(R.string.account_section_collection_prefs),
                                 style = IosTypography.title2,
@@ -636,13 +662,14 @@ fun AccountProfilePage(
                                 syncTimeFormatted = syncTimeFormatted,
                             )
                             GlasmioGroupedTableFooter(footerText)
+                            }
                         }
                     }
 
                     // ── 6. 退出登录 ──
                     if (userProfile != null) {
                         item(key = "account-logout") {
-                            Box(Modifier.padding(horizontal = horizontalPadding)) {
+                            AccountReadableBlock(horizontalPadding) {
                                 GlasmioGroupedList {
                                     GlasmioListRow(
                                         title = stringResource(R.string.account_logout),
@@ -691,6 +718,27 @@ fun AccountProfilePage(
                 ),
             ),
         )
+    }
+}
+
+@Composable
+private fun AccountReadableBlock(
+    horizontalPadding: Dp,
+    content: @Composable () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = horizontalPadding),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Box(
+            modifier = Modifier
+                .widthIn(max = TabletReadableMaxWidthDp.dp)
+                .fillMaxWidth(),
+        ) {
+            content()
+        }
     }
 }
 
@@ -917,7 +965,20 @@ private fun ListeningRankSubPage(
                 modifier = Modifier.fillMaxWidth(),
             )
         }
-        if (entries.isEmpty()) {
+        if (isSyncing && entries.isEmpty()) {
+            item(key = "rank-loading", contentType = "rank_skeleton") {
+                val shimmerProgress = rememberShimmerProgress()
+                CompositionLocalProvider(LocalShimmerProgress provides shimmerProgress) {
+                    SkeletonGroupedListCard(
+                        rowCount = 6,
+                        leadingSize = 44.dp,
+                        leadingCircle = false,
+                        leadingCornerRadius = 8.dp,
+                        showRankSlot = true,
+                    )
+                }
+            }
+        } else if (entries.isEmpty()) {
             item(key = "rank-empty") {
                 Column(
                     modifier = Modifier

@@ -16,6 +16,7 @@ import com.ianmusica.android.data.AppPreferences
 import com.ianmusica.android.data.repository.LyricsCacheRepository
 import com.ianmusica.android.domain.FloatingLyricsSettings
 import com.ianmusica.android.domain.FloatingLyricsStyle
+import com.ianmusica.android.domain.LyricFontPreset
 import com.ianmusica.android.domain.LyricLine
 import com.ianmusica.android.playback.IanMusicService
 import com.ianmusica.android.theme.ThemeColorController
@@ -61,6 +62,12 @@ class FloatingLyricsManager @Inject constructor(
 
     @Volatile
     private var latestThemeColorArgb: Int = themeColorController.themeColorFlow.value.toArgb()
+
+    @Volatile
+    private var latestLyricFontPreset: LyricFontPreset = LyricFontPreset.APPLE
+
+    @Volatile
+    private var latestCustomFontPath: String = ""
 
     private val callbacks = object : FloatingLyricsCallbacks {
         override fun onPrevious() {
@@ -153,6 +160,15 @@ class FloatingLyricsManager @Inject constructor(
         scope.launch {
             themeColorController.themeColorFlow.collect { color ->
                 latestThemeColorArgb = color.toArgb()
+                if (overlay?.isAttached == true) {
+                    refreshAnchorSnapshot()
+                }
+            }
+        }
+        scope.launch {
+            appPreferences.lyricSettingsStateFlow.collect { lyricCfg ->
+                latestLyricFontPreset = lyricCfg.fontPreset
+                latestCustomFontPath = lyricCfg.customFontPath
                 if (overlay?.isAttached == true) {
                     refreshAnchorSnapshot()
                 }
@@ -289,6 +305,8 @@ class FloatingLyricsManager @Inject constructor(
             playbackSpeed = speed,
             themeColor = Color(latestThemeColorArgb),
             lyrics = lyrics,
+            lyricFontPreset = latestLyricFontPreset,
+            customFontPath = latestCustomFontPath,
         )
     }
 

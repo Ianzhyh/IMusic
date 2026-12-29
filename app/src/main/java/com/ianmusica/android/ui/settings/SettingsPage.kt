@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
@@ -93,11 +94,16 @@ import com.ianmusica.android.ui.components.IanRouteTransitionKind
 import com.ianmusica.android.ui.components.IanSettingsSectionTitle
 import com.ianmusica.android.ui.components.IosPushAnimatedContent
 import com.ianmusica.android.ui.components.SpringPresets
+import com.ianmusica.android.ui.components.TabletReadableMaxWidthDp
 import com.ianmusica.android.ui.components.homeArtworkBorder
 import com.ianmusica.android.ui.components.ianRouteTransform
 import com.ianmusica.android.ui.components.iosSwipeBack
 import com.ianmusica.android.ui.components.rememberChristmasEasterEggActive
-import com.ianmusica.android.ui.components.shouldUseDualPaneDetail
+import com.ianmusica.android.ui.components.rememberFullscreenShaderOptions
+import com.ianmusica.android.ui.components.rememberPlayerBackgroundOptions
+import com.ianmusica.android.ui.components.rememberSettledContentWidthDp
+import com.ianmusica.android.ui.components.resolvePlayerBackgroundLabel
+import com.ianmusica.android.ui.lyrics.FullscreenShaderStyle
 import com.ianmusica.android.update.AppUpdateViewModel
 import com.ianmusica.android.util.CrashLogger
 import com.kyant.capsule.ContinuousRoundedRectangle
@@ -113,6 +119,7 @@ import io.github.neoruaa.glasmio.glass.LocalIosToolbarActionGroup
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.scaffold.GlasmioNavigationLayout
+import io.github.neoruaa.glasmio.scaffold.rememberGlasmioHeaderScrollEdgeState
 import io.github.neoruaa.glasmio.scaffold.GlasmioPinnedPage
 import io.github.neoruaa.glasmio.scaffold.LocalGlasmioNavigationLayout
 import io.github.neoruaa.glasmio.scaffold.LocalGlasmioSidebarExpanded
@@ -189,6 +196,8 @@ fun SettingsPage(
     isSyncingCloud: Boolean = false,
     onOpenAccount: (() -> Unit)? = null,
     onOpenDownloads: (() -> Unit)? = null,
+    /** 单栏推入二级设置子页时回调 true，方便外层平板隐藏顶部 TabBar 避免顶栏冲突。 */
+    onSinglePaneSubPageOpenChange: (Boolean) -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
@@ -240,11 +249,16 @@ fun SettingsPage(
     val shareCrashLogSubject = stringResource(R.string.share_crash_log_subject)
     val shareCrashLogChooserTitle = stringResource(R.string.share_crash_log_chooser_title)
 
-    val useDualPane = shouldUseDualPaneDetail(LocalConfiguration.current.screenWidthDp)
+    val isCompactLandscape = com.ianmusica.android.ui.components.rememberIsCompactLandscape()
+    val contentWidthDp = rememberSettledContentWidthDp()
+    val useDualPane = com.ianmusica.android.ui.components.shouldUseSettingsDualPane(contentWidthDp, isCompactLandscape)
 
     val savedCookie by viewModel.savedCookie.collectAsStateWithLifecycle(initialValue = "")
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle(initialValue = "system")
     val audioQuality by viewModel.audioQuality.collectAsStateWithLifecycle(initialValue = "high")
+    val downloadQuality by viewModel.downloadQuality.collectAsStateWithLifecycle(
+        initialValue = com.ianmusica.android.data.AppPreferences.DOWNLOAD_QUALITY_ASK,
+    )
     val gaplessPlayback by viewModel.gaplessPlayback.collectAsStateWithLifecycle(initialValue = true)
     val crossfadeSeconds by viewModel.crossfadeSeconds.collectAsStateWithLifecycle(initialValue = 0)
     val radioMode by viewModel.radioMode.collectAsStateWithLifecycle(initialValue = true)
@@ -286,6 +300,9 @@ fun SettingsPage(
     val showSettingsTab by viewModel.showSettingsTab.collectAsStateWithLifecycle(initialValue = true)
     val backgroundStyle by viewModel.playerBackgroundStyle.collectAsStateWithLifecycle(
         initialValue = PlayerBackgroundStyle.MESH,
+    )
+    val fullscreenShaderStyle by viewModel.fullscreenShaderStyle.collectAsStateWithLifecycle(
+        initialValue = FullscreenShaderStyle.AMLL_ISOLATION,
     )
     val dynamicCoverEnabled by viewModel.dynamicCoverEnabled.collectAsStateWithLifecycle(
         initialValue = true,
@@ -341,10 +358,26 @@ fun SettingsPage(
         updateState !is com.ianmusica.android.update.UpdateUiState.Checking &&
         updateState !is com.ianmusica.android.update.UpdateUiState.UpToDate
 
-    BackHandler(enabled = !updateDialogShowing && openedSectionIndex != null) {
+    LaunchedEffect(useDualPane) {
+        if (useDualPane) {
+            openedSectionIndex?.let { selectedSectionIndex = it }
+            openedSectionIndex = null
+        }
+    }
+    LaunchedEffect(useDualPane, openedSectionIndex) {
+        onSinglePaneSubPageOpenChange(!useDualPane && openedSectionIndex != null)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onSinglePaneSubPageOpenChange(false) }
+    }
+
+    BackHandler(enabled = !updateDialogShowing && !useDualPane && openedSectionIndex != null) {
         openedSectionIndex = null
     }
-    BackHandler(enabled = !updateDialogShowing && showBackButton && openedSectionIndex == null, onBack = onBack)
+    BackHandler(
+        enabled = !updateDialogShowing && showBackButton && (useDualPane || openedSectionIndex == null),
+        onBack = onBack,
+    )
 
     var lastSyncedCookie by remember { mutableStateOf("") }
     LaunchedEffect(savedCookie) {
@@ -411,6 +444,28 @@ fun SettingsPage(
             listOf(AudioQuality.PREF_AUTO to autoQualityLabel) +
                 AudioQuality.selectableTiersForDevice(deviceOutputChannels).map { it.prefKey to it.label }
         }
+        val downloadAskLabel = stringResource(R.string.download_quality_ask)
+        val downloadFollowLabel = stringResource(R.string.download_quality_follow_playback)
+        val downloadQualityOptions = remember(downloadAskLabel, downloadFollowLabel, deviceOutputChannels) {
+            listOf(
+                com.ianmusica.android.data.AppPreferences.DOWNLOAD_QUALITY_ASK to downloadAskLabel,
+                com.ianmusica.android.data.AppPreferences.DOWNLOAD_QUALITY_FOLLOW_PLAYBACK to downloadFollowLabel,
+            ) + AudioQuality.selectableTiersForDevice(deviceOutputChannels)
+                .sortedByDescending { it.level }
+                .map { it.prefKey to it.label }
+        }
+        val currentDownloadQualityValue = when (downloadQuality) {
+            com.ianmusica.android.data.AppPreferences.DOWNLOAD_QUALITY_ASK,
+            com.ianmusica.android.data.AppPreferences.DOWNLOAD_QUALITY_FOLLOW_PLAYBACK,
+            -> downloadQuality
+            else -> AudioQuality.fromPrefKeyOrNull(downloadQuality)
+                ?.let { AudioQuality.clampToDeviceCapability(it, deviceOutputChannels).prefKey }
+                ?: com.ianmusica.android.data.AppPreferences.DOWNLOAD_QUALITY_ASK
+        }
+        val currentDownloadQualityLabel = downloadQualityOptions
+            .firstOrNull { it.first == currentDownloadQualityValue }
+            ?.second
+            ?: downloadAskLabel
         Column(modifier = Modifier.fillMaxWidth()) {
             GlasmioGroupedList {
                 SettingsChoiceRow(
@@ -421,6 +476,15 @@ fun SettingsPage(
                     onSelect = { viewModel.saveAudioQuality(it) },
                     sfSymbol = "waveform",
                     showTopSeparator = false,
+                )
+                SettingsChoiceRow(
+                    title = stringResource(R.string.settings_download_quality),
+                    valueLabel = currentDownloadQualityLabel,
+                    options = downloadQualityOptions,
+                    current = currentDownloadQualityValue,
+                    onSelect = { viewModel.saveDownloadQuality(it) },
+                    sfSymbol = "arrow.down.circle",
+                    showTopSeparator = true,
                 )
                 GlasmioListRow(
                     title = gaplessPlaybackTitle,
@@ -580,25 +644,12 @@ fun SettingsPage(
     }
 
     val appearanceSection: @Composable () -> Unit = {
-        val meshLabel = stringResource(R.string.appearance_background_mesh)
-        val ambientLabel = stringResource(R.string.appearance_background_ambient)
-        val coverBlurLabel = stringResource(R.string.appearance_background_cover_blur)
-        val auroraLabel = stringResource(R.string.appearance_background_aurora)
-        val classicLabel = stringResource(R.string.appearance_background_classic)
-        val backgroundOptions = listOf(
-            PlayerBackgroundStyle.MESH to meshLabel,
-            PlayerBackgroundStyle.AMBIENT to ambientLabel,
-            PlayerBackgroundStyle.COVER_BLUR to coverBlurLabel,
-            PlayerBackgroundStyle.AURORA to auroraLabel,
-            PlayerBackgroundStyle.CLASSIC to classicLabel,
-        )
-        val currentBackgroundLabel = when (backgroundStyle) {
-            PlayerBackgroundStyle.MESH, PlayerBackgroundStyle.DYNAMIC_COVER -> meshLabel
-            PlayerBackgroundStyle.AMBIENT -> ambientLabel
-            PlayerBackgroundStyle.COVER_BLUR -> coverBlurLabel
-            PlayerBackgroundStyle.AURORA -> auroraLabel
-            PlayerBackgroundStyle.CLASSIC -> classicLabel
-        }
+        val backgroundOptions = rememberPlayerBackgroundOptions()
+        val currentBackgroundLabel = resolvePlayerBackgroundLabel(backgroundStyle, backgroundOptions)
+        val fullscreenShaderOptions = rememberFullscreenShaderOptions()
+        val currentFullscreenShaderLabel = fullscreenShaderOptions
+            .firstOrNull { it.first == fullscreenShaderStyle }?.second
+            ?: fullscreenShaderOptions.first().second
         val glassClearLabel = stringResource(R.string.settings_glass_mode_clear)
         val glassDefaultLabel = stringResource(R.string.settings_glass_mode_default)
         val glassGaussianLabel = stringResource(R.string.settings_glass_mode_gaussian)
@@ -698,6 +749,16 @@ fun SettingsPage(
                     sfSymbol = "paintpalette",
                     showTopSeparator = true,
                     onSelect = { viewModel.savePlayerBackgroundStyle(it) },
+                )
+                SettingsChoiceRow(
+                    title = stringResource(R.string.appearance_fullscreen_background),
+                    description = stringResource(R.string.appearance_fullscreen_background_desc),
+                    valueLabel = currentFullscreenShaderLabel,
+                    options = fullscreenShaderOptions,
+                    current = fullscreenShaderStyle,
+                    sfSymbol = "wand.and.stars",
+                    showTopSeparator = true,
+                    onSelect = { viewModel.saveFullscreenShaderStyle(it) },
                 )
                 if (showFluidTuning) {
                     GlasmioSettingsSliderRow(
@@ -1331,6 +1392,13 @@ fun SettingsPage(
         val isTopTabsRoot = LocalGlasmioNavigationLayout.current == GlasmioNavigationLayout.TopTabs &&
             !showBackButton
         val sidebarExpanded = LocalGlasmioSidebarExpanded.current
+        val leftListState = rememberLazyListState()
+        val rightListState = rememberLazyListState()
+        val leftScrollEdge = rememberGlasmioHeaderScrollEdgeState(leftListState)
+        val rightScrollEdge = rememberGlasmioHeaderScrollEdgeState(rightListState)
+        val leftPaneWidth = remember(contentWidthDp, isCompactLandscape) {
+            (contentWidthDp * 0.34f).coerceIn(if (isCompactLandscape) 220f else 280f, 360f).dp
+        }
         GlasmioPinnedPage(
             title = if (isTopTabsRoot && !sidebarExpanded) "" else settingsTitle,
             scrollBarState = null,
@@ -1338,16 +1406,18 @@ fun SettingsPage(
             modifier = if (showBackButton) Modifier.iosSwipeBack(enabled = true, onBack = onBack) else Modifier,
             onNavigateBack = if (showBackButton) onBack else null,
             navigateBackContentDescription = backText,
+            topBarBlurProgressProvider = { maxOf(leftScrollEdge.value, rightScrollEdge.value) },
             backgroundColor = if (colors.isDark) colors.groupedBackground else Color.White,
         ) { pageContentPadding ->
             Row(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(top = pageContentPadding.calculateTopPadding()),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
             ) {
                 LazyColumn(
-                    modifier = Modifier.weight(0.36f).fillMaxHeight(),
+                    state = leftListState,
+                    modifier = Modifier.width(leftPaneWidth).fillMaxHeight(),
                     contentPadding = PaddingValues(start = 16.dp, top = 16.dp, bottom = 32.dp + bottomPadding),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -1394,16 +1464,33 @@ fun SettingsPage(
                 }
                 AnimatedContent(
                     targetState = safeSelectedIndex,
-                    modifier = Modifier.weight(0.64f).fillMaxHeight(),
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
                     transitionSpec = { ianRouteTransform(IanRouteTransitionKind.SEARCH) },
                     label = "SettingsDualPaneDetailTransition",
                 ) { sectionIdx ->
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize().widthIn(max = 720.dp),
-                        contentPadding = PaddingValues(end = 20.dp, top = 16.dp, bottom = 32.dp + bottomPadding),
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.TopCenter,
                     ) {
-                        item(key = "exp_detail_$sectionIdx") {
-                            sections[sectionIdx].content()
+                        LazyColumn(
+                            state = rightListState,
+                            modifier = Modifier
+                                .widthIn(max = TabletReadableMaxWidthDp.dp)
+                                .fillMaxSize(),
+                            contentPadding = PaddingValues(end = 20.dp, top = 16.dp, bottom = 32.dp + bottomPadding),
+                        ) {
+                            item(key = "exp_detail_header_$sectionIdx") {
+                                Text(
+                                    text = sections[sectionIdx].title,
+                                    style = IosTypography.title2,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.content,
+                                    modifier = Modifier.padding(start = 4.dp, bottom = 14.dp),
+                                )
+                            }
+                            item(key = "exp_detail_$sectionIdx") {
+                                sections[sectionIdx].content()
+                            }
                         }
                     }
                 }

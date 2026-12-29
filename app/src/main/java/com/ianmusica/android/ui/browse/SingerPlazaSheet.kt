@@ -174,14 +174,18 @@ fun SingerPlazaSheet(
             }
 
             if (state.loading && state.items.isEmpty()) {
-                item(key = "plaza-loading") {
-                    Box(
+                items(4, key = { "plaza_skel_row_$it" }, contentType = { "plaza_skel_row" }) {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(220.dp),
-                        contentAlignment = Alignment.Center,
+                            .padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        IanProgressIndicator(color = colors.accent, size = 24.dp)
+                        repeat(columns) {
+                            com.ianmusica.android.ui.components.SkeletonAvatarCard(
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
             } else if (state.items.isEmpty()) {

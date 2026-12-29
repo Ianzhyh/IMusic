@@ -13,7 +13,10 @@ import com.ianmusica.android.domain.HomeModuleId
 import com.ianmusica.android.domain.moveVisibleModule
 import com.ianmusica.android.domain.toggleVisible
 import com.ianmusica.android.playback.computeCrossfadeGain
+import com.ianmusica.android.playback.shouldApplyInitialCrossfadeDuck
 import com.ianmusica.android.playback.splitArtistNames
+import com.ianmusica.android.ui.components.buildStableReorderKeys
+import com.ianmusica.android.ui.components.computeReorderSwapLayoutDelta
 import com.ianmusica.android.ui.components.moveElement
 import io.mockk.mockk
 import org.json.JSONObject
@@ -88,6 +91,21 @@ class MultiArtistDragBackupMessagesTest {
     }
 
     @Test
+    fun dragReorderMath_handlesVariableHeightsAndDuplicateKeys() {
+        // 等高带 10px 间距向下/向上交换
+        assertEquals(110f, computeReorderSwapLayoutDelta(300, 100, 410, 100, movingDown = true), 0.01f)
+        assertEquals(-110f, computeReorderSwapLayoutDelta(410, 100, 300, 100, movingDown = false), 0.01f)
+        // 变高条目（current=100, target=160, gap=10）精确位移补偿
+        assertEquals(170f, computeReorderSwapLayoutDelta(300, 100, 410, 160, movingDown = true), 0.01f)
+        assertEquals(-170f, computeReorderSwapLayoutDelta(270, 100, 100, 160, movingDown = false), 0.01f)
+
+        // 含重复歌曲 ID 的歌单生成唯一且确定性的稳定 key
+        val keys = buildStableReorderKeys(listOf("m1", "m2", "m1", "m1"), prefix = "reorder_") { it }
+        assertEquals(listOf("reorder_m1#0", "reorder_m2#0", "reorder_m1#1", "reorder_m1#2"), keys)
+        assertEquals(4, keys.distinct().size)
+    }
+
+    @Test
     fun computeCrossfadeGain_rampsSmoothlyAtEdgesAndIsUnityInMiddle() {
         assertEquals(1f, computeCrossfadeGain(positionMs = 500L, durationMs = 200_000L, fadeSeconds = 0), 0.001f)
         // 曲目太短时不触发淡入淡出
@@ -101,6 +119,21 @@ class MultiArtistDragBackupMessagesTest {
         assertTrue(midFadeIn < steadyGain)
         assertEquals(1f, steadyGain, 0.001f)
         assertTrue(midFadeOut < 1f && midFadeOut > 0.5f)
+    }
+
+    @Test
+    fun shouldApplyInitialCrossfadeDuck_skipsColdStartAndRestoredTrackAndTriggersOnRealTransition() {
+        // 冷启动第一首歌（previousSongmid 为空）绝不可压低到 -22 dB
+        assertFalse(shouldApplyInitialCrossfadeDuck("", "songA", crossfadeSeconds = 4, currentPositionMs = 0L))
+        // 同一首歌重建或重连不压低音量
+        assertFalse(shouldApplyInitialCrossfadeDuck("songA", "songA", crossfadeSeconds = 4, currentPositionMs = 0L))
+        // 关闭交叉淡入淡出时不压低
+        assertFalse(shouldApplyInitialCrossfadeDuck("songA", "songB", crossfadeSeconds = 0, currentPositionMs = 0L))
+        // 断点续播（超过曲首淡入窗口）不压低
+        assertFalse(shouldApplyInitialCrossfadeDuck("songA", "songB", crossfadeSeconds = 4, currentPositionMs = 45_000L))
+        // 真实切歌到新曲开头才允许短时淡入
+        assertTrue(shouldApplyInitialCrossfadeDuck("songA", "songB", crossfadeSeconds = 4, currentPositionMs = 0L))
+        assertTrue(shouldApplyInitialCrossfadeDuck("songA", "songB", crossfadeSeconds = 4, currentPositionMs = 1_500L))
     }
 
     @Test

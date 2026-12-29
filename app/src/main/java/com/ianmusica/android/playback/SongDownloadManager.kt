@@ -6,6 +6,7 @@ import android.util.Log
 import com.ianmusica.android.data.local.DownloadedSongEntity
 import com.ianmusica.android.data.local.MusicDao
 import com.ianmusica.android.di.ApplicationScope
+import com.ianmusica.android.domain.AudioQuality
 import com.ianmusica.android.domain.DownloadPaths
 import com.ianmusica.android.domain.DownloadProgressMath
 import com.ianmusica.android.domain.DownloadResume
@@ -116,21 +117,33 @@ class SongDownloadManager @Inject constructor(
 
     fun isDownloading(songmid: String): Boolean = jobs.containsKey(songmid)
 
-    /** 开始下载。同一曲目原子防重入。 */
-    fun download(song: Song) {
+    /** 开始下载（支持指定音质 [preferredQuality]，未指定时跟随播放偏好）。同一曲目原子防重入。 */
+    fun download(song: Song, preferredQuality: AudioQuality? = null) {
         lateinit var currentJob: Job
         currentJob = scope.launch(start = CoroutineStart.LAZY) {
             val dir = DownloadPaths.dirFor(context.filesDir).apply { mkdirs() }
             val tmpFile = File(dir, DownloadPaths.fileNameFor(song.id) + ".part")
+            val requestedQualityKey = preferredQuality?.prefKey ?: "auto"
             try {
                 // 入队即展示排队中状态，避免并发闸门等待期间界面无反馈
                 publishProgress(song, 0L, 0L)
                 downloadSemaphore.withPermit {
-                    val url = streamResolver.resolve(song.id, song.mediaMid.ifEmpty { null })
-                        ?: throw IOException("无法解析下载地址")
+                    // 切换了目标下载音质时必须作废旧残片与续传校验，避免不同封装/码率的字节错拼
+                    val prevQualityKey = prefs.getString(resumeQualityKey(song.id), null)
+                    if (prevQualityKey != null && prevQualityKey != requestedQualityKey) {
+                        runCatching { if (tmpFile.exists()) tmpFile.delete() }
+                        runCatching { prefs.edit().remove(resumeKey(song.id)).apply() }
+                    }
+                    runCatching { prefs.edit().putString(resumeQualityKey(song.id), requestedQualityKey).apply() }
+
+                    val resolved = streamResolver.resolveForDownload(
+                        songmid = song.id,
+                        mediaMid = song.mediaMid.ifEmpty { null },
+                        preferredQuality = preferredQuality,
+                    ) ?: throw IOException("无法解析下载地址")
                     val target = DownloadPaths.fileFor(context.filesDir, song.id)
 
-                    downloadWithResume(song, url, tmpFile)
+                    downloadWithResume(song, resolved.url, tmpFile)
 
                     if (tmpFile.length() <= 0L) throw IOException("下载内容为空")
                     kotlinx.coroutines.currentCoroutineContext().let { ctx ->
@@ -165,9 +178,19 @@ class SongDownloadManager @Inject constructor(
                             downloadedAt = System.currentTimeMillis()
                         )
                     )
-                    runCatching { prefs.edit().remove(resumeKey(song.id)).apply() }
+                    runCatching {
+                        prefs.edit()
+                            .remove(resumeKey(song.id))
+                            .remove(resumeQualityKey(song.id))
+                            .apply()
+                    }
                     refreshPaths()
-                    AppToastManager.show("已下载：${song.title}")
+                    val qualityBadge = if (preferredQuality != null && resolved.fellBack) {
+                        "${resolved.actualQuality.label} · 自动回退"
+                    } else {
+                        resolved.actualQuality.label
+                    }
+                    AppToastManager.show("已下载（$qualityBadge）：${song.title}")
                 }
             } catch (e: CancellationException) {
                 Log.i(TAG, "下载已取消，保留断点: ${song.id}")
@@ -340,6 +363,8 @@ class SongDownloadManager @Inject constructor(
 
     private fun resumeKey(songmid: String): String = "dl_resume_$songmid"
 
+    private fun resumeQualityKey(songmid: String): String = "dl_resume_quality_$songmid"
+
     private fun readValidators(songmid: String): DownloadResume.Validators {
         val raw = prefs.getString(resumeKey(songmid), null) ?: return DownloadResume.Validators()
         return runCatching {
@@ -379,7 +404,12 @@ class SongDownloadManager @Inject constructor(
             }
             val dir = DownloadPaths.dirFor(context.filesDir)
             runCatching { File(dir, DownloadPaths.fileNameFor(songmid) + ".part").takeIf { it.exists() }?.delete() }
-            runCatching { prefs.edit().remove(resumeKey(songmid)).apply() }
+            runCatching {
+                prefs.edit()
+                    .remove(resumeKey(songmid))
+                    .remove(resumeQualityKey(songmid))
+                    .apply()
+            }
             musicDao.deleteDownloadedSong(songmid)
             refreshPaths()
         } catch (e: CancellationException) {

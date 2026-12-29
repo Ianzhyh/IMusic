@@ -35,6 +35,7 @@ import com.ianmusica.android.domain.HomeLayoutDefaults
 import com.ianmusica.android.domain.HomeModuleConfig
 import com.ianmusica.android.domain.HomeModuleId
 import com.ianmusica.android.domain.HomePreset
+import com.ianmusica.android.ui.components.IanBottomSheet
 import com.ianmusica.android.ui.components.SpringPresets
 import com.kyant.shapes.Capsule
 import io.github.neoruaa.glasmio.core.IosTypography
@@ -77,7 +78,7 @@ fun HomeModuleSettingsSheet(
     var count by remember(module.id) { mutableIntStateOf(module.itemCount) }
     var columns by remember(module.id) { mutableIntStateOf(module.columns) }
 
-    GlasmioBottomSheet(
+    IanBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         fitContent = true,
@@ -239,7 +240,7 @@ fun HomeHiddenTraySheet(
         }
     }
 
-    GlasmioBottomSheet(
+    IanBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         fitContent = true,

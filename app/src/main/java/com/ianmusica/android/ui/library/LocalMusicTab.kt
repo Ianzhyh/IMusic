@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -24,7 +25,9 @@ import com.ianmusica.android.R
 import com.ianmusica.android.domain.Song
 import com.ianmusica.android.domain.toPlaylistItem
 import com.ianmusica.android.ui.components.IanHomeRowHorizontalPadding
-import com.ianmusica.android.ui.components.IanProgressIndicator
+import com.ianmusica.android.ui.components.LocalShimmerProgress
+import com.ianmusica.android.ui.components.SkeletonSongRow
+import com.ianmusica.android.ui.components.rememberShimmerProgress
 import com.ianmusica.android.ui.components.songListDividerColor
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassColors
@@ -59,14 +62,18 @@ internal fun LazyListScope.localMusicItems(
         }
 
         loading -> {
-            item(key = "local-loading") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(220.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    IanProgressIndicator(color = LocalGlassColors.current.accent)
+            item(key = "local-loading", contentType = "local_skeleton") {
+                val shimmerProgress = rememberShimmerProgress()
+                CompositionLocalProvider(LocalShimmerProgress provides shimmerProgress) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        repeat(8) { idx ->
+                            SkeletonSongRow(
+                                showDivider = idx < 7,
+                                titleWidthFraction = if (idx % 2 == 0) 0.62f else 0.48f,
+                                subtitleWidthFraction = if (idx % 2 == 0) 0.36f else 0.44f,
+                            )
+                        }
+                    }
                 }
             }
         }

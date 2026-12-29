@@ -215,9 +215,22 @@ private fun createLineGradientBrush(
         if (currentTimeMs <= firstSyllableStart) return SolidColor(inactiveColor)
         if (currentTimeMs >= lastSyllableEnd) return activeLyricGradient
 
-        val activeSyllableLayout = lineLayout.find {
-            currentTimeMs in it.syllable.start until it.syllable.end
+        // O(log S) 二分定位当前正在演唱或刚结束的音节（替代 60Hz O(S) 线性 find + lastOrNull）
+        var lo = 0
+        var hi = lineLayout.lastIndex
+        var candidateIdx = -1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            if (lineLayout[mid].syllable.start <= currentTimeMs) {
+                candidateIdx = mid
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
         }
+        val activeSyllableLayout = if (candidateIdx >= 0 && currentTimeMs < lineLayout[candidateIdx].syllable.end) {
+            lineLayout[candidateIdx]
+        } else null
 
         val currentPixelPosition = when {
             activeSyllableLayout != null -> {
@@ -230,7 +243,13 @@ private fun createLineGradientBrush(
             }
 
             else -> {
-                val lastFinished = lineLayout.lastOrNull { currentTimeMs >= it.syllable.end }
+                val lastFinished = if (candidateIdx >= 0 && currentTimeMs >= lineLayout[candidateIdx].syllable.end) {
+                    lineLayout[candidateIdx]
+                } else if (candidateIdx > 0 && currentTimeMs >= lineLayout[candidateIdx - 1].syllable.end) {
+                    lineLayout[candidateIdx - 1]
+                } else {
+                    null
+                }
                 if (isRtl) {
                     lastFinished?.position?.x ?: totalMaxX
                 } else {
@@ -568,6 +587,7 @@ internal fun PlayerKaraokeLineText(
     liftEnabled: Boolean = true,
     longToneEnabled: Boolean = true,
     horizontalPadding: Dp = 4.dp,
+    availableWidthDp: Dp = Dp.Unspecified,
 ) {
     val isLineRtl = remember(line.syllables) { line.syllables.any { it.content.isRtl() } }
 
@@ -652,6 +672,11 @@ internal fun PlayerKaraokeLineText(
                         liftEnabled = liftEnabled,
                         longToneEnabled = longToneEnabled,
                         horizontalPadding = 0.dp,
+                        availableWidthDp = if (availableWidthDp != Dp.Unspecified) {
+                            (availableWidthDp - horizontalPadding * 2).coerceAtLeast(1.dp)
+                        } else {
+                            Dp.Unspecified
+                        },
                     )
                 }
             }
@@ -670,109 +695,51 @@ internal fun PlayerKaraokeLineText(
     ) {
         AccompanimentLines(true, accompanimentLinesBeforeMain)
 
-        BoxWithConstraints {
-            val density = LocalDensity.current
-            val availableWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
-
-            val baseStyle = if (line is KaraokeLine.AccompanimentKaraokeLine) {
-                accompanimentLineTextStyle
-            } else {
-                normalLineTextStyle
-            }
-            val textStyle = remember(baseStyle) { baseStyle.copy(textDirection = TextDirection.Content) }
-
-            val spaceWidth = remember(textMeasurer, textStyle) {
-                textMeasurer.measure(" ", textStyle).size.width.toFloat()
-            }
-
-            val processedSyllables = remember(line.syllables, line.alignment) {
-                if (line.alignment == KaraokeAlignment.End) {
-                    line.syllables.dropLastWhile { it.content.isBlank() }
-                } else {
-                    line.syllables
-                }
-            }
-
-            val initialLayouts = remember(
-                precalculatedLayouts, processedSyllables, textMeasurer, textStyle, phoneticTextStyle, spaceWidth, showPhonetic,
-            ) {
-                precalculatedLayouts ?: measureSyllablesAndDetermineAnimation(
-                    syllables = processedSyllables,
-                    textMeasurer = textMeasurer,
-                    style = textStyle,
-                    phoneticStyle = phoneticTextStyle,
-                    isAccompanimentLine = line is KaraokeLine.AccompanimentKaraokeLine,
-                    spaceWidth = spaceWidth,
-                    showPhonetic = showPhonetic,
-                )
-            }
-
-            val wrappedLines = remember(initialLayouts, availableWidthPx, textMeasurer, textStyle) {
-                calculateBalancedLines(initialLayouts, availableWidthPx, textMeasurer, textStyle)
-            }
-
-            val lineHeight = remember(textMeasurer, textStyle) {
-                textMeasurer.measure("M", textStyle).size.height.toFloat()
-            }
-
-            val phoneticHeight = remember(textMeasurer, phoneticTextStyle) {
-                textMeasurer.measure("M", phoneticTextStyle).size.height.toFloat()
-            }
-
-            val finalLineLayouts = remember(
-                wrappedLines, availableWidthPx, lineHeight, isLineRtl, isRightAligned, showPhonetic,
-            ) {
-                calculateStaticLineLayout(
-                    wrappedLines = wrappedLines,
-                    isLineRightAligned = isRightAligned,
-                    canvasWidth = availableWidthPx,
-                    lineHeight = lineHeight,
-                    phoneticHeight = if (showPhonetic) phoneticHeight else 0f,
-                    isRtl = isLineRtl,
-                )
-            }
-
-            val rowRenderData = remember(finalLineLayouts, showPhonetic, density) {
-                calculateRowRenderData(
-                    lineLayouts = finalLineLayouts,
-                    showPhonetic = showPhonetic,
-                    density = density.density,
-                )
-            }
-
-            val phoneticInset = (phoneticHeight * 0.14f).coerceAtMost(with(density) { 3.dp.toPx() })
-            val liftPx = SyllableLiftPx
-            val minFadeWidthPx = with(density) { 36.dp.toPx() }
-            val preparedRows = remember(rowRenderData, phoneticInset, longToneEnabled, liftPx, minFadeWidthPx) {
-                rowRenderData.map { it.prepare(phoneticInset, longToneEnabled, liftPx, minFadeWidthPx) }
-            }
-
-            val hasPhonetics = remember(initialLayouts, showPhonetic) {
-                showPhonetic && initialLayouts.any { it.phoneticLayoutResult != null }
-            }
-
-            val totalHeight = remember(wrappedLines, lineHeight, hasPhonetics, phoneticHeight) {
-                var height = lineHeight * wrappedLines.size
-                if (hasPhonetics) {
-                    height += (phoneticHeight * 0.96f) * wrappedLines.size
-                }
-                height
-            }
-
-            Canvas(
-                modifier = Modifier.size(maxWidth, with(density) { (totalHeight + liftPx + 4f).roundToInt().toDp() }),
-            ) {
-                drawPreparedLyricsLine(
-                    rows = preparedRows,
-                    currentTimeMs = currentTimeProvider(),
-                    color = activeColor,
-                    isRtl = isLineRtl,
-                    phoneticInset = phoneticInset,
+        // 当父级 KaraokeLyrics 已测出确定宽度时直接复用，彻底消除每行 LazyColumn 内的 BoxWithConstraints SubcomposeLayout 开销
+        if (availableWidthDp != Dp.Unspecified) {
+            val contentWidthDp = (availableWidthDp - if (line is KaraokeLine.AccompanimentKaraokeLine) 0.dp else horizontalPadding * 2)
+                .coerceAtLeast(1.dp)
+            PlayerKaraokeLineCanvasBody(
+                line = line,
+                maxWidthDp = contentWidthDp,
+                currentTimeProvider = currentTimeProvider,
+                isFocused = isFocused,
+                inactiveBrightness = inactiveBrightness,
+                normalLineTextStyle = normalLineTextStyle,
+                accompanimentLineTextStyle = accompanimentLineTextStyle,
+                phoneticTextStyle = phoneticTextStyle,
+                activeColor = activeColor,
+                blendMode = blendMode,
+                showPhonetic = showPhonetic,
+                precalculatedLayouts = precalculatedLayouts,
+                textMeasurer = textMeasurer,
+                glowEnabled = glowEnabled,
+                liftEnabled = liftEnabled,
+                longToneEnabled = longToneEnabled,
+                isLineRtl = isLineRtl,
+                isRightAligned = isRightAligned,
+            )
+        } else {
+            BoxWithConstraints {
+                PlayerKaraokeLineCanvasBody(
+                    line = line,
+                    maxWidthDp = maxWidth,
+                    currentTimeProvider = currentTimeProvider,
                     isFocused = isFocused,
                     inactiveBrightness = inactiveBrightness,
+                    normalLineTextStyle = normalLineTextStyle,
+                    accompanimentLineTextStyle = accompanimentLineTextStyle,
+                    phoneticTextStyle = phoneticTextStyle,
+                    activeColor = activeColor,
+                    blendMode = blendMode,
                     showPhonetic = showPhonetic,
+                    precalculatedLayouts = precalculatedLayouts,
+                    textMeasurer = textMeasurer,
                     glowEnabled = glowEnabled,
                     liftEnabled = liftEnabled,
+                    longToneEnabled = longToneEnabled,
+                    isLineRtl = isLineRtl,
+                    isRightAligned = isRightAligned,
                 )
             }
         }
@@ -798,5 +765,132 @@ internal fun PlayerKaraokeLineText(
             }
         }
         AccompanimentLines(false, accompanimentLinesAfterMain)
+    }
+}
+
+@Composable
+private fun PlayerKaraokeLineCanvasBody(
+    line: KaraokeLine,
+    maxWidthDp: Dp,
+    currentTimeProvider: () -> Int,
+    isFocused: Boolean,
+    inactiveBrightness: Float,
+    normalLineTextStyle: TextStyle,
+    accompanimentLineTextStyle: TextStyle,
+    phoneticTextStyle: TextStyle,
+    activeColor: Color,
+    @Suppress("UNUSED_PARAMETER") blendMode: BlendMode,
+    showPhonetic: Boolean,
+    precalculatedLayouts: List<SyllableLayout>?,
+    textMeasurer: TextMeasurer,
+    glowEnabled: Boolean,
+    liftEnabled: Boolean,
+    longToneEnabled: Boolean,
+    isLineRtl: Boolean,
+    isRightAligned: Boolean,
+) {
+    val density = LocalDensity.current
+    val availableWidthPx = with(density) { maxWidthDp.toPx() }.coerceAtLeast(1f)
+
+    val baseStyle = if (line is KaraokeLine.AccompanimentKaraokeLine) {
+        accompanimentLineTextStyle
+    } else {
+        normalLineTextStyle
+    }
+    val textStyle = remember(baseStyle) { baseStyle.copy(textDirection = TextDirection.Content) }
+
+    val spaceWidth = remember(textMeasurer, textStyle) {
+        textMeasurer.measure(" ", textStyle).size.width.toFloat()
+    }
+
+    val processedSyllables = remember(line.syllables, line.alignment) {
+        if (line.alignment == KaraokeAlignment.End) {
+            line.syllables.dropLastWhile { it.content.isBlank() }
+        } else {
+            line.syllables
+        }
+    }
+
+    val initialLayouts = remember(
+        precalculatedLayouts, processedSyllables, textMeasurer, textStyle, phoneticTextStyle, spaceWidth, showPhonetic,
+    ) {
+        precalculatedLayouts ?: measureSyllablesAndDetermineAnimation(
+            syllables = processedSyllables,
+            textMeasurer = textMeasurer,
+            style = textStyle,
+            phoneticStyle = phoneticTextStyle,
+            isAccompanimentLine = line is KaraokeLine.AccompanimentKaraokeLine,
+            spaceWidth = spaceWidth,
+            showPhonetic = showPhonetic,
+        )
+    }
+
+    val wrappedLines = remember(initialLayouts, availableWidthPx, textMeasurer, textStyle) {
+        calculateBalancedLines(initialLayouts, availableWidthPx, textMeasurer, textStyle)
+    }
+
+    val lineHeight = remember(textMeasurer, textStyle) {
+        textMeasurer.measure("M", textStyle).size.height.toFloat()
+    }
+
+    val phoneticHeight = remember(textMeasurer, phoneticTextStyle) {
+        textMeasurer.measure("M", phoneticTextStyle).size.height.toFloat()
+    }
+
+    val finalLineLayouts = remember(
+        wrappedLines, availableWidthPx, lineHeight, isLineRtl, isRightAligned, showPhonetic,
+    ) {
+        calculateStaticLineLayout(
+            wrappedLines = wrappedLines,
+            isLineRightAligned = isRightAligned,
+            canvasWidth = availableWidthPx,
+            lineHeight = lineHeight,
+            phoneticHeight = if (showPhonetic) phoneticHeight else 0f,
+            isRtl = isLineRtl,
+        )
+    }
+
+    val rowRenderData = remember(finalLineLayouts, showPhonetic, density) {
+        calculateRowRenderData(
+            lineLayouts = finalLineLayouts,
+            showPhonetic = showPhonetic,
+            density = density.density,
+        )
+    }
+
+    val phoneticInset = (phoneticHeight * 0.14f).coerceAtMost(with(density) { 3.dp.toPx() })
+    val liftPx = SyllableLiftPx
+    val minFadeWidthPx = with(density) { 36.dp.toPx() }
+    val preparedRows = remember(rowRenderData, phoneticInset, longToneEnabled, liftPx, minFadeWidthPx) {
+        rowRenderData.map { it.prepare(phoneticInset, longToneEnabled, liftPx, minFadeWidthPx) }
+    }
+
+    val hasPhonetics = remember(initialLayouts, showPhonetic) {
+        showPhonetic && initialLayouts.any { it.phoneticLayoutResult != null }
+    }
+
+    val totalHeight = remember(wrappedLines, lineHeight, hasPhonetics, phoneticHeight) {
+        var height = lineHeight * wrappedLines.size
+        if (hasPhonetics) {
+            height += (phoneticHeight * 0.96f) * wrappedLines.size
+        }
+        height
+    }
+
+    Canvas(
+        modifier = Modifier.size(maxWidthDp, with(density) { (totalHeight + liftPx + 4f).roundToInt().toDp() }),
+    ) {
+        drawPreparedLyricsLine(
+            rows = preparedRows,
+            currentTimeMs = currentTimeProvider(),
+            color = activeColor,
+            isRtl = isLineRtl,
+            phoneticInset = phoneticInset,
+            isFocused = isFocused,
+            inactiveBrightness = inactiveBrightness,
+            showPhonetic = showPhonetic,
+            glowEnabled = glowEnabled,
+            liftEnabled = liftEnabled,
+        )
     }
 }

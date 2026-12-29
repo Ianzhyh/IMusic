@@ -100,8 +100,11 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.ianmusica.android.R
 import com.ianmusica.android.domain.FloatingLyricsSettings
 import com.ianmusica.android.domain.FloatingLyricsStyle
+import com.ianmusica.android.domain.LyricFontPreset
 import com.ianmusica.android.domain.LyricLine
 import com.ianmusica.android.playback.vendor.LyricCursor
+import com.ianmusica.android.ui.lyrics.LyricTypography
+import com.ianmusica.android.ui.lyrics.rememberResolvedLyricFontFamily
 import com.kyant.capsule.ContinuousRoundedRectangle
 import com.kyant.shapes.Capsule
 import io.github.neoruaa.glasmio.icons.SfIcon
@@ -128,6 +131,8 @@ data class FloatingLyricsUiState(
     val playbackSpeed: Float = 1f,
     val themeColor: Color = Color(0xFFFA2D48),
     val lyrics: List<LyricLine> = emptyList(),
+    val lyricFontPreset: LyricFontPreset = LyricFontPreset.APPLE,
+    val customFontPath: String = "",
 ) {
     /** 基于系统单调时钟外推当前毫秒位置（供 120fps `withFrameMillis` 顺滑驱动）。 */
     fun interpolatedPositionMs(nowElapsedRealtimeMs: Long = SystemClock.elapsedRealtime()): Long {
@@ -722,20 +727,29 @@ private fun FloatingLyricsOverlayCard(
                             },
                         ),
                         fontSizeSp = settings.fontSizeSp,
+                        lyricFontPreset = state.lyricFontPreset,
+                        customFontPath = state.customFontPath,
                         isFrosted = isFrosted,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
 
                 if (!secondaryDisplayText.isNullOrBlank()) {
+                    val subFontFamily = rememberResolvedLyricFontFamily(
+                        preset = state.lyricFontPreset,
+                        customFontPath = state.customFontPath,
+                        isDisplay = false,
+                    )
                     Spacer(Modifier.height(6.dp))
                     Text(
                         text = secondaryDisplayText,
                         style = TextStyle(
+                            fontFamily = subFontFamily,
                             fontSize = (settings.fontSizeSp * 0.65f).coerceIn(11.5f, 15f).sp,
                             fontWeight = FontWeight.Medium,
                             lineHeight = 1.24.em,
-                            letterSpacing = 0.012.em,
+                            letterSpacing = LyricTypography.secondaryLetterSpacing(state.lyricFontPreset),
+                            fontFeatureSettings = LyricTypography.fontFeatureSettings(state.lyricFontPreset),
                             shadow = secondaryShadow,
                             platformStyle = PlatformTextStyle(includeFontPadding = false),
                             lineHeightStyle = LineHeightStyle(
@@ -947,12 +961,20 @@ private fun FloatingKaraokeSweepText(
     sungColor: Color,
     unsungColor: Color,
     fontSizeSp: Float,
+    lyricFontPreset: LyricFontPreset,
+    customFontPath: String,
     isFrosted: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val layerPaint = remember { Paint() }
+    val displayFontFamily = rememberResolvedLyricFontFamily(
+        preset = lyricFontPreset,
+        customFontPath = customFontPath,
+        isDisplay = true,
+    )
+    val fontFeatures = LyricTypography.fontFeatureSettings(lyricFontPreset)
 
     val baseShadow = remember(isFrosted) {
         if (isFrosted) {
@@ -971,13 +993,15 @@ private fun FloatingKaraokeSweepText(
 
     BoxWithConstraints(modifier = modifier) {
         val maxWidthPx = with(density) { maxWidth.roundToPx().coerceAtLeast(1) }
-        val baseStyle = remember(fontSizeSp, unsungColor, baseShadow) {
+        val baseStyle = remember(fontSizeSp, unsungColor, baseShadow, displayFontFamily, lyricFontPreset, fontFeatures) {
             TextStyle(
+                fontFamily = displayFontFamily,
                 color = unsungColor,
                 fontSize = fontSizeSp.sp,
                 fontWeight = FontWeight.SemiBold,
                 lineHeight = 1.28.em,
-                letterSpacing = (-0.018).em,
+                letterSpacing = LyricTypography.mainLetterSpacing(lyricFontPreset),
+                fontFeatureSettings = fontFeatures,
                 textAlign = TextAlign.Center,
                 shadow = baseShadow,
                 platformStyle = PlatformTextStyle(includeFontPadding = false),

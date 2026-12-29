@@ -53,6 +53,7 @@ MainScreen_*.kt
 *.py
 *.ps1
 !app/**/*.py
+!/scripts/*.ps1
 
 # ---------- 日志 / 调试输出 ----------
 *.log
