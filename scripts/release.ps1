@@ -5,6 +5,8 @@
     直接双击仓库根目录的 release.bat 即可交互运行，也支持命令行传参无人值守执行：
       .\release.bat -Version 1.0.8 -VersionCode 9 -NotesFile notes.txt -AutoYes
       .\release.bat -BuildOnly          # 仅本地打包 + 生成 IMusic-<ver>.apk（不提交不发版）
+      .\release.bat -SkipGiteeUpload    # 全流程发版，但跳过 Gitee APK 上传（先发 GitHub，稍后补传 Gitee）
+      .\release.bat -GiteeOnly          # 仅补传当前版本 APK 到 Gitee Release 并校验直链
       .\release.bat -SkipTests          # 跳过单元测试（不推荐，仅紧急修包时用）
 #>
 param(
@@ -14,6 +16,9 @@ param(
     [string]$NotesFile = "",
     [switch]$SkipTests,
     [switch]$BuildOnly,
+    [switch]$PublishOnly,
+    [switch]$SkipGiteeUpload,
+    [switch]$GiteeOnly,
     [switch]$AutoYes,
     [switch]$SkipPush,
     [switch]$SkipRelease,
@@ -154,7 +159,7 @@ function Get-GiteeCredentials {
     }
 }
 
-function Publish-GiteeRelease([string]$Tag, [string]$Title, [string]$Body, [string]$ApkPath, [long]$ExpectedSize) {
+function Publish-GiteeRelease([string]$Tag, [string]$Title, [string]$Body, [string]$ApkPath, [long]$ExpectedSize, [switch]$SkipUpload) {
     $cred = Get-GiteeCredentials
     if (-not $cred.Token) {
         Write-Warn "未找到 Gitee 令牌（环境变量 GITEE_TOKEN 或 .local\release-credentials.json），跳过 Gitee Release。"
@@ -172,7 +177,7 @@ function Publish-GiteeRelease([string]$Tag, [string]$Title, [string]$Body, [stri
     $hit = @($list) | Where-Object { $_.tag_name -eq $Tag } | Select-Object -First 1
     if ($hit) {
         $relId = $hit.id
-        Write-Warn "Gitee 已存在 Release $Tag (id=$relId)，更新说明并覆盖附件..."
+        Write-Warn "Gitee 已存在 Release $Tag (id=$relId)，更新说明..."
         $patchPayload = @{
             access_token = $token
             tag_name     = $Tag
@@ -197,6 +202,12 @@ function Publish-GiteeRelease([string]$Tag, [string]$Title, [string]$Body, [stri
         Write-Ok "已创建 Gitee Release $Tag (id=$relId)"
     }
 
+    $releasePage = "https://gitee.com/$owner/$repo/releases/tag/$Tag"
+    if ($SkipUpload) {
+        Write-Warn "已按 -SkipGiteeUpload 跳过 Gitee APK 上传（客户端将自动回退 GitHub APK）；稍后可运行 release.bat -GiteeOnly 补传，或手动上传至: $releasePage"
+        return $releasePage
+    }
+
     # 若存在同名旧附件则先删除，确保重新发版也能更新为新包
     try {
         $attached = Invoke-RestMethod -Uri "$apiBase/releases/$relId/attach_files?access_token=$token" -TimeoutSec 60
@@ -208,30 +219,23 @@ function Publish-GiteeRelease([string]$Tag, [string]$Title, [string]$Body, [stri
         }
     } catch { }
 
-    # Gitee 附件上传令牌必须走 query string（放 form 里会 401）
+    # Gitee 附件上传令牌必须走 query string（放 form 里会 401）；关闭 Expect: 100-continue 与 HTTP/2 防止代理/网关卡死
     Write-Host "  正在上传 $fileName 至 Gitee Release ..." -ForegroundColor Gray
-    Add-Type -AssemblyName System.Net.Http
-    $client = New-Object System.Net.Http.HttpClient
-    $client.Timeout = [TimeSpan]::FromMinutes(15)
-    $content = New-Object System.Net.Http.MultipartFormDataContent
-    $fs = [System.IO.File]::OpenRead($ApkPath)
-    try {
-        $fc = New-Object System.Net.Http.StreamContent($fs)
-        $fc.Headers.ContentType = [System.Net.Http.Headers.MediaTypeHeaderValue]::Parse("application/vnd.android.package-archive")
-        $content.Add($fc, "file", $fileName)
-        $uploadUrl = "$apiBase/releases/$relId/attach_files?access_token=$token"
-        $resp = $client.PostAsync($uploadUrl, $content).Result
-        if (-not $resp.IsSuccessStatusCode) {
-            throw "Gitee 附件上传失败 HTTP $([int]$resp.StatusCode): $($resp.Content.ReadAsStringAsync().Result)"
-        }
-        Write-Ok "Gitee 附件上传成功"
-    } finally {
-        $fs.Close()
-        $content.Dispose()
-        $client.Dispose()
+    $uploadUrl = "$apiBase/releases/$relId/attach_files?access_token=$token"
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $curlOut = & curl.exe --http1.1 --noproxy "*" -H "Expect:" -sS --max-time 600 -w "`nHTTP_STATUS:%{http_code}" -X POST $uploadUrl -F "file=@$ApkPath;type=application/vnd.android.package-archive" 2>&1
+    $curlExit = $LASTEXITCODE
+    $ErrorActionPreference = $prevPref
+    $curlText = ($curlOut -join "`n")
+    $statusMatch = [regex]::Match($curlText, 'HTTP_STATUS:(\d+)')
+    $httpCode = if ($statusMatch.Success) { [int]$statusMatch.Groups[1].Value } else { 0 }
+    if ($curlExit -ne 0 -or $httpCode -lt 200 -or $httpCode -ge 300) {
+        throw "Gitee 附件上传失败 (curl=$curlExit, HTTP $httpCode): $curlText"
     }
+    Write-Ok "Gitee 附件上传成功 (HTTP $httpCode)"
 
-    # 模拟客户端应用内更新做直链 HEAD 校验
+    # 模拟客户端应用内更新做直链 HEAD 校验（允许跟随 CDN 重定向）
     $directUrl = "https://gitee.com/$owner/$repo/releases/download/$Tag/$fileName"
     $headResp = Invoke-WebRequest -Uri $directUrl -Method Head -TimeoutSec 60 -UseBasicParsing
     if ($headResp.StatusCode -ne 200) {
@@ -242,7 +246,7 @@ function Publish-GiteeRelease([string]$Tag, [string]$Title, [string]$Body, [stri
         throw "Gitee 直链字节数不符：远端=$remoteLen，本地=$ExpectedSize"
     }
     Write-Ok "Gitee 直链校验通过：HTTP 200 / $remoteLen bytes"
-    return "https://gitee.com/$owner/$repo/releases/tag/$Tag"
+    return $releasePage
 }
 
 function Publish-GitHubRelease([string]$Tag, [string]$Title, [string]$Body, [string]$ApkPath) {
@@ -284,6 +288,12 @@ $cur = Get-CurrentVersion
 $suggestedVer = Get-NextPatchVersion $cur.VersionName
 $suggestedCode = $cur.VersionCode + 1
 Write-Host "当前版本: v$($cur.VersionName) (versionCode = $($cur.VersionCode))" -ForegroundColor White
+
+if ($GiteeOnly) {
+    $PublishOnly = $true
+    if (-not $Version) { $Version = $cur.VersionName }
+    if ($VersionCode -le 0) { $VersionCode = $cur.VersionCode }
+}
 
 if (-not $Version) {
     if ($AutoYes) {
@@ -353,12 +363,29 @@ if (-not $Changelog -and -not $BuildOnly) {
     }
 }
 
-if (-not $AutoYes -and -not $BuildOnly) {
+if (-not $AutoYes -and -not $BuildOnly -and -not $PublishOnly) {
     Write-Host ""
-    $modeChoice = Read-Host "执行模式：[1] 完整测试+打包+提交+发版(默认)  [2] 仅本地打包APK不提交不发版"
+    $modeChoice = Read-Host "执行模式：[1] 完整测试+打包+提交+双平台发版(默认)  [2] 仅本地打包APK  [3] 完整发版但跳过Gitee传包(先发GitHub)"
     if ($modeChoice.Trim() -eq "2") { $BuildOnly = $true }
+    if ($modeChoice.Trim() -eq "3") { $SkipGiteeUpload = $true }
 }
 
+if ($PublishOnly) {
+    $SkipPush = $true
+    $outApk = Join-Path $RepoRoot $ApkName
+    if (-not (Test-Path $outApk)) {
+        throw "-PublishOnly 模式未找到已有发布包: $outApk"
+    }
+    $apkInfo = Get-Item $outApk
+    $sha256 = (Get-FileHash -Path $outApk -Algorithm SHA256).Hash.ToLowerInvariant()
+    $sizeMB = [Math]::Round($apkInfo.Length / 1MB, 2)
+    $downloadUrl = "https://gitee.com/Ianzhyh/IMusic/releases/download/$Tag/$ApkName"
+    $githubDownloadUrl = "https://github.com/Ianzhyh/IMusic/releases/download/$Tag/$ApkName"
+    if (-not $Changelog -and (Test-Path (Join-Path $RepoRoot "update.json"))) {
+        $Changelog = (Get-Content (Join-Path $RepoRoot "update.json") -Raw -Encoding UTF8 | ConvertFrom-Json).changelog
+    }
+    Write-Ok "复用已有发布包 $ApkName ($sizeMB MB) / SHA-256: $sha256"
+} else {
 Write-Step "2/7 校验资源与写入版本号"
 Test-StringsParity
 if ($VersionCode -ne $cur.VersionCode -or $Version -ne $cur.VersionName) {
@@ -415,19 +442,22 @@ if ($BuildOnly) {
 
 Write-Step "5/7 更新 update.json 与 README.md"
 $downloadUrl = "https://gitee.com/Ianzhyh/IMusic/releases/download/$Tag/$ApkName"
+$githubDownloadUrl = "https://github.com/Ianzhyh/IMusic/releases/download/$Tag/$ApkName"
 $updateObj = [ordered]@{
-    versionCode = $VersionCode
-    versionName = $Version
-    downloadUrl = $downloadUrl
-    sha256      = $sha256
-    size        = [long]$apkInfo.Length
-    force       = $false
-    changelog   = $Changelog
+    versionCode       = $VersionCode
+    versionName       = $Version
+    downloadUrl       = $downloadUrl
+    githubDownloadUrl = $githubDownloadUrl
+    sha256            = $sha256
+    size              = [long]$apkInfo.Length
+    force             = $false
+    changelog         = $Changelog
 }
 $updateJson = $updateObj | ConvertTo-Json -Depth 4
 [System.IO.File]::WriteAllText((Join-Path $RepoRoot "update.json"), $updateJson + "`n", [System.Text.UTF8Encoding]::new($false))
-Write-Ok "已更新 update.json -> $Tag"
+Write-Ok "已更新 update.json（含 Gitee + GitHub 双源直链）-> $Tag"
 Update-ReadmeBadges -NewName $Version -PassingTests $passingTests
+}
 
 if (-not $SkipPush) {
     Write-Step "6/7 Git 提交、打标签并推送至 Gitee & GitHub"
@@ -462,21 +492,34 @@ if (-not $SkipPush) {
 }
 
 if (-not $SkipRelease) {
-    Write-Step "7/7 发布 Gitee & GitHub Releases、上传 APK 并校验直链"
+    Write-Step "7/7 发布 GitHub & Gitee Releases、上传 APK 并校验直链"
     $bt = [char]96
     $releaseTitle = "IMusic $Tag"
     $releaseBody = "## IMusic $Tag`n`n$Changelog`n`n---`n**SHA-256**：${bt}${sha256}${bt}`n**体积**：$sizeMB MB（$($apkInfo.Length) 字节）"
-    $giteeUrl  = Publish-GiteeRelease -Tag $Tag -Title $releaseTitle -Body $Changelog -ApkPath $outApk -ExpectedSize $apkInfo.Length
-    $githubUrl = Publish-GitHubRelease -Tag $Tag -Title $releaseTitle -Body $releaseBody -ApkPath $outApk
+    $githubUrl = $null
+    $giteeUrl  = $null
+
+    if (-not $GiteeOnly) {
+        $githubUrl = Publish-GitHubRelease -Tag $Tag -Title $releaseTitle -Body $releaseBody -ApkPath $outApk
+    }
+
+    try {
+        $giteeUrl = Publish-GiteeRelease -Tag $Tag -Title $releaseTitle -Body $Changelog -ApkPath $outApk -ExpectedSize $apkInfo.Length -SkipUpload:$SkipGiteeUpload
+    } catch {
+        if ($GiteeOnly) { throw }
+        Write-Warn "Gitee Release 上传暂未完成：$($_.Exception.Message)"
+        Write-Warn "GitHub APK 已上线，客户端在 Gitee 未上传时会自动回退 GitHub；稍后关闭外网代理后执行 release.bat -GiteeOnly 即可一键补传 Gitee！"
+    }
 
     Write-Host ""
     Write-Host "================ 发版汇总 ================" -ForegroundColor Green
     Write-Host "版本:    $Tag (versionCode=$VersionCode)"
     Write-Host "产物:    $outApk ($sizeMB MB)"
     Write-Host "SHA-256: $sha256"
-    if ($giteeUrl)  { Write-Host "Gitee:   $giteeUrl" }
     if ($githubUrl) { Write-Host "GitHub:  $githubUrl" }
-    Write-Host "直链:    $downloadUrl"
+    if ($giteeUrl)  { Write-Host "Gitee:   $giteeUrl" }
+    Write-Host "国内直链: $downloadUrl"
+    Write-Host "海外直链: $githubDownloadUrl"
     Write-Host "==========================================" -ForegroundColor Green
 }
 

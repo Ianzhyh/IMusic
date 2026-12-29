@@ -79,4 +79,62 @@ class UpdateManifestTest {
         assertFalse(manifest.isValid)
         assertEquals(0, manifest.versionCode)
     }
+
+    @Test
+    fun `双源候选链接按中国网与外网顺序排序并自动推导 GitHub 兜底直链`() {
+        val legacyOnlyGitee = UpdateManifest(
+            versionCode = 9,
+            versionName = "1.0.8",
+            downloadUrl = "https://gitee.com/Ianzhyh/IMusic/releases/download/v1.0.8/IMusic-1.0.8.apk",
+        )
+        assertEquals(
+            "https://github.com/Ianzhyh/IMusic/releases/download/v1.0.8/IMusic-1.0.8.apk",
+            legacyOnlyGitee.resolvedGithubDownloadUrl(),
+        )
+        // 中国网络：Gitee 优先，Gitee 未上传/失败则无缝回退 GitHub
+        assertEquals(
+            listOf(
+                "https://gitee.com/Ianzhyh/IMusic/releases/download/v1.0.8/IMusic-1.0.8.apk",
+                "https://github.com/Ianzhyh/IMusic/releases/download/v1.0.8/IMusic-1.0.8.apk",
+            ),
+            legacyOnlyGitee.candidateDownloadUrls(preferGitHub = false),
+        )
+        // 外网 / VPN：GitHub 优先，失败回退 Gitee
+        assertEquals(
+            listOf(
+                "https://github.com/Ianzhyh/IMusic/releases/download/v1.0.8/IMusic-1.0.8.apk",
+                "https://gitee.com/Ianzhyh/IMusic/releases/download/v1.0.8/IMusic-1.0.8.apk",
+            ),
+            legacyOnlyGitee.candidateDownloadUrls(preferGitHub = true),
+        )
+
+        // 仅提供 githubDownloadUrl 时同样视为有效清单
+        val githubOnly = gson.fromJson(
+            """{"versionCode":9,"versionName":"1.0.8","githubDownloadUrl":"https://github.com/Ianzhyh/IMusic/releases/download/v1.0.8/IMusic-1.0.8.apk"}""",
+            UpdateManifest::class.java,
+        )
+        assertTrue(githubOnly.isValid)
+        assertEquals(
+            "https://gitee.com/Ianzhyh/IMusic/releases/download/v1.0.8/IMusic-1.0.8.apk",
+            githubOnly.resolvedGiteeDownloadUrl(),
+        )
+    }
+
+    @Test
+    fun `网络路由判定中国网优先 Gitee、外网与 VPN 优先 GitHub，并拦截 HTML 假安装包`() {
+        assertFalse(shouldPreferGitHubMirror(countryCode = "CN", timeZoneId = "Asia/Shanghai", hasActiveVpn = false))
+        assertTrue(shouldPreferGitHubMirror(countryCode = "CN", timeZoneId = "Asia/Shanghai", hasActiveVpn = true))
+        assertTrue(shouldPreferGitHubMirror(countryCode = "US", timeZoneId = "America/Los_Angeles", hasActiveVpn = false))
+        assertTrue(shouldPreferGitHubMirror(countryCode = "JP", timeZoneId = "Asia/Tokyo", hasActiveVpn = false))
+        assertTrue(shouldPreferGitHubMirror(countryCode = "HK", timeZoneId = "Asia/Hong_Kong", hasActiveVpn = false))
+
+        assertEquals(AppUpdateRepository.UPDATE_MANIFEST_URL, orderedManifestUrls(preferGitHub = false).first())
+        assertEquals(AppUpdateRepository.GITHUB_MANIFEST_URL, orderedManifestUrls(preferGitHub = true).first())
+
+        assertTrue(isInvalidApkContentType("text/html; charset=utf-8"))
+        assertTrue(isInvalidApkContentType("application/xhtml+xml"))
+        assertFalse(isInvalidApkContentType("application/vnd.android.package-archive"))
+        assertFalse(isInvalidApkContentType("application/octet-stream"))
+        assertFalse(isInvalidApkContentType(null))
+    }
 }
